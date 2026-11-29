@@ -4,6 +4,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/dashpay/tenderdash/crypto"
 )
 
 func TestValidatorSetUpdatePublicKeyAvailability(t *testing.T) {
@@ -23,9 +25,30 @@ func TestValidatorSetUpdatePublicKeyAvailability(t *testing.T) {
 	missing := complete.Validators[0].Copy()
 	missing.PubKey = nil
 	require.NoError(t, local.UpdateWithChangeSet([]*Validator{missing}, complete.ThresholdPublicKey, complete.QuorumHash))
-	require.False(t, local.HasPublicKeys)
+	require.True(t, local.HasPublicKeys, "an omitted share must preserve local availability")
+	require.Nil(t, missing.PubKey, "the caller's update must remain untouched")
+
+	other, _ := RandValidatorSet(3)
+	for _, tc := range []struct {
+		name         string
+		thresholdKey crypto.PubKey
+		quorumHash   crypto.QuorumHash
+	}{
+		{"changed quorum hash", complete.ThresholdPublicKey, other.QuorumHash},
+		{"changed threshold key", other.ThresholdPublicKey, complete.QuorumHash},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := local.Copy()
+			require.NoError(t, changed.UpdateWithChangeSet([]*Validator{missing}, tc.thresholdKey, tc.quorumHash))
+			require.False(t, changed.HasPublicKeys)
+			require.Nil(t, changed.Validators[0].PubKey)
+		})
+	}
+
+	newQuorumHash := other.QuorumHash
+	require.NoError(t, local.UpdateWithChangeSet([]*Validator{missing}, complete.ThresholdPublicKey, newQuorumHash))
 	missing.VotingPower = 0
-	require.NoError(t, local.UpdateWithChangeSet([]*Validator{missing}, complete.ThresholdPublicKey, complete.QuorumHash))
+	require.NoError(t, local.UpdateWithChangeSet([]*Validator{missing}, complete.ThresholdPublicKey, newQuorumHash))
 	require.True(t, local.HasPublicKeys, "removing the last keyless member restores availability")
 }
 

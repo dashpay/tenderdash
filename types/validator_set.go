@@ -764,10 +764,10 @@ func numNewValidators(updates []*Validator, vals *ValidatorSet) int {
 }
 
 // Merges the vals' validator list with the updates list.
-// When two elements with same address are seen, the one from updates is selected.
+// Updates replace matching validators, optionally retaining an omitted public-key share.
 // Expects updates to be a list of updates sorted by proTxHash with no duplicates or errors,
 // must have been validated with verifyUpdates() and priorities computed with computeNewPriorities().
-func (vals *ValidatorSet) applyUpdates(updates []*Validator) {
+func (vals *ValidatorSet) applyUpdates(updates []*Validator, keepOmittedPublicKeys bool) {
 	existing := vals.Validators
 	sort.Sort(ValidatorsByProTxHashes(existing))
 
@@ -782,6 +782,9 @@ func (vals *ValidatorSet) applyUpdates(updates []*Validator) {
 			// Apply add or update.
 			merged[i] = updates[0]
 			if bytes.Equal(existing[0].ProTxHash, updates[0].ProTxHash) {
+				if keepOmittedPublicKeys && merged[i].PubKey == nil && existing[0].ValidatePubKey() == nil {
+					merged[i].PubKey = existing[0].PubKey
+				}
 				// Validator is present in both, advance existing.
 				existing = existing[1:]
 			}
@@ -898,7 +901,9 @@ func (vals *ValidatorSet) updateWithChangeSet(changes []*Validator, allowDeletes
 		return err
 	}
 	// Apply updates and removals.
-	vals.applyUpdates(updates)
+	keepOmittedPublicKeys := bytes.Equal(vals.QuorumHash, newQuorumHash) &&
+		vals.ThresholdPublicKey != nil && vals.ThresholdPublicKey.Equals(newThresholdPublicKey)
+	vals.applyUpdates(updates, keepOmittedPublicKeys)
 	vals.applyRemovals(deletes)
 
 	sort.Sort(ValidatorsByProTxHashes(vals.Validators))
@@ -1291,9 +1296,8 @@ func (vals *ValidatorSet) ToProto() (*tmproto.ValidatorSet, error) {
 	return vp, nil
 }
 
-// ValidatorSetFromProto sets a protobuf ValidatorSet to the given pointer.
-// It returns an error if any of the validators from the set or the proposer
-// is invalid
+// ValidatorSetFromProto decodes a protobuf validator set.
+// It returns the decoded set alongside any error from ValidateBasic.
 func ValidatorSetFromProto(vp *tmproto.ValidatorSet) (*ValidatorSet, error) {
 	if vp == nil {
 		return nil, ErrValidatorSetNilOrEmpty // validator set should never be nil

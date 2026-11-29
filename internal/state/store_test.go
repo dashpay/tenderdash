@@ -494,3 +494,53 @@ func TestStoreReloadRecomputesPublicKeyAvailability(t *testing.T) {
 	require.Equal(t, vals.Hash(), historical.Hash())
 	require.Equal(t, vals.Proposer().ProTxHash, historical.Proposer().ProTxHash)
 }
+
+func TestStoreReloadDropsInconsistentLegacyPublicKeys(t *testing.T) {
+	for _, slot := range []string{"current", "previous"} {
+		t.Run(slot, func(t *testing.T) {
+			vals, _ := types.RandValidatorSet(3)
+			vals.IncProposerIndex(1)
+			state := makeRandomStateFromValidatorSet(vals, 2, 2, nil)
+			legacy := state.Validators
+			if slot == "previous" {
+				legacy = state.LastValidators
+			}
+			legacy.Validators[0].PubKey = bls12381.GenPrivKey().PubKey()
+			legacy.HasPublicKeys = false
+			require.NoError(t, legacy.ValidateBasic())
+			wire, err := legacy.ToProto()
+			require.NoError(t, err)
+			_, err = types.ValidatorSetFromProto(wire)
+			require.ErrorContains(t, err, "incorrect recovered threshold public key")
+
+			store := sm.NewStore(dbm.NewMemDB())
+			require.NoError(t, store.Save(state))
+			loaded, err := store.Load()
+			require.NoError(t, err)
+			historical, err := store.LoadValidators(2, mockBlockStoreForProposerSelector(t, 2, 2, vals))
+			require.NoError(t, err)
+
+			for name, got := range map[string]*types.ValidatorSet{
+				"current": loaded.Validators, "previous": loaded.LastValidators, "historical": historical,
+			} {
+				require.Equal(t, vals.QuorumHash, got.QuorumHash, name)
+				require.Equal(t, vals.ThresholdPublicKey, got.ThresholdPublicKey, name)
+				require.Equal(t, vals.QuorumType, got.QuorumType, name)
+				require.Equal(t, state.Validators.Proposer().ProTxHash, got.Proposer().ProTxHash, name)
+				require.Equal(t, vals.VotingPowerThreshold, got.VotingPowerThreshold, name)
+				require.Len(t, got.Validators, len(vals.Validators), name)
+				keyed := name != slot && (slot != "current" || name != "historical")
+				require.Equal(t, keyed, got.HasPublicKeys, name)
+				for i, val := range got.Validators {
+					require.Equal(t, vals.Validators[i].ProTxHash, val.ProTxHash, name)
+					require.Equal(t, vals.Validators[i].VotingPower, val.VotingPower, name)
+					if keyed {
+						require.Equal(t, vals.Validators[i].PubKey, val.PubKey, name)
+					} else {
+						require.Nil(t, val.PubKey, name)
+					}
+				}
+			}
+		})
+	}
+}

@@ -47,16 +47,27 @@ func TestSameQuorumPublicKeyRefresh(t *testing.T) {
 
 func TestSameQuorumPublicKeyRefreshValidatesShares(t *testing.T) {
 	complete, _ := factory.MockValidatorSet()
-	local := complete.Copy()
-	for _, val := range local.Validators {
-		val.PubKey = nil
+	invalid := complete.Copy()
+	invalid.Validators[0].PubKey = bls12381.GenPrivKey().PubKey()
+	for _, name := range []string{"initially keyless", "omitted share on a keyed set"} {
+		t.Run(name, func(t *testing.T) {
+			local := complete.Copy()
+			update := invalid.ABCIEquivalentValidatorUpdates()
+			if name == "initially keyless" {
+				for _, val := range local.Validators {
+					val.PubKey = nil
+				}
+				local.HasPublicKeys = false
+			} else {
+				update.ValidatorUpdates[1].PubKey = nil
+			}
+			before := local.Copy()
+			_, err := valsetUpdate(update, local, types.ValidatorParams{
+				PubKeyTypes: []string{types.ABCIPubKeyTypeBLS12381}, VotingPowerThreshold: &complete.VotingPowerThreshold,
+			})
+			require.ErrorContains(t, err, "incorrect recovered threshold public key")
+			require.Equal(t, before.HasPublicKeys, local.HasPublicKeys)
+			require.Equal(t, before.Validators, local.Validators)
+		})
 	}
-	local.HasPublicKeys = false
-	complete.Validators[0].PubKey = bls12381.GenPrivKey().PubKey()
-	_, err := valsetUpdate(complete.ABCIEquivalentValidatorUpdates(), local, types.ValidatorParams{
-		PubKeyTypes: []string{types.ABCIPubKeyTypeBLS12381}, VotingPowerThreshold: &complete.VotingPowerThreshold,
-	})
-	require.Error(t, err, "a complete but inconsistent set of shares must be rejected")
-	require.False(t, local.HasPublicKeys)
-	require.Nil(t, local.Validators[0].PubKey)
 }

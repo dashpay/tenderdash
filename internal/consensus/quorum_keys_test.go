@@ -59,6 +59,25 @@ func TestQuorumKeyRefreshRestoresProposalAndVotes(t *testing.T) {
 	// Recovery becomes active at the next committed height, rebuilding the vote sets.
 	base.LastBlockHeight = 1
 	state.updateToState(base, &types.Commit{Height: 1}, nil)
+	require.True(t, state.Validators.HasPublicKeys)
+
+	update := complete.ABCIEquivalentValidatorUpdates()
+	update.ValidatorUpdates = update.ValidatorUpdates[:1]
+	member := &update.ValidatorUpdates[0]
+	member.PubKey = nil
+	member.NodeAddress = "127.0.0.1:26656"
+	addressChange, err := sm.NewCurrentRoundState(complete.Validators[0].ProTxHash,
+		sm.RoundParams{Source: sm.ProcessProposalSource, ValidatorSetUpdate: update}, base)
+	require.NoError(t, err)
+	require.NoError(t, addressChange.UpdateState(&base))
+	base.LastBlockHeight = 2
+	state.updateToState(base, &types.Commit{Height: 2}, nil)
+	require.True(t, state.Validators.HasPublicKeys, "an address-only update must preserve vote verification keys")
+	_, updated := state.Validators.GetByProTxHash(member.ProTxHash)
+	require.NotNil(t, updated)
+	require.Equal(t, "127.0.0.1", updated.NodeAddress.Hostname)
+	require.EqualValues(t, 26656, updated.NodeAddress.Port)
+
 	proposer.committedState = base
 	proposal = makeProposal()
 	require.NoError(t, proposer.Set(ctx, proposal, proposal.Timestamp, &state.RoundState))
@@ -83,7 +102,7 @@ func TestQuorumKeyRefreshRestoresProposalAndVotes(t *testing.T) {
 
 func TestValidatorMissingQuorumKeysReadiness(t *testing.T) {
 	var output bytes.Buffer
-	logger, err := log.NewLogger("error", &output)
+	logger, err := log.NewLogger("info", &output)
 	require.NoError(t, err)
 	metrics := NopMetrics()
 	missingKeys := &recordingGauge{}
@@ -124,18 +143,26 @@ func TestValidatorMissingQuorumKeysReadiness(t *testing.T) {
 		set(missing, height)
 	}
 	require.Equal(t, 1, strings.Count(output.String(), "\n"), "one log per continuous missing-key range")
+	missingLogEnd := output.Len()
 	set(complete, 14)
 	gauge(0)
-	set(missing, 15)
+	set(complete, 15)
+	var recovery map[string]interface{}
+	require.NoError(t, json.Unmarshal(bytes.TrimSpace(output.Bytes()[missingLogEnd:]), &recovery), "expected one recovery record")
+	require.Equal(t, "info", recovery["level"])
+	require.Equal(t, "quorum member public keys restored", recovery["message"])
+	require.Equal(t, complete.QuorumHash.String(), recovery["quorum_hash"])
+	require.EqualValues(t, 14, recovery["height"])
+	set(missing, 16)
 	gauge(1)
-	require.Equal(t, 2, strings.Count(output.String(), "\n"))
+	require.Equal(t, 3, strings.Count(output.String(), "\n"))
 	rotated := missing.Copy()
 	rotated.QuorumHash = crypto.RandQuorumHash()
-	set(rotated, 16)
-	require.Equal(t, 3, strings.Count(output.String(), "\n"))
+	set(rotated, 17)
+	require.Equal(t, 4, strings.Count(output.String(), "\n"))
 	emitter.Emit(setPrivValidatorEventName, privValidator{ProTxHash: crypto.RandProTxHash()})
 	gauge(0)
 	emitter.Emit(setPrivValidatorEventName, privValidator{})
 	gauge(0)
-	require.Equal(t, 3, strings.Count(output.String(), "\n"))
+	require.Equal(t, 4, strings.Count(output.String(), "\n"))
 }
