@@ -45,10 +45,14 @@ func TestSimpleQueueHeapLimit(t *testing.T) {
 		const size = 8
 		q := r.queueFactory(size, false).(*simpleQueue)
 		defer q.close()
-		for i := 0; i < 256; i++ {
-			enqueueSimpleQueue(t, ctx, q, Envelope{ChannelID: 1})
+		const offered = 256
+		evicted := make(chan struct{}, offered)
+		for range offered {
+			enqueueSimpleQueueWithEvictionNotification(t, ctx, q, Envelope{ChannelID: 1}, evicted)
 		}
-		require.LessOrEqual(t, drainQueue(t, q), 128+cap(q.input)+cap(q.output))
+		held, _ := drainQueue(t, ctx, q, evicted, offered)
+		require.Positive(t, held)
+		require.LessOrEqual(t, held, 128+cap(q.input)+cap(q.output))
 	})
 }
 
