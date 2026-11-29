@@ -2,6 +2,7 @@ package state
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 
 	"github.com/rs/zerolog"
@@ -352,6 +353,9 @@ func valsetUpdate(
 }
 
 func validateSameQuorumUpdate(vals *types.ValidatorSet, hadPublicKeys bool, updates []*types.Validator) error {
+	if hadPublicKeys && !vals.HasPublicKeys {
+		return errors.New("same-quorum update leaves a ready validator set without complete public key shares")
+	}
 	if hadPublicKeys || !vals.HasPublicKeys {
 		return vals.ValidateBasic()
 	}

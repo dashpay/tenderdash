@@ -3,8 +3,10 @@ package state
 import (
 	"testing"
 
+	"github.com/dashpay/dashd-go/btcjson"
 	"github.com/stretchr/testify/require"
 
+	abci "github.com/dashpay/tenderdash/abci/types"
 	"github.com/dashpay/tenderdash/crypto"
 	"github.com/dashpay/tenderdash/crypto/bls12381"
 	"github.com/dashpay/tenderdash/internal/test/factory"
@@ -70,6 +72,28 @@ func TestSameQuorumPublicKeyRefreshValidatesShares(t *testing.T) {
 			require.Equal(t, before.Validators, local.Validators)
 		})
 	}
+}
+
+func TestSameQuorumUpdateRejectsNewMemberWithoutPublicKey(t *testing.T) {
+	ready, _ := types.RandValidatorSet(99)
+	ready.QuorumType = btcjson.LLMQType_100_67
+	require.True(t, ready.HasPublicKeys)
+	require.NoError(t, ready.ValidateBasic())
+	before := ready.Copy()
+
+	newMember := crypto.RandProTxHash()
+	require.False(t, ready.HasProTxHash(newMember))
+	update := ready.ABCIEquivalentValidatorUpdates()
+	update.ValidatorUpdates = []abci.ValidatorUpdate{
+		types.TM2PB.NewValidatorUpdate(nil, types.DefaultDashVotingPower, newMember, ""),
+	}
+	base := State{
+		InitialHeight: 1, LastBlockHeight: 524, Validators: ready, ConsensusParams: *types.DefaultConsensusParams(),
+	}
+	_, err := NewCurrentRoundState(ready.Validators[0].ProTxHash,
+		RoundParams{ValidatorSetUpdate: update, Source: ProcessProposalSource}, base)
+	require.ErrorContains(t, err, "public key")
+	require.Equal(t, before, ready)
 }
 
 func TestSameQuorumPublicKeyRefreshWithoutMemberChanges(t *testing.T) {
