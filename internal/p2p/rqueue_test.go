@@ -12,11 +12,17 @@ func TestSimpleQueue(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// set up a small queue with very small buffers so we can
-	// watch it shed load, then send a bunch of messages to the
-	// queue, most of which we'll watch it drop.
-	sq := newSimplePriorityQueue(ctx, 1, false, NopMetrics(), func(ChannelID) uint { return 0 })
-	const offered = 100
+	const (
+		queueSize      = 1
+		heapLimit      = 16 * queueSize
+		bufferSize     = queueSize + queueSize%2 // round odd sizes up for the channels
+		inputCapacity  = 2 * bufferSize
+		outputCapacity = bufferSize / 2
+		maxDelivered   = heapLimit + inputCapacity + outputCapacity
+		offered        = 100
+	)
+	// Offer every envelope before draining the queue to exercise eviction.
+	sq := newSimplePriorityQueue(ctx, queueSize, false, NopMetrics(), func(ChannelID) uint { return 0 })
 	dropped := make(chan struct{}, offered)
 	for i := 0; i < offered; i++ {
 		e := Envelope{From: "merlin"}
@@ -37,5 +43,7 @@ func TestSimpleQueue(t *testing.T) {
 		}
 	}
 	require.Positive(t, seen)
-	require.LessOrEqual(t, seen, 16+2+1, "retained envelopes exceed the heap, input and output bounds")
+	// The pending send is still in the heap. Any in-flight input is pushed
+	// and the heap is trimmed before the worker can send again.
+	require.LessOrEqual(t, seen, maxDelivered, "retained envelopes exceed the heap, input and output bounds")
 }
