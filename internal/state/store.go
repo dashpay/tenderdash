@@ -210,13 +210,10 @@ func storedValidatorSetFromProto(vp *tmproto.ValidatorSet) (*types.ValidatorSet,
 		return vals, err
 	}
 
-	// Older snapshots with a false flag could contain shares that were never checked together.
+	// Keep individual shares available to historical evidence verification.
 	vals.HasPublicKeys = false
 	if err := vals.ValidateBasic(); err != nil {
 		return nil, err
-	}
-	for _, val := range vals.Validators {
-		val.PubKey = nil
 	}
 	return vals, nil
 }

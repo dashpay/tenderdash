@@ -901,7 +901,7 @@ func (vals *ValidatorSet) updateWithChangeSet(changes []*Validator, allowDeletes
 		return err
 	}
 	// Apply updates and removals.
-	keepOmittedPublicKeys := bytes.Equal(vals.QuorumHash, newQuorumHash) &&
+	keepOmittedPublicKeys := vals.HasPublicKeys && bytes.Equal(vals.QuorumHash, newQuorumHash) &&
 		vals.ThresholdPublicKey != nil && vals.ThresholdPublicKey.Equals(newThresholdPublicKey)
 	vals.applyUpdates(updates, keepOmittedPublicKeys)
 	vals.applyRemovals(deletes)

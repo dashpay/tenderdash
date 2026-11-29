@@ -495,7 +495,7 @@ func TestStoreReloadRecomputesPublicKeyAvailability(t *testing.T) {
 	require.Equal(t, vals.Proposer().ProTxHash, historical.Proposer().ProTxHash)
 }
 
-func TestStoreReloadDropsInconsistentLegacyPublicKeys(t *testing.T) {
+func TestStoreReloadKeepsInconsistentLegacyPublicKeys(t *testing.T) {
 	for _, slot := range []string{"current", "previous"} {
 		t.Run(slot, func(t *testing.T) {
 			vals, _ := types.RandValidatorSet(3)
@@ -531,16 +531,59 @@ func TestStoreReloadDropsInconsistentLegacyPublicKeys(t *testing.T) {
 				require.Len(t, got.Validators, len(vals.Validators), name)
 				keyed := name != slot && (slot != "current" || name != "historical")
 				require.Equal(t, keyed, got.HasPublicKeys, name)
+				want := vals
+				if !keyed {
+					want = legacy
+				}
 				for i, val := range got.Validators {
-					require.Equal(t, vals.Validators[i].ProTxHash, val.ProTxHash, name)
-					require.Equal(t, vals.Validators[i].VotingPower, val.VotingPower, name)
-					if keyed {
-						require.Equal(t, vals.Validators[i].PubKey, val.PubKey, name)
-					} else {
-						require.Nil(t, val.PubKey, name)
-					}
+					require.Equal(t, want.Validators[i].ProTxHash, val.ProTxHash, name)
+					require.Equal(t, want.Validators[i].VotingPower, val.VotingPower, name)
+					require.Equal(t, want.Validators[i].PubKey, val.PubKey, name)
 				}
 			}
+		})
+	}
+}
+
+func TestSameQuorumPublicKeyRefreshAfterPartialStoreReload(t *testing.T) {
+	complete, _ := types.RandValidatorSet(3)
+	legacy := complete.Copy()
+	staleShare := bls12381.GenPrivKey().PubKey()
+	legacy.Validators[0].PubKey = staleShare
+	legacy.Validators[1].PubKey = nil
+	legacy.HasPublicKeys = false
+	store := sm.NewStore(dbm.NewMemDB())
+	state := makeRandomStateFromValidatorSet(legacy, 2, 2, nil)
+	require.NoError(t, store.Save(state))
+	loaded, err := store.Load()
+	require.NoError(t, err)
+	require.False(t, loaded.Validators.HasPublicKeys)
+	require.Equal(t, staleShare, loaded.Validators.Validators[0].PubKey)
+	require.Nil(t, loaded.Validators.Validators[1].PubKey)
+
+	update := complete.ABCIEquivalentValidatorUpdates()
+	update.ValidatorUpdates[0].PubKey = nil
+	for _, tc := range []struct {
+		name      string
+		updates   []abci.ValidatorUpdate
+		wantShare crypto.PubKey
+	}{
+		{name: "omitted share", updates: update.ValidatorUpdates},
+		{name: "unchanged member", updates: update.ValidatorUpdates[1:], wantShare: staleShare},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := loaded.Copy()
+			partial := &abci.ValidatorSetUpdate{
+				ValidatorUpdates: tc.updates, QuorumHash: update.QuorumHash, ThresholdPublicKey: update.ThresholdPublicKey,
+			}
+			params := sm.RoundParamsFromProcessProposal(&abci.ResponseProcessProposal{ValidatorSetUpdate: partial}, nil, 0)
+			next, err := sm.NewCurrentRoundState(complete.Validators[0].ProTxHash, params, base)
+			require.NoError(t, err)
+			require.NoError(t, next.UpdateState(&base))
+			require.False(t, base.Validators.HasPublicKeys)
+			require.Equal(t, tc.wantShare, base.Validators.Validators[0].PubKey)
+			require.Equal(t, complete.Validators[1].PubKey, base.Validators.Validators[1].PubKey)
+			require.Equal(t, complete.Hash(), base.Validators.Hash())
 		})
 	}
 }

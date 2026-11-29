@@ -71,3 +71,15 @@ func TestSameQuorumPublicKeyRefreshValidatesShares(t *testing.T) {
 		})
 	}
 }
+
+func TestSameQuorumPublicKeyRefreshWithoutMemberChanges(t *testing.T) {
+	legacy, _ := factory.MockValidatorSet()
+	legacy.Validators[0].PubKey = bls12381.GenPrivKey().PubKey()
+	legacy.HasPublicKeys = false
+	params := types.ValidatorParams{VotingPowerThreshold: &legacy.VotingPowerThreshold}
+
+	next, err := valsetUpdate(nil, legacy, params)
+	require.NoError(t, err)
+	require.False(t, next.HasPublicKeys)
+	require.Equal(t, legacy.Validators[0].PubKey, next.Validators[0].PubKey)
+}
