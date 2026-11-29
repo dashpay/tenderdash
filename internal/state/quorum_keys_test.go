@@ -47,6 +47,42 @@ func TestSameQuorumPublicKeyRefresh(t *testing.T) {
 	}
 }
 
+func TestSameQuorumPublicKeyRefreshAcrossBlocks(t *testing.T) {
+	complete, _ := factory.MockValidatorSet()
+	keyless := complete.Copy()
+	for _, val := range keyless.Validators {
+		val.PubKey = nil
+	}
+	keyless.HasPublicKeys = false
+	params := *types.DefaultConsensusParams()
+	params.Validator.VotingPowerThreshold = &complete.VotingPowerThreshold
+	state := State{InitialHeight: 1, LastBlockHeight: 524, Validators: keyless, ConsensusParams: params}
+	proTxHash := complete.Validators[0].ProTxHash
+
+	fullUpdate := complete.ABCIEquivalentValidatorUpdates()
+	firstUpdate, remainingUpdate := *fullUpdate, *fullUpdate
+	firstUpdate.ValidatorUpdates = fullUpdate.ValidatorUpdates[:1]
+	remainingUpdate.ValidatorUpdates = fullUpdate.ValidatorUpdates[1:]
+
+	firstResponse := &abci.ResponseProcessProposal{ValidatorSetUpdate: &firstUpdate}
+	first, err := NewCurrentRoundState(proTxHash, RoundParamsFromProcessProposal(firstResponse, nil, 0), state)
+	require.NoError(t, err)
+	require.False(t, first.NextValidators.HasPublicKeys)
+	require.NoError(t, first.UpdateState(&state))
+	state.LastBlockHeight = first.GetHeight()
+	require.False(t, state.Validators.HasPublicKeys)
+	require.Equal(t, complete.Validators[0].PubKey, state.Validators.Validators[0].PubKey)
+	require.Nil(t, state.Validators.Validators[1].PubKey)
+
+	secondResponse := &abci.ResponseProcessProposal{ValidatorSetUpdate: &remainingUpdate}
+	second, err := NewCurrentRoundState(proTxHash, RoundParamsFromProcessProposal(secondResponse, nil, 0), state)
+	require.NoError(t, err)
+	require.True(t, second.NextValidators.HasPublicKeys, "the committed share and remaining shares make the quorum ready")
+	require.Equal(t, complete.ThresholdPublicKey, second.NextValidators.ThresholdPublicKey)
+	require.NoError(t, second.UpdateState(&state))
+	require.True(t, state.Validators.HasPublicKeys)
+}
+
 func TestSameQuorumPublicKeyRefreshValidatesShares(t *testing.T) {
 	complete, _ := factory.MockValidatorSet()
 	invalid := complete.Copy()
