@@ -51,29 +51,23 @@ func TestDeliveryProgressIsCoalesced(t *testing.T) {
 }
 
 func TestSimplePriorityQueueDoesNotPopWhenOutputIsFull(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	queue := newSimplePriorityQueue(ctx, 2, NopMetrics(), func(ChannelID) uint { return 0 })
+	queue := newSimplePriorityQueue(ctx, 2, false, NopMetrics(), func(ChannelID) uint { return 0 })
+	fillSimpleQueueOutput(queue)
 	for i := 0; i < 3; i++ {
-		queue.enqueue() <- Envelope{
+		enqueueSimpleQueue(t, ctx, queue, Envelope{
 			To:      types.NodeID(string(rune('a' + i))),
 			Message: &p2pproto.Envelope{},
-		}
+		})
 	}
-	require.Eventually(t, func() bool {
-		return len(queue.input) == 0 && len(queue.output) == 1
-	}, time.Second, time.Millisecond)
-	time.Sleep(20 * time.Millisecond)
+	waitSimpleQueueInput(t, ctx, queue)
+	drainSimpleQueueOutput(t, queue)
 
-	seen := make(map[types.NodeID]struct{})
-	for i := 0; i < 3; i++ {
-		select {
-		case envelope := <-queue.dequeue():
-			seen[envelope.To] = struct{}{}
-		case <-time.After(time.Second):
-			t.Fatal("queue dropped an envelope while its output was full")
-		}
+	seen := make([]types.NodeID, 4)
+	for i := range seen {
+		seen[i] = receiveSimpleQueue(t, queue).To
 	}
-	require.Len(t, seen, 3)
+	require.ElementsMatch(t, []types.NodeID{"a", "b", "c", ""}, seen)
 }

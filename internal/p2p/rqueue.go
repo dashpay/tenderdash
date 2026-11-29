@@ -10,7 +10,7 @@ import (
 	"github.com/cosmos/gogoproto/proto"
 )
 
-// Allow bursts while bounding heap memory and trimming work by buffer size.
+// Bound inbound heap memory and trimming work by the channel buffer size.
 const simpleQueueCapacityMultiplier = 16
 
 type simpleQueue struct {
@@ -24,10 +24,13 @@ type simpleQueue struct {
 	priorityFn func(ChannelID) uint
 }
 
-func newSimplePriorityQueue(ctx context.Context, size int, metrics *Metrics, priorityFn func(ChannelID) uint) *simpleQueue {
+func newSimplePriorityQueue(ctx context.Context, size int, outbound bool, metrics *Metrics, priorityFn func(ChannelID) uint) *simpleQueue {
 	maxSize := size * simpleQueueCapacityMultiplier
 	if size%2 != 0 {
 		size++
+	}
+	if outbound {
+		maxSize = size * size
 	}
 
 	ctx, cancel := context.WithCancel(ctx)
@@ -80,16 +83,21 @@ func (q *simpleQueue) run(ctx context.Context) {
 
 			// Trim every push to bound the heap even while output is blocked.
 			if len(pq) > q.maxSize {
-				sort.Sort(pq)
-				for _, dropped := range pq[q.maxSize:] {
-					q.metrics.PeerQueueDroppedMsgs.With("ch_id", strconv.Itoa(int(dropped.envelope.ChannelID))).Add(1)
-					dropped.envelope.NotifyDelivery()
-				}
-				pq = pq[:q.maxSize]
+				pq = q.trim(pq)
 			}
 
 		case out <- next:
 			heap.Pop(&pq)
 		}
 	}
+}
+
+func (q *simpleQueue) trim(pq priorityQueue) priorityQueue {
+	sort.Sort(pq)
+	for _, dropped := range pq[q.maxSize:] {
+		q.metrics.PeerQueueDroppedMsgs.With("ch_id", strconv.Itoa(int(dropped.envelope.ChannelID))).Add(1)
+		dropped.envelope.NotifyDelivery()
+	}
+	clear(pq[q.maxSize:])
+	return pq[:q.maxSize]
 }

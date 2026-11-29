@@ -22,12 +22,12 @@ func TestLoadRouterSharedQueueOccupancyAndDrops(t *testing.T) {
 		t.Skip("skipping test in short mode")
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	// Use a small queue to reach its ceiling quickly.
 	const capacity = 8
-	q := newSimplePriorityQueue(ctx, capacity, NopMetrics(), func(ChannelID) uint { return 0 })
+	q := newSimplePriorityQueue(ctx, capacity, false, NopMetrics(), func(ChannelID) uint { return 0 })
 	// The queue holds envelopes in three places: waiting in the input buffer,
 	// in the heap, and popped into the output buffer. The heap is trimmed to
 	// maxSize on every push. The run loop holds one envelope in none of these
@@ -42,11 +42,7 @@ func TestLoadRouterSharedQueueOccupancyAndDrops(t *testing.T) {
 	// consumer keeping up leaves the queue empty whatever arrives.
 	const offered = 40 * capacity * capacity
 	for i := 0; i < offered; i++ {
-		select {
-		case q.enqueue() <- Envelope{ChannelID: ConsensusVoteChannel, Message: &tmcons.Vote{}}:
-		case <-time.After(5 * time.Second):
-			t.Fatal("the queue stopped accepting, so the ceiling cannot be measured")
-		}
+		enqueueSimpleQueue(t, ctx, q, Envelope{ChannelID: ConsensusVoteChannel, Message: &tmcons.Vote{}})
 	}
 
 	held := drainQueue(t, q)
@@ -63,7 +59,7 @@ func TestLoadRouterSharedQueueOccupancyAndDrops(t *testing.T) {
 	// this node has admitted, and this bounds what is waiting to be.
 	for _, chDesc := range ConsensusChannelDescriptors() {
 		size := chDesc.RecvBufferCapacity
-		reportf(t, "channel %q: shared inbound queue holds up to %d envelopes of up to %d bytes",
+		reportf(t, "channel %q: shared inbound queue heap holds up to %d envelopes of up to %d bytes",
 			chDesc.Name, size*simpleQueueCapacityMultiplier, chDesc.RecvMessageCapacity)
 	}
 }
