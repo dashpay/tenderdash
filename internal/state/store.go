@@ -197,25 +197,11 @@ func (store dbStore) loadState(key []byte) (state State, err error) {
 		panic(fmt.Sprintf("data has been corrupted or its spec has changed: %+v", err))
 	}
 
-	sm, err := stateFromProto(sp, storedValidatorSetFromProto)
+	sm, err := stateFromProto(sp, types.StoredValidatorSetFromProto)
 	if err != nil {
 		return state, err
 	}
 	return *sm, nil
-}
-
-func storedValidatorSetFromProto(vp *tmproto.ValidatorSet) (*types.ValidatorSet, error) {
-	vals, err := types.ValidatorSetFromProto(vp)
-	if err == nil || vals == nil || vp.HasPublicKeys || !vals.HasPublicKeys {
-		return vals, err
-	}
-
-	// Keep individual shares available to historical evidence verification.
-	vals.HasPublicKeys = false
-	if err := vals.ValidateBasic(); err != nil {
-		return nil, err
-	}
-	return vals, nil
 }
 
 // Save persists the State, the ValidatorsInfo, and the ConsensusParamsInfo to the database.
@@ -598,7 +584,7 @@ func (store dbStore) LoadValidators(height int64, bs selectproposer.BlockStore) 
 		return nil, ErrNoValSetForHeight{Height: height, Err: err}
 	}
 
-	valSet, err := storedValidatorSetFromProto(valInfo.ValidatorSet)
+	valSet, err := types.StoredValidatorSetFromProto(valInfo.ValidatorSet)
 	if err != nil {
 		return nil, err
 	}

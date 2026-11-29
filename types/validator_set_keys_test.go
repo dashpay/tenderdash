@@ -52,6 +52,15 @@ func TestValidatorSetUpdatePublicKeyAvailability(t *testing.T) {
 	require.True(t, local.HasPublicKeys, "removing the last keyless member restores availability")
 }
 
+func TestValidatorSetEmptyChangeSetIsNoOp(t *testing.T) {
+	legacy, _ := RandValidatorSet(3)
+	legacy.HasPublicKeys = false
+	before := legacy.Copy()
+
+	require.NoError(t, legacy.UpdateWithChangeSet(nil, nil, nil))
+	require.Equal(t, before, legacy)
+}
+
 func TestValidatorSetFromProtoRecomputesPublicKeyAvailability(t *testing.T) {
 	for _, completeKeys := range []bool{true, false} {
 		complete, _ := RandValidatorSet(3)

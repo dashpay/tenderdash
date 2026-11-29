@@ -926,12 +926,15 @@ func (vals *ValidatorSet) updateWithChangeSet(changes []*Validator, allowDeletes
 //   - performs scaling and centering of priority values
 //
 // If an error is detected during verification steps, it is returned and the validator set
-// is not changed.
+// is not changed. An empty change set leaves the validator set unchanged.
 func (vals *ValidatorSet) UpdateWithChangeSet(
 	changes []*Validator,
 	newThresholdPublicKey crypto.PubKey,
 	newQuorumHash crypto.QuorumHash,
 ) error {
+	if len(changes) == 0 {
+		return nil
+	}
 	if err := vals.updateWithChangeSet(changes, true, newThresholdPublicKey, newQuorumHash); err != nil {
 		return err
 	}
@@ -1346,6 +1349,22 @@ func ValidatorSetFromProto(vp *tmproto.ValidatorSet) (*ValidatorSet, error) {
 	vals.HasPublicKeys = vals.HasCompletePublicKeys()
 
 	return vals, vals.ValidateBasic()
+}
+
+// StoredValidatorSetFromProto decodes a validator set from local persistence.
+// Structurally valid legacy records with a false flag retain their individual
+// shares even if those shares cannot recover the threshold key.
+func StoredValidatorSetFromProto(vp *tmproto.ValidatorSet) (*ValidatorSet, error) {
+	vals, err := ValidatorSetFromProto(vp)
+	if err == nil || vals == nil || vp.HasPublicKeys || !vals.HasPublicKeys {
+		return vals, err
+	}
+
+	vals.HasPublicKeys = false
+	if err := vals.ValidateBasic(); err != nil {
+		return nil, err
+	}
+	return vals, nil
 }
 
 //----------------------------------------
