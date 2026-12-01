@@ -356,7 +356,8 @@ func (r *Reactor) OnStart(ctx context.Context) error {
 // OnStop stops the reactor by signaling to all spawned goroutines to exit and
 // blocking until they all exit.
 func (r *Reactor) OnStop() {
-	// tell the dispatcher to stop sending any more requests
+	// Drop pending light block calls so late responses are refused. Their
+	// requests end with the contexts they were made with, not here.
 	r.dispatcher.Close()
 }
 
@@ -1174,10 +1175,7 @@ func (r *Reactor) handleLightBlockMessage(ctx context.Context, envelope *p2p.Env
 			height = msg.LightBlock.SignedHeader.Header.Height
 		}
 		r.logger.Info("received light block response", "peer", envelope.From, "height", height)
-		if err := r.dispatcher.Respond(ctx, msg.LightBlock, envelope.From, envelope.ConnID); err != nil {
-			if errors.Is(err, context.Canceled) {
-				return err
-			}
+		if err := r.dispatcher.Respond(msg.LightBlock, envelope.From, envelope.ConnID); err != nil {
 			r.logger.Error("error processing light block response",
 				"height", height,
 				"error", err)
