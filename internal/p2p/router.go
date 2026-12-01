@@ -165,7 +165,7 @@ type Router struct {
 	peerQueues map[types.NodeID]queue // outbound messages per peer for all channels
 	// the channels that the peer queue has open
 	peerChannels     map[types.NodeID]ChannelIDSet
-	queueFactory     func(int) queue
+	queueFactory     func(size int) queue
 	nodeInfoProducer func() *types.NodeInfo
 	deliveryMtx      sync.Mutex
 	deliveries       map[types.NodeID]*deliverySet
@@ -228,7 +228,7 @@ func NewRouter(
 // createQueueFactory creates a queue factory function based on the queue type
 //
 // Caller should hold the r.channelMtx RLock.
-func (r *Router) createQueueFactory(ctx context.Context) (func(int) queue, error) {
+func (r *Router) createQueueFactory(ctx context.Context) (func(size int) queue, error) {
 	switch r.options.QueueType {
 	case queueTypeFifo:
 		return newFIFOQueue, nil
@@ -244,7 +244,9 @@ func (r *Router) createQueueFactory(ctx context.Context) (func(int) queue, error
 		}, nil
 
 	case queueTypeSimplePriority:
-		return func(size int) queue { return newSimplePriorityQueue(ctx, size, r.metrics, r.channelPriority) }, nil
+		return func(size int) queue {
+			return newSimplePriorityQueue(ctx, size, r.metrics, r.channelPriority)
+		}, nil
 
 	default:
 		return nil, fmt.Errorf("cannot construct queue of type %q", r.options.QueueType)
