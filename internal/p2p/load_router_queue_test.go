@@ -27,7 +27,7 @@ func TestLoadRouterSharedQueueOccupancyAndDrops(t *testing.T) {
 
 	// Use a small queue to reach its ceiling quickly.
 	const capacity = 8
-	q := newSimplePriorityQueue(ctx, capacity, false, NopMetrics(), func(ChannelID) uint { return 0 })
+	q := newSimplePriorityQueue(ctx, capacity, NopMetrics(), func(ChannelID) uint { return 0 })
 	// The queue holds envelopes in three places: waiting in the input buffer,
 	// in the heap, and popped into the output buffer. The heap is trimmed to
 	// maxSize on every push. The run loop holds one envelope in none of these
@@ -48,9 +48,9 @@ func TestLoadRouterSharedQueueOccupancyAndDrops(t *testing.T) {
 	}
 
 	held, dropped := drainQueue(t, ctx, q, evicted, offered)
-	reportf(t, "shared inbound queue at capacity %d: %d envelopes offered, %d retained "+
+	reportf(t, "shared inbound queue with buffer size %d and heap limit %d: %d envelopes offered, %d retained "+
 		"(ceiling %d), %d evicted",
-		capacity, offered, held, ceiling, dropped)
+		capacity, q.maxSize, offered, held, ceiling, dropped)
 
 	require.LessOrEqual(t, held, ceiling,
 		"the shared inbound queue retained more than its ceiling, so its memory is unbounded")
@@ -61,8 +61,8 @@ func TestLoadRouterSharedQueueOccupancyAndDrops(t *testing.T) {
 	// this node has admitted, and this bounds what is waiting to be.
 	for _, chDesc := range ConsensusChannelDescriptors() {
 		size := chDesc.RecvBufferCapacity
-		reportf(t, "channel %q: shared inbound queue heap holds up to %d envelopes of up to %d bytes",
-			chDesc.Name, size*simpleQueueCapacityMultiplier, chDesc.RecvMessageCapacity)
+		reportf(t, "channel %q: receive buffer size %d, shared inbound heap limit %d envelopes of up to %d bytes",
+			chDesc.Name, size, size*simpleQueueCapacityMultiplier, chDesc.RecvMessageCapacity)
 	}
 }
 

@@ -13,6 +13,7 @@ import (
 	metricsdto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/dashpay/tenderdash/config"
 	tmsync "github.com/dashpay/tenderdash/internal/libs/sync"
 	"github.com/dashpay/tenderdash/libs/log"
 	"github.com/dashpay/tenderdash/types"
@@ -22,37 +23,49 @@ func TestSimpleQueueHeapLimit(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	r := simpleQueueTestRouter(t, ctx, NopMetrics())
-	for _, tc := range []struct{ size, heapLimit int }{{0, 0}, {1, 16}, {7, 112}, {8, 128}, {32, 512}} {
+	for _, tc := range []struct{ size, heapLimit int }{{0, 0}, {1, 32}, {7, 224}, {8, 256}, {32, 1_024}} {
 		t.Run(strconv.Itoa(tc.size), func(t *testing.T) {
-			q := r.queueFactory(tc.size, false).(*simpleQueue)
+			q := r.queueFactory(tc.size).(*simpleQueue)
 			defer q.close()
 			require.Equal(t, tc.heapLimit, q.maxSize)
 		})
 	}
-	t.Run("inbound vote channel", func(t *testing.T) {
-		_, err := r.OpenChannel(ctx, ConsensusChannelDescriptors()[ConsensusVoteChannel])
-		require.NoError(t, err)
-		r.channelMtx.RLock()
-		q := r.channelQueues[ConsensusVoteChannel].(*simpleQueue)
-		r.channelMtx.RUnlock()
-		require.Equal(t, 65_536, q.maxSize)
-	})
+	chDescs := ChannelDescriptors(config.DefaultConfig())
+	for _, tc := range []struct {
+		id        ChannelID
+		heapLimit int
+	}{
+		{BlockSyncChannel, 32_768},
+		{ChunkChannel, 4_096},
+		{ConsensusVoteChannel, 131_072},
+	} {
+		desc := chDescs[tc.id]
+		t.Run("inbound "+desc.Name, func(t *testing.T) {
+			_, err := r.OpenChannel(ctx, desc)
+			require.NoError(t, err)
+			r.channelMtx.RLock()
+			q := r.channelQueues[tc.id].(*simpleQueue)
+			r.channelMtx.RUnlock()
+			require.Equal(t, tc.heapLimit, q.maxSize)
+		})
+	}
 	t.Run("outbound peer", func(t *testing.T) {
 		q := r.getOrMakeQueue("peer", nil).(*simpleQueue)
 		require.Equal(t, 1_024, q.maxSize)
 	})
 	t.Run("retained", func(t *testing.T) {
 		const size = 8
-		q := r.queueFactory(size, false).(*simpleQueue)
+		q := r.queueFactory(size).(*simpleQueue)
 		defer q.close()
-		const offered = 256
+		const heapLimit = 256
+		const offered = 2 * heapLimit
 		evicted := make(chan struct{}, offered)
 		for range offered {
 			enqueueSimpleQueueWithEvictionNotification(t, ctx, q, Envelope{ChannelID: 1}, evicted)
 		}
 		held, _ := drainQueue(t, ctx, q, evicted, offered)
 		require.Positive(t, held)
-		require.LessOrEqual(t, held, 128+cap(q.input)+cap(q.output))
+		require.LessOrEqual(t, held, heapLimit+cap(q.input)+cap(q.output))
 	})
 }
 
@@ -93,7 +106,7 @@ func TestSimpleQueueTrimMetricAndDelivery(t *testing.T) {
 	metrics := NopMetrics()
 	metrics.PeerQueueDroppedMsgs = kitprometheus.NewCounter(drops)
 	r := simpleQueueTestRouter(t, ctx, metrics)
-	q := r.queueFactory(8, false).(*simpleQueue)
+	q := r.queueFactory(8).(*simpleQueue)
 	fillSimpleQueueOutput(q)
 	dropped := make(chan struct{}, q.maxSize)
 	for i := 0; i < q.maxSize; i++ {

@@ -54,7 +54,7 @@ func TestSimplePriorityQueueDoesNotPopWhenOutputIsFull(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	queue := newSimplePriorityQueue(ctx, 2, false, NopMetrics(), func(ChannelID) uint { return 0 })
+	queue := newSimplePriorityQueue(ctx, 2, NopMetrics(), func(ChannelID) uint { return 0 })
 	fillSimpleQueueOutput(queue)
 	for i := 0; i < 3; i++ {
 		enqueueSimpleQueue(t, ctx, queue, Envelope{

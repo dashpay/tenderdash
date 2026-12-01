@@ -165,7 +165,7 @@ type Router struct {
 	peerQueues map[types.NodeID]queue // outbound messages per peer for all channels
 	// the channels that the peer queue has open
 	peerChannels     map[types.NodeID]ChannelIDSet
-	queueFactory     func(size int, outbound bool) queue
+	queueFactory     func(size int) queue
 	nodeInfoProducer func() *types.NodeInfo
 	deliveryMtx      sync.Mutex
 	deliveries       map[types.NodeID]*deliverySet
@@ -227,13 +227,13 @@ func NewRouter(
 // createQueueFactory creates a queue factory function based on the queue type
 //
 // Caller should hold the r.channelMtx RLock.
-func (r *Router) createQueueFactory(ctx context.Context) (func(size int, outbound bool) queue, error) {
+func (r *Router) createQueueFactory(ctx context.Context) (func(size int) queue, error) {
 	switch r.options.QueueType {
 	case queueTypeFifo:
-		return func(size int, _ bool) queue { return newFIFOQueue(size) }, nil
+		return newFIFOQueue, nil
 
 	case queueTypePriority:
-		return func(size int, _ bool) queue {
+		return func(size int) queue {
 			if size%2 != 0 {
 				size++
 			}
@@ -243,8 +243,8 @@ func (r *Router) createQueueFactory(ctx context.Context) (func(size int, outboun
 		}, nil
 
 	case queueTypeSimplePriority:
-		return func(size int, outbound bool) queue {
-			return newSimplePriorityQueue(ctx, size, outbound, r.metrics, r.channelPriority)
+		return func(size int) queue {
+			return newSimplePriorityQueue(ctx, size, r.metrics, r.channelPriority)
 		}, nil
 
 	default:
@@ -282,7 +282,7 @@ func (r *Router) OpenChannel(ctx context.Context, chDesc *ChannelDescriptor) (Ch
 	}
 	r.chDescs[id] = chDesc
 
-	queue := r.queueFactory(chDesc.RecvBufferCapacity, false)
+	queue := r.queueFactory(chDesc.RecvBufferCapacity)
 	outCh := make(chan Envelope, chDesc.RecvBufferCapacity)
 	errCh := make(chan PeerError, chDesc.RecvBufferCapacity)
 	channel := NewChannel(chDesc.ID, chDesc.Name, queue.dequeue(), outCh, errCh)
@@ -658,7 +658,7 @@ func (r *Router) getOrMakeQueue(peerID types.NodeID, channels ChannelIDSet) queu
 	}
 
 	r.channelMtx.RLock()
-	peerQueue := r.queueFactory(queueBufferDefault, true)
+	peerQueue := r.queueFactory(queueBufferDefault)
 	r.channelMtx.RUnlock()
 
 	r.peerQueues[peerID] = peerQueue

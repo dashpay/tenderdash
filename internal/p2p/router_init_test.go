@@ -31,7 +31,7 @@ func TestRouter_ReadyAfterQueue(t *testing.T) {
 
 	queueStarted := make(chan struct{})
 	releaseQueue := make(chan struct{})
-	router.queueFactory = func(size int, _ bool) queue {
+	router.queueFactory = func(size int) queue {
 		close(queueStarted)
 		select {
 		case <-releaseQueue:
@@ -97,7 +97,7 @@ func TestRouter_ConstructQueueFactory(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, r.setupQueueFactory(ctx))
 
-		_, ok := r.queueFactory(1, false).(*fifoQueue)
+		_, ok := r.queueFactory(1).(*fifoQueue)
 		require.True(t, ok)
 	})
 	t.Run("Fifo", func(t *testing.T) {
@@ -106,7 +106,7 @@ func TestRouter_ConstructQueueFactory(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, r.setupQueueFactory(ctx))
 
-		_, ok := r.queueFactory(1, false).(*fifoQueue)
+		_, ok := r.queueFactory(1).(*fifoQueue)
 		require.True(t, ok)
 	})
 	t.Run("Priority", func(t *testing.T) {
@@ -115,7 +115,7 @@ func TestRouter_ConstructQueueFactory(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, r.setupQueueFactory(ctx))
 
-		q, ok := r.queueFactory(1, false).(*pqScheduler)
+		q, ok := r.queueFactory(1).(*pqScheduler)
 		require.True(t, ok)
 		defer q.close()
 	})

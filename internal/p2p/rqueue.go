@@ -10,8 +10,8 @@ import (
 	"github.com/cosmos/gogoproto/proto"
 )
 
-// Bound inbound heap memory and trimming work by the channel buffer size.
-const simpleQueueCapacityMultiplier = 16
+// simpleQueueCapacityMultiplier bounds heap occupancy relative to the configured buffer size.
+const simpleQueueCapacityMultiplier = 32
 
 type simpleQueue struct {
 	input   chan Envelope
@@ -24,13 +24,10 @@ type simpleQueue struct {
 	priorityFn func(ChannelID) uint
 }
 
-func newSimplePriorityQueue(ctx context.Context, size int, outbound bool, metrics *Metrics, priorityFn func(ChannelID) uint) *simpleQueue {
+func newSimplePriorityQueue(ctx context.Context, size int, metrics *Metrics, priorityFn func(ChannelID) uint) *simpleQueue {
 	maxSize := size * simpleQueueCapacityMultiplier
 	if size%2 != 0 {
 		size++
-	}
-	if outbound {
-		maxSize = size * size
 	}
 
 	ctx, cancel := context.WithCancel(ctx)

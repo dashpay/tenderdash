@@ -14,7 +14,7 @@ func TestSimpleQueue(t *testing.T) {
 
 	const (
 		queueSize      = 1
-		heapLimit      = 16 * queueSize
+		heapLimit      = 32
 		bufferSize     = queueSize + queueSize%2 // round odd sizes up for the channels
 		inputCapacity  = 2 * bufferSize
 		outputCapacity = bufferSize / 2
@@ -22,7 +22,7 @@ func TestSimpleQueue(t *testing.T) {
 		offered        = 100
 	)
 	// Offer every envelope before draining the queue to exercise eviction.
-	sq := newSimplePriorityQueue(ctx, queueSize, false, NopMetrics(), func(ChannelID) uint { return 0 })
+	sq := newSimplePriorityQueue(ctx, queueSize, NopMetrics(), func(ChannelID) uint { return 0 })
 	dropped := make(chan struct{}, offered)
 	for i := 0; i < offered; i++ {
 		e := Envelope{From: "merlin"}
