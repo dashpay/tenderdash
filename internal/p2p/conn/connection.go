@@ -730,10 +730,11 @@ func newChannel(conn *MConnection, desc ChannelDescriptor) *channel {
 		panic("Channel default priority must be a positive integer")
 	}
 	return &channel{
-		conn:                    conn,
-		desc:                    desc,
-		sendQueue:               make(chan outboundMessage, desc.SendQueueCapacity),
-		recving:                 make([]byte, 0, desc.RecvBufferCapacity),
+		conn:      conn,
+		desc:      desc,
+		sendQueue: make(chan outboundMessage, desc.SendQueueCapacity),
+		// recving is allocated lazily on the first fragment, so an idle channel
+		// holds no assembly memory and reserves nothing against the shared budget.
 		maxPacketMsgPayloadSize: conn.config.MaxPacketMsgPayloadSize,
 		recvBudget:              conn.config.RecvBudget,
 		logger:                  conn.logger,
@@ -808,30 +809,59 @@ func (ch *channel) recvPacketMsg(packet tmp2p.PacketMsg) ([]byte, error) {
 	if recvCap < recvReceived {
 		return nil, fmt.Errorf("received message exceeds available capacity: %v < %v", recvCap, recvReceived)
 	}
-	if n := int64(len(packet.Data)); n > 0 && !ch.recvBudget.Reserve(n) {
-		return nil, fmt.Errorf("received message exceeds shared receive budget")
+	// Account the backing-array capacity (the memory actually held, which append
+	// over-allocates), reserving the growth against the shared budget before the
+	// buffer is enlarged so the configured limit bounds real assembly memory.
+	if recvReceived > cap(ch.recving) {
+		newCap := growRecvCap(cap(ch.recving), recvReceived, recvCap)
+		if delta := int64(newCap) - ch.recvReserved; delta > 0 && !ch.recvBudget.Reserve(delta) {
+			return nil, fmt.Errorf("received message exceeds shared receive budget")
+		}
+		grown := make([]byte, len(ch.recving), newCap)
+		copy(grown, ch.recving)
+		ch.recving = grown
+		ch.recvReserved = int64(newCap)
 	}
-	ch.recvReserved += int64(len(packet.Data))
 	ch.recving = append(ch.recving, packet.Data...)
 	if packet.EOF {
 		msgBytes := ch.recving
-		ch.recving = make([]byte, 0, ch.desc.RecvBufferCapacity)
-		ch.recvBudget.Release(ch.recvReserved)
+		// Detach the buffer before releasing its reservation so the channel no
+		// longer retains the memory it just stopped accounting for.
+		ch.recving = nil
+		reserved := ch.recvReserved
 		ch.recvReserved = 0
+		ch.recvBudget.Release(reserved)
 		return msgBytes, nil
 	}
 	return nil, nil
 }
 
+// growRecvCap returns the capacity to allocate for an assembly buffer growing
+// from oldCap to hold at least needed bytes. It doubles for amortized O(n)
+// growth and never exceeds maxCap (the channel's RecvMessageCapacity), which is
+// always >= needed because the caller enforces that bound first.
+func growRecvCap(oldCap, needed, maxCap int) int {
+	newCap := oldCap * 2
+	if newCap < needed {
+		newCap = needed
+	}
+	if newCap > maxCap {
+		newCap = maxCap
+	}
+	return newCap
+}
+
 // releaseRecvBudget returns every channel's outstanding assembly-buffer
-// reservation to the shared budget. It runs in recvRoutine, the sole mutator of
-// the per-channel reservations, so a connection torn down mid-assembly does not
-// leak budget.
+// reservation to the shared budget and detaches the buffers. It runs in
+// recvRoutine, the sole mutator of the per-channel reservations, so a
+// connection torn down mid-assembly does not leak budget.
 func (c *MConnection) releaseRecvBudget() {
 	for _, ch := range c.channels {
 		if ch.recvReserved > 0 {
-			ch.recvBudget.Release(ch.recvReserved)
+			reserved := ch.recvReserved
 			ch.recvReserved = 0
+			ch.recving = nil
+			ch.recvBudget.Release(reserved)
 		}
 	}
 }

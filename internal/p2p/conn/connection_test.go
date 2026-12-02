@@ -744,14 +744,19 @@ func TestRecvPacketMsgBudgetEnforced(t *testing.T) {
 
 	_, err := ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: make([]byte, 60)})
 	require.NoError(t, err)
-	require.Equal(t, int64(60), budget.Used())
+	// The budget accounts the backing-array capacity actually held, not the
+	// fragment length.
+	require.Equal(t, int64(cap(ch.recving)), budget.Used())
+	require.LessOrEqual(t, budget.Used(), int64(100))
 
 	// The next partial fragment would push the shared budget over its limit.
+	usedBefore := budget.Used()
 	_, err = ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: make([]byte, 60)})
 	require.Error(t, err)
 	// A rejected reservation leaves the budget and the assembly buffer unchanged.
-	require.Equal(t, int64(60), budget.Used())
+	require.Equal(t, usedBefore, budget.Used())
 	require.Len(t, ch.recving, 60)
+	require.Equal(t, int64(cap(ch.recving)), budget.Used())
 }
 
 func TestRecvPacketMsgBudgetReleasedOnEOF(t *testing.T) {
@@ -760,13 +765,15 @@ func TestRecvPacketMsgBudgetReleasedOnEOF(t *testing.T) {
 
 	_, err := ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: make([]byte, 40)})
 	require.NoError(t, err)
-	require.Equal(t, int64(40), budget.Used())
+	require.Equal(t, int64(cap(ch.recving)), budget.Used())
 
 	msg, err := ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: make([]byte, 40), EOF: true})
 	require.NoError(t, err)
 	require.Len(t, msg, 80)
-	// A completed message hands its bytes off and frees the assembly budget.
+	// A completed message hands its bytes off, detaches the buffer, and frees the
+	// whole assembly reservation.
 	require.Equal(t, int64(0), budget.Used())
+	require.Nil(t, ch.recving)
 }
 
 func TestRecvPacketMsgLargeBudgetAllowsNormalTraffic(t *testing.T) {
@@ -782,45 +789,144 @@ func TestRecvPacketMsgLargeBudgetAllowsNormalTraffic(t *testing.T) {
 	require.Equal(t, int64(0), budget.Used())
 }
 
-// TestRecvBudgetBoundsAggregateReceiveBuffers confirms a single shared budget
-// bounds total receive-buffer memory across many connections: the sum of all
-// in-flight assembly buffers never exceeds the budget (plus one packet of
-// headroom) and a connection whose fragment breaches the budget is dropped.
-func TestRecvBudgetBoundsAggregateReceiveBuffers(t *testing.T) {
+// TestRecvBudgetBoundsAggregateCapacity confirms a single shared budget bounds
+// the total backing-array capacity across channels: the sum of cap(recving)
+// never exceeds the limit and a channel whose fragment breaches it is rejected.
+func TestRecvBudgetBoundsAggregateCapacity(t *testing.T) {
 	const (
-		numConns   = 8
+		numChans   = 8
 		budgetSize = 4096
 		packetSize = 512
 	)
 	budget := NewRecvBudget(budgetSize)
 
-	chans := make([]*channel, numConns)
+	chans := make([]*channel, numChans)
 	for i := range chans {
 		chans[i] = newRecvBudgetChannel(budget)
 	}
 
-	totalRecving := func() int64 {
+	totalCap := func() int64 {
 		var sum int64
 		for _, ch := range chans {
-			sum += int64(len(ch.recving))
+			sum += int64(cap(ch.recving))
 		}
 		return sum
 	}
 
-	closed := 0
+	rejected := 0
 	// Feed partial (non-EOF) fragments round-robin so assembly buffers only grow.
-	for round := 0; round < 100 && closed == 0; round++ {
+	for round := 0; round < 100 && rejected == 0; round++ {
 		for _, ch := range chans {
 			_, err := ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: make([]byte, packetSize)})
 			if err != nil {
 				// In recvRoutine this error tears the connection down.
-				closed++
+				rejected++
 			}
-			require.LessOrEqual(t, totalRecving(), int64(budgetSize+packetSize),
-				"aggregate receive buffers must stay within the shared budget")
+			require.LessOrEqual(t, totalCap(), int64(budgetSize),
+				"aggregate backing-array capacity must stay within the shared budget")
+			require.Equal(t, totalCap(), budget.Used(),
+				"the accounted total must equal the capacity actually held")
 		}
 	}
 
-	require.Positive(t, closed, "a connection breaching the shared budget must be dropped")
+	require.Positive(t, rejected, "a channel breaching the shared budget must be rejected")
 	require.LessOrEqual(t, budget.Used(), int64(budgetSize))
+}
+
+// newServerConnWithBudget starts a server-side MConnection over net.Pipe wired
+// to the given shared budget, firing chOnErr when the connection errors.
+func newServerConnWithBudget(
+	ctx context.Context,
+	t *testing.T,
+	budget *RecvBudget,
+	chOnErr chan struct{},
+) (net.Conn, *MConnection) {
+	t.Helper()
+	server, client := net.Pipe()
+
+	cfg := DefaultMConnConfig()
+	cfg.RecvBudget = budget
+	cfg.PingInterval = 250 * time.Millisecond
+	cfg.PongTimeout = 500 * time.Millisecond
+	chDescs := []*ChannelDescriptor{{ID: 0x01, Priority: 1, SendQueueCapacity: 1, RecvMessageCapacity: 1 << 20}}
+
+	onReceive := func(context.Context, ChannelID, []byte) {}
+	onError := func(ctx context.Context, _ interface{}) {
+		select {
+		case <-ctx.Done():
+		case chOnErr <- struct{}{}:
+		}
+	}
+
+	mconn := NewMConnection(log.NewNopLogger(), server, chDescs, onReceive, onError, cfg)
+	require.NoError(t, mconn.Start(ctx))
+	return client, mconn
+}
+
+func writePacketMsg(t *testing.T, c net.Conn, data []byte, eof bool) {
+	t.Helper()
+	_, err := protoio.NewDelimitedWriter(c).
+		WriteMsg(mustWrapPacket(&tmp2p.PacketMsg{ChannelID: 0x01, EOF: eof, Data: data}))
+	require.NoError(t, err)
+}
+
+// TestRecvBudgetBoundsLiveConnections drives two live MConnections sharing one
+// budget and asserts the aggregate reservation stays within it, that a peer
+// breaching the budget is disconnected, and that the exact budget is returned
+// once a message completes.
+func TestRecvBudgetBoundsLiveConnections(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	// The budget holds exactly one in-flight fragment; a second connection's
+	// fragment then has no room and must be dropped.
+	const frag = 1024 // one PacketMsg, under MaxPacketMsgPayloadSize
+	budget := NewRecvBudget(frag)
+
+	errA := make(chan struct{}, 1)
+	errB := make(chan struct{}, 1)
+	clientA, serverA := newServerConnWithBudget(ctx, t, budget, errA)
+	clientB, serverB := newServerConnWithBudget(ctx, t, budget, errB)
+	t.Cleanup(waitAll(serverA, serverB))
+	t.Cleanup(func() { _ = clientA.Close(); _ = clientB.Close() })
+
+	// A: one partial fragment reserves the whole budget.
+	writePacketMsg(t, clientA, make([]byte, frag), false)
+	require.Eventually(t, func() bool { return budget.Used() == int64(frag) }, 5*time.Second, 5*time.Millisecond,
+		"server A must reserve its assembly buffer against the shared budget")
+	require.LessOrEqual(t, budget.Used(), int64(frag), "aggregate reservation must stay within the budget")
+
+	// B: a fragment now has no budget left and must drop the connection.
+	writePacketMsg(t, clientB, make([]byte, frag), false)
+	require.True(t, expectSend(errB), "server B breaching the shared budget must be closed")
+	require.LessOrEqual(t, budget.Used(), int64(frag))
+
+	// A completes: the entire reservation is returned to the budget.
+	writePacketMsg(t, clientA, nil, true)
+	require.Eventually(t, func() bool { return budget.Used() == 0 }, 5*time.Second, 5*time.Millisecond,
+		"completing the message must release its budget exactly")
+}
+
+// TestRecvBudgetReleasedOnConnectionTeardown asserts that a connection torn down
+// mid-assembly returns its reservation. This exercises recvRoutine's
+// release-on-exit path and fails if that release is removed.
+func TestRecvBudgetReleasedOnConnectionTeardown(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	const frag = 1024 // one PacketMsg, under MaxPacketMsgPayloadSize
+	budget := NewRecvBudget(frag)
+	errCh := make(chan struct{}, 1)
+	client, server := newServerConnWithBudget(ctx, t, budget, errCh)
+	t.Cleanup(func() { _ = client.Close() })
+
+	// A partial fragment leaves a reservation held mid-assembly.
+	writePacketMsg(t, client, make([]byte, frag), false)
+	require.Eventually(t, func() bool { return budget.Used() == int64(frag) }, 5*time.Second, 5*time.Millisecond,
+		"the server must reserve its assembly buffer")
+
+	// Tearing the connection down mid-assembly must return the reservation.
+	server.Stop()
+	require.Eventually(t, func() bool { return budget.Used() == 0 }, 5*time.Second, 5*time.Millisecond,
+		"a connection torn down mid-assembly must release its budget")
 }
