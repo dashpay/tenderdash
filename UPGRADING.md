@@ -2,6 +2,15 @@
 
 This guide provides instructions for upgrading to specific versions of Tenderdash.
 
+## Unreleased
+
+### Receive-path memory is now bounded by default
+
+A new `[p2p]` key, `recv-budget-bytes` (default `536870912`, i.e. 512 MiB),
+caps the total memory held in receive-path message assembly buffers across all
+connections. A peer whose traffic would push the shared budget over this limit
+is disconnected. Set `recv-budget-bytes = 0` to disable the bound.
+
 ## v2.0.0
 
 ### BREAKING: the `[p2p]` config section is now validated at startup

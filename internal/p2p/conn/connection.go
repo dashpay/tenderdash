@@ -142,6 +142,11 @@ type MConnConfig struct {
 	// Maximum wait time for pongs
 	PongTimeout time.Duration `mapstructure:"pong_timeout"`
 
+	// RecvBudget, when set, is a byte accounter shared by every connection that
+	// bounds total receive-path message-assembly memory. A nil budget disables
+	// the bound.
+	RecvBudget *RecvBudget `mapstructure:"-"`
+
 	// Process/Transport Start time
 	StartTime time.Time `mapstructure:",omitempty"`
 }
@@ -488,6 +493,7 @@ func (c *MConnection) sendPacketMsg(ctx context.Context) bool {
 func (c *MConnection) recvRoutine(ctx context.Context) {
 	defer close(c.doneRecvRoutine) // runs last, after _recover
 	defer c._recover(ctx)
+	defer c.releaseRecvBudget() // return any mid-assembly reservations on exit
 
 	protoReader := protoio.NewDelimitedReader(c.bufConnReader, c._maxPacketMsgSize)
 
@@ -703,6 +709,12 @@ type channel struct {
 
 	maxPacketMsgPayloadSize int
 
+	// recvBudget is the connection-shared receive-path byte budget; nil disables
+	// it. recvReserved tracks the bytes this channel currently holds against it,
+	// so the exact amount is released at EOF and on teardown.
+	recvBudget   *RecvBudget
+	recvReserved int64
+
 	logger log.Logger
 }
 
@@ -723,6 +735,7 @@ func newChannel(conn *MConnection, desc ChannelDescriptor) *channel {
 		sendQueue:               make(chan outboundMessage, desc.SendQueueCapacity),
 		recving:                 make([]byte, 0, desc.RecvBufferCapacity),
 		maxPacketMsgPayloadSize: conn.config.MaxPacketMsgPayloadSize,
+		recvBudget:              conn.config.RecvBudget,
 		logger:                  conn.logger,
 	}
 }
@@ -795,13 +808,32 @@ func (ch *channel) recvPacketMsg(packet tmp2p.PacketMsg) ([]byte, error) {
 	if recvCap < recvReceived {
 		return nil, fmt.Errorf("received message exceeds available capacity: %v < %v", recvCap, recvReceived)
 	}
+	if n := int64(len(packet.Data)); n > 0 && !ch.recvBudget.Reserve(n) {
+		return nil, fmt.Errorf("received message exceeds shared receive budget")
+	}
+	ch.recvReserved += int64(len(packet.Data))
 	ch.recving = append(ch.recving, packet.Data...)
 	if packet.EOF {
 		msgBytes := ch.recving
 		ch.recving = make([]byte, 0, ch.desc.RecvBufferCapacity)
+		ch.recvBudget.Release(ch.recvReserved)
+		ch.recvReserved = 0
 		return msgBytes, nil
 	}
 	return nil, nil
+}
+
+// releaseRecvBudget returns every channel's outstanding assembly-buffer
+// reservation to the shared budget. It runs in recvRoutine, the sole mutator of
+// the per-channel reservations, so a connection torn down mid-assembly does not
+// leak budget.
+func (c *MConnection) releaseRecvBudget() {
+	for _, ch := range c.channels {
+		if ch.recvReserved > 0 {
+			ch.recvBudget.Release(ch.recvReserved)
+			ch.recvReserved = 0
+		}
+	}
 }
 
 // Call this periodically to update stats for throttling purposes.

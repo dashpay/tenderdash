@@ -726,3 +726,101 @@ func TestMConnectionPeerInputErrorSurvivesLostErrorRace(t *testing.T) {
 		})
 	}
 }
+
+// newRecvBudgetChannel builds a standalone channel wired to a shared receive
+// budget, with a per-channel RecvMessageCapacity large enough that the shared
+// budget is the only bound under test.
+func newRecvBudgetChannel(budget *RecvBudget) *channel {
+	cfg := DefaultMConnConfig()
+	cfg.RecvBudget = budget
+	mc := &MConnection{logger: log.NewNopLogger(), config: cfg}
+	desc := ChannelDescriptor{ID: 0x01, Priority: 1, SendQueueCapacity: 1, RecvMessageCapacity: 1 << 20}
+	return newChannel(mc, desc)
+}
+
+func TestRecvPacketMsgBudgetEnforced(t *testing.T) {
+	budget := NewRecvBudget(100)
+	ch := newRecvBudgetChannel(budget)
+
+	_, err := ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: make([]byte, 60)})
+	require.NoError(t, err)
+	require.Equal(t, int64(60), budget.Used())
+
+	// The next partial fragment would push the shared budget over its limit.
+	_, err = ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: make([]byte, 60)})
+	require.Error(t, err)
+	// A rejected reservation leaves the budget and the assembly buffer unchanged.
+	require.Equal(t, int64(60), budget.Used())
+	require.Len(t, ch.recving, 60)
+}
+
+func TestRecvPacketMsgBudgetReleasedOnEOF(t *testing.T) {
+	budget := NewRecvBudget(100)
+	ch := newRecvBudgetChannel(budget)
+
+	_, err := ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: make([]byte, 40)})
+	require.NoError(t, err)
+	require.Equal(t, int64(40), budget.Used())
+
+	msg, err := ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: make([]byte, 40), EOF: true})
+	require.NoError(t, err)
+	require.Len(t, msg, 80)
+	// A completed message hands its bytes off and frees the assembly budget.
+	require.Equal(t, int64(0), budget.Used())
+}
+
+func TestRecvPacketMsgLargeBudgetAllowsNormalTraffic(t *testing.T) {
+	budget := NewRecvBudget(512 << 20)
+	ch := newRecvBudgetChannel(budget)
+
+	data := make([]byte, 1024)
+	_, err := ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: data})
+	require.NoError(t, err)
+	msg, err := ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: data, EOF: true})
+	require.NoError(t, err)
+	require.Len(t, msg, 2048)
+	require.Equal(t, int64(0), budget.Used())
+}
+
+// TestRecvBudgetBoundsAggregateReceiveBuffers confirms a single shared budget
+// bounds total receive-buffer memory across many connections: the sum of all
+// in-flight assembly buffers never exceeds the budget (plus one packet of
+// headroom) and a connection whose fragment breaches the budget is dropped.
+func TestRecvBudgetBoundsAggregateReceiveBuffers(t *testing.T) {
+	const (
+		numConns   = 8
+		budgetSize = 4096
+		packetSize = 512
+	)
+	budget := NewRecvBudget(budgetSize)
+
+	chans := make([]*channel, numConns)
+	for i := range chans {
+		chans[i] = newRecvBudgetChannel(budget)
+	}
+
+	totalRecving := func() int64 {
+		var sum int64
+		for _, ch := range chans {
+			sum += int64(len(ch.recving))
+		}
+		return sum
+	}
+
+	closed := 0
+	// Feed partial (non-EOF) fragments round-robin so assembly buffers only grow.
+	for round := 0; round < 100 && closed == 0; round++ {
+		for _, ch := range chans {
+			_, err := ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: make([]byte, packetSize)})
+			if err != nil {
+				// In recvRoutine this error tears the connection down.
+				closed++
+			}
+			require.LessOrEqual(t, totalRecving(), int64(budgetSize+packetSize),
+				"aggregate receive buffers must stay within the shared budget")
+		}
+	}
+
+	require.Positive(t, closed, "a connection breaching the shared budget must be dropped")
+	require.LessOrEqual(t, budget.Used(), int64(budgetSize))
+}

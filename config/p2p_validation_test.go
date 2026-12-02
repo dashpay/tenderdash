@@ -45,6 +45,11 @@ func TestConfigValidateBasicIncludesP2P(t *testing.T) {
 			errContains: "recv-rate",
 		},
 		{
+			name:        "NegativeRecvBudgetBytes",
+			mutate:      func(c *P2PConfig) { c.RecvBudgetBytes = -1 },
+			errContains: "recv-budget-bytes",
+		},
+		{
 			name: "MoreOutgoingThanTotalConnections",
 			mutate: func(c *P2PConfig) {
 				c.MaxConnections = 4

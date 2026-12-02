@@ -296,6 +296,10 @@ send-rate = 5120000
 # TODO: Remove once MConnConnection is removed.
 recv-rate = 5120000
 
+# Total memory bound, in bytes, for receive-path message assembly buffers across
+# all connections. 0 disables the bound.
+recv-budget-bytes = 536870912
+
 
 #######################################################
 ###          Mempool Configuration Option          ###
