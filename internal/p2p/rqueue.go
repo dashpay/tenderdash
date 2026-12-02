@@ -10,8 +10,8 @@ import (
 	"github.com/cosmos/gogoproto/proto"
 )
 
-// Allow bursts while bounding heap memory and trimming work by buffer size.
-const simpleQueueCapacityMultiplier = 16
+// simpleQueueCapacityMultiplier bounds heap occupancy relative to the configured buffer size.
+const simpleQueueCapacityMultiplier = 32
 
 type simpleQueue struct {
 	input   chan Envelope
@@ -79,16 +79,21 @@ func (q *simpleQueue) run(ctx context.Context) {
 
 			// Trim every push to bound the heap even while output is blocked.
 			if len(pq) > q.maxSize {
-				sort.Sort(pq)
-				for _, dropped := range pq[q.maxSize:] {
-					q.metrics.PeerQueueDroppedMsgs.With("ch_id", strconv.Itoa(int(dropped.envelope.ChannelID))).Add(1)
-					dropped.envelope.NotifyDelivery()
-				}
-				pq = pq[:q.maxSize]
+				pq = q.trim(pq)
 			}
 
 		case out <- next:
 			heap.Pop(&pq)
 		}
 	}
+}
+
+func (q *simpleQueue) trim(pq priorityQueue) priorityQueue {
+	sort.Sort(pq)
+	for _, dropped := range pq[q.maxSize:] {
+		q.metrics.PeerQueueDroppedMsgs.With("ch_id", strconv.Itoa(int(dropped.envelope.ChannelID))).Add(1)
+		dropped.envelope.NotifyDelivery()
+	}
+	clear(pq[q.maxSize:])
+	return pq[:q.maxSize]
 }

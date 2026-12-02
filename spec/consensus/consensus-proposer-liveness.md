@@ -108,6 +108,7 @@ ProposerHeartbeat · r`, saturating at the maximum duration
 height and round, still waiting, no heartbeat re-armed the timer since) and
 the node is a validator. `ProposerSilences` counts the first report of a round.
 
+If the current validator set has verified public keys (`HasPublicKeys`),
 `State.voteToSkipRound` then:
 
 - if this validator's vote for the round is already counted, broadcasts it
@@ -118,11 +119,15 @@ the node is a validator. `ProposerSilences` counts the first report of a round.
   silence timeout as the signing deadline. If a vote is still being signed,
   this one is retried after another silence timeout.
 
-`State.handleSignedRoundSkipVote` drops the result if the node left the round
-or a heartbeat arrived meanwhile. `ErrSigningNotSupported` ends the attempt;
-any other signing error retries after another silence timeout. A signed vote
-is counted, broadcast, and broadcast again every silence timeout while the
-round stays silent.
+`State.handleSignedRoundSkipVote` drops the result if the node is no longer
+waiting in that round, the current validator set lacks verified public keys,
+or a heartbeat arrived meanwhile. `ErrSigningNotSupported` ends the attempt.
+Any other signing error retries after another silence timeout. A signed vote
+is counted and broadcast. While the round stays silent and the set remains
+ready, the node resends the vote every silence timeout.
+
+The node still processes peer skip votes and certificates while its validator
+set is unready.
 
 A skip vote is **not** a prevote: it locks nothing, and the validator still
 prevotes and precommits the round's proposal if one arrives. Every validator
@@ -280,12 +285,6 @@ Two gossip handlers run per peer at the `PeerQueryMaj23SleepDuration` cadence
 (`privval/dash_core_signer_client.go`) sign heartbeats and skip votes
 (`SignProposerHeartbeat`, `SignRoundSkipVote` of the `PrivValidator`
 interface, `types/priv_validator.go`).
-The socket and gRPC remote signers (`privval/signer_client.go`,
-`privval/grpc/client.go`) return `RemoteSignerError` code 501, which matches
-`types.ErrSigningNotSupported`. A validator behind such a signer sends no
-heartbeats, so validators skip its waiting rounds after the silence timeout,
-and it signs no skip votes; it still counts others' votes and applies
-certificates.
 
 ## Parameters
 

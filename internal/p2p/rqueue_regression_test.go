@@ -1,6 +1,7 @@
 package p2p
 
 import (
+	"container/heap"
 	"context"
 	"net"
 	"strconv"
@@ -13,6 +14,7 @@ import (
 	metricsdto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/require"
 
+	"github.com/dashpay/tenderdash/config"
 	tmsync "github.com/dashpay/tenderdash/internal/libs/sync"
 	"github.com/dashpay/tenderdash/internal/p2p/conn"
 	dbm "github.com/dashpay/tenderdash/libs/db"
@@ -21,28 +23,52 @@ import (
 )
 
 func TestSimpleQueueHeapLimit(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	r := simpleQueueTestRouter(t, ctx, NopMetrics())
-	for _, size := range []int{0, 1, 7, 8, queueBufferDefault, 4096} {
-		t.Run(strconv.Itoa(size), func(t *testing.T) {
-			q := r.queueFactory(size).(*simpleQueue)
+	for _, tc := range []struct{ size, heapLimit int }{{0, 0}, {1, 32}, {7, 224}, {8, 256}, {32, 1_024}} {
+		t.Run(strconv.Itoa(tc.size), func(t *testing.T) {
+			q := r.queueFactory(tc.size).(*simpleQueue)
 			defer q.close()
-			require.Equal(t, simpleQueueCapacityMultiplier*size, q.maxSize)
+			require.Equal(t, tc.heapLimit, q.maxSize)
 		})
 	}
+	chDescs := ChannelDescriptors(config.DefaultConfig())
+	for _, tc := range []struct {
+		id        ChannelID
+		heapLimit int
+	}{
+		{BlockSyncChannel, 32_768},
+		{ChunkChannel, 4_096},
+		{ConsensusVoteChannel, 131_072},
+	} {
+		desc := chDescs[tc.id]
+		t.Run("inbound "+desc.Name, func(t *testing.T) {
+			_, err := r.OpenChannel(ctx, desc)
+			require.NoError(t, err)
+			r.channelMtx.RLock()
+			q := r.channelQueues[tc.id].(*simpleQueue)
+			r.channelMtx.RUnlock()
+			require.Equal(t, tc.heapLimit, q.maxSize)
+		})
+	}
+	t.Run("outbound peer", func(t *testing.T) {
+		q := r.getOrMakeQueue("peer", nil).(*simpleQueue)
+		require.Equal(t, 1_024, q.maxSize)
+	})
 	t.Run("retained", func(t *testing.T) {
 		const size = 8
 		q := r.queueFactory(size).(*simpleQueue)
 		defer q.close()
-		for i := 0; i < 256; i++ {
-			select {
-			case q.enqueue() <- Envelope{ChannelID: 1}:
-			case <-time.After(time.Second):
-				t.Fatal("queue stopped accepting envelopes")
-			}
+		const heapLimit = 256
+		const offered = 2 * heapLimit
+		evicted := make(chan struct{}, offered)
+		for range offered {
+			enqueueSimpleQueueWithEvictionNotification(t, ctx, q, Envelope{ChannelID: 1}, evicted)
 		}
-		require.LessOrEqual(t, drainQueue(t, q), simpleQueueCapacityMultiplier*size+cap(q.input)+cap(q.output))
+		held, _ := drainQueue(t, ctx, q, evicted, offered)
+		require.Positive(t, held)
+		require.LessOrEqual(t, held, heapLimit+cap(q.input)+cap(q.output))
 	})
 }
 
@@ -66,9 +92,9 @@ func TestSimpleQueueChannelPriorities(t *testing.T) {
 			if late {
 				register()
 			}
-			q.enqueue() <- Envelope{ChannelID: 1}
-			q.enqueue() <- Envelope{ChannelID: 2, Message: &gogotypes.StringValue{Value: "lower priority"}}
-			waitSimpleQueueInput(t, q)
+			enqueueSimpleQueue(t, ctx, q, Envelope{ChannelID: 1})
+			enqueueSimpleQueue(t, ctx, q, Envelope{ChannelID: 2, Message: &gogotypes.StringValue{Value: "lower priority"}})
+			waitSimpleQueueInput(t, ctx, q)
 			drainSimpleQueueOutput(t, q)
 			require.Equal(t, ChannelID(1), receiveSimpleQueue(t, q).ChannelID)
 			require.Equal(t, ChannelID(2), receiveSimpleQueue(t, q).ChannelID)
@@ -85,27 +111,84 @@ func TestSimpleQueueTrimMetricAndDelivery(t *testing.T) {
 	r := simpleQueueTestRouter(t, ctx, metrics)
 	q := r.queueFactory(8).(*simpleQueue)
 	fillSimpleQueueOutput(q)
-	done := make([]<-chan struct{}, q.maxSize)
-	for i := range done {
+	dropped := make(chan struct{}, q.maxSize)
+	for i := 0; i < q.maxSize; i++ {
 		e := Envelope{ChannelID: 1}
-		done[i] = e.EnableDeliveryNotification()
-		q.enqueue() <- e
+		e.EnableDeliveryNotification()
+		e.delivery.setOnCompleted(func() { dropped <- struct{}{} })
+		enqueueSimpleQueue(t, ctx, q, e)
 	}
-	q.enqueue() <- Envelope{ChannelID: 2, Message: &gogotypes.StringValue{Value: "retained"}}
-	require.Eventually(t, func() bool {
-		for _, delivered := range done {
+	enqueueSimpleQueue(t, ctx, q, Envelope{ChannelID: 2, Message: &gogotypes.StringValue{Value: "retained"}})
+	select {
+	case <-dropped:
+	case <-ctx.Done():
+		t.Fatal("trimming must notify the dropped envelope")
+	}
+	requireQueueDrops(t, drops, map[string]float64{"1": 1, "2": 0})
+}
+
+func TestSimpleQueueTrimClearsDiscardedSlot(t *testing.T) {
+	q := simpleQueue{maxSize: 1, metrics: NopMetrics()}
+	retained := &pqEnvelope{priority: 2}
+	discarded := &pqEnvelope{priority: 1}
+	pq := priorityQueue{retained}
+	heap.Push(&pq, discarded)
+	backing := pq
+
+	require.Equal(t, priorityQueue{retained}, q.trim(pq))
+	require.Nil(t, backing[1], "the heap backing array must release the discarded envelope")
+}
+
+func TestSimpleQueueTrimUsesChannelPriorities(t *testing.T) {
+	const high, low, middle ChannelID = 1, 2, 3
+	for _, tc := range []struct {
+		name    string
+		arrival [2]ChannelID
+	}{
+		{"lower priority arrives last", [2]ChannelID{high, low}},
+		{"lower priority arrives first", [2]ChannelID{low, high}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			drops := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "test_queue_drops"}, []string{"ch_id"})
+			metrics := NopMetrics()
+			metrics.PeerQueueDroppedMsgs = kitprometheus.NewCounter(drops)
+			r := simpleQueueTestRouter(t, ctx, metrics)
+			for id, priority := range map[ChannelID]int{high: 20, low: 2, middle: 10} {
+				_, err := r.OpenChannel(ctx, &ChannelDescriptor{ID: id, Priority: priority, RecvBufferCapacity: 2})
+				require.NoError(t, err)
+			}
+			q := r.getOrMakeQueue("peer", ChannelIDSet{high: {}, low: {}, middle: {}}).(*simpleQueue)
+			fillSimpleQueueOutput(q)
+			for i := 0; i < q.maxSize-1; i++ {
+				enqueueSimpleQueue(t, ctx, q, Envelope{ChannelID: middle})
+			}
+
+			highEnvelope := Envelope{ChannelID: high}
+			lowEnvelope := Envelope{ChannelID: low, Message: &gogotypes.StringValue{Value: "lower priority"}}
+			highDone := highEnvelope.EnableDeliveryNotification()
+			lowDone := lowEnvelope.EnableDeliveryNotification()
+			envelopes := map[ChannelID]Envelope{high: highEnvelope, low: lowEnvelope}
+			for _, id := range tc.arrival {
+				enqueueSimpleQueue(t, ctx, q, envelopes[id])
+			}
 			select {
-			case <-delivered:
-				return true
+			case <-lowDone:
+			case <-highDone:
+				t.Fatal("overflow dropped the higher-priority envelope")
+			case <-ctx.Done():
+				t.Fatal("overflow did not notify the dropped envelope")
+			}
+			requireQueueDrops(t, drops, map[string]float64{"1": 0, "2": 1, "3": 0})
+			drainSimpleQueueOutput(t, q)
+			require.Equal(t, highEnvelope, receiveSimpleQueue(t, q))
+			select {
+			case <-highDone:
+				t.Fatal("the retained envelope was marked as delivered")
 			default:
 			}
-		}
-		return false
-	}, time.Second, time.Millisecond, "trimming must notify the dropped envelope")
-	for chID, expected := range map[string]float64{"1": 1, "2": 0} {
-		var metric metricsdto.Metric
-		require.NoError(t, drops.WithLabelValues(chID).Write(&metric))
-		require.Equal(t, expected, metric.GetCounter().GetValue(), "channel %s", chID)
+		})
 	}
 }
 
@@ -135,9 +218,9 @@ func TestSimpleQueueConcurrentChannelRegistration(t *testing.T) {
 	case <-ctx.Done():
 		t.Fatal("enqueue stalled during channel registration")
 	}
-	q.enqueue() <- Envelope{ChannelID: 100}
-	q.enqueue() <- Envelope{ChannelID: 1, Message: &gogotypes.StringValue{Value: "lower priority"}}
-	waitSimpleQueueInput(t, q)
+	enqueueSimpleQueue(t, ctx, q, Envelope{ChannelID: 100})
+	enqueueSimpleQueue(t, ctx, q, Envelope{ChannelID: 1, Message: &gogotypes.StringValue{Value: "lower priority"}})
+	waitSimpleQueueInput(t, ctx, q)
 	drainSimpleQueueOutput(t, q)
 	require.Equal(t, ChannelID(100), receiveSimpleQueue(t, q).ChannelID)
 }
@@ -167,11 +250,44 @@ func fillSimpleQueueOutput(q *simpleQueue) {
 	}
 }
 
-func waitSimpleQueueInput(t *testing.T, q *simpleQueue) {
+func enqueueSimpleQueue(t *testing.T, ctx context.Context, q *simpleQueue, e Envelope) {
 	t.Helper()
-	// Receiving the marker means all earlier envelopes have entered the heap.
-	q.enqueue() <- Envelope{}
-	require.Eventually(t, func() bool { return len(q.input) == 0 }, time.Second, time.Millisecond)
+	select {
+	case q.enqueue() <- e:
+	case <-ctx.Done():
+		t.Fatal("queue stopped accepting envelopes")
+	}
+}
+
+func waitSimpleQueueInput(t *testing.T, ctx context.Context, q *simpleQueue) {
+	t.Helper()
+	marker := &simpleQueueMarker{accepted: make(chan struct{})}
+	enqueueSimpleQueue(t, ctx, q, Envelope{Message: marker})
+	select {
+	case <-marker.accepted:
+	case <-ctx.Done():
+		t.Fatal("queue did not process the marker")
+	}
+}
+
+type simpleQueueMarker struct {
+	gogotypes.StringValue
+	accepted chan struct{}
+}
+
+// XXX_Size runs when the worker takes the marker, after all earlier inputs.
+func (m *simpleQueueMarker) XXX_Size() int {
+	close(m.accepted)
+	return 0
+}
+
+func requireQueueDrops(t *testing.T, drops *prometheus.CounterVec, expected map[string]float64) {
+	t.Helper()
+	for chID, count := range expected {
+		var metric metricsdto.Metric
+		require.NoError(t, drops.WithLabelValues(chID).Write(&metric))
+		require.Equal(t, count, metric.GetCounter().GetValue(), "channel %s", chID)
+	}
 }
 
 func drainSimpleQueueOutput(t *testing.T, q *simpleQueue) {
