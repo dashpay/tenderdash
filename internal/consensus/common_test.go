@@ -1104,6 +1104,18 @@ func newCommitFixture(
 	t.Helper()
 
 	css := makeConsensusState(ctx, t, cfg, 2, strings.ReplaceAll(t.Name(), "/", "_"), newTickerFunc())
+	return commitFixtureFromStates(ctx, t, css, partSize, commitRound)
+}
+
+func commitFixtureFromStates(
+	ctx context.Context,
+	t *testing.T,
+	css []*State,
+	partSize uint32,
+	commitRound int32,
+) commitFixture {
+	t.Helper()
+
 	privVals := make([]types.PrivValidator, 0, len(css))
 	for _, c := range css {
 		privVals = append(privVals, c.privValidator.PrivValidator)

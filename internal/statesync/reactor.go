@@ -1154,6 +1154,16 @@ func (r *Reactor) handleLightBlockMessage(ctx context.Context, envelope *p2p.Env
 			return nil
 		}
 
+		// Keep unverified shares local by clearing them only on the response.
+		if vals := lbproto.ValidatorSet; !vals.HasPublicKeys {
+			for _, validator := range vals.Validators {
+				validator.PubKey = nil
+			}
+			if vals.Proposer != nil {
+				vals.Proposer.PubKey = nil
+			}
+		}
+
 		// NOTE: If we don't have the light block we will send a nil light block
 		// back to the requested node, indicating that we don't have it.
 		if err := blockCh.Send(ctx, p2p.Envelope{
