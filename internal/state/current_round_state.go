@@ -2,6 +2,7 @@ package state
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 
 	"github.com/rs/zerolog"
@@ -329,11 +330,10 @@ func valsetUpdate(
 			if params.VotingPowerThreshold != nil {
 				nValSet.VotingPowerThreshold = *params.VotingPowerThreshold
 			}
-		} else {
-			// if we don't have proTxHash, NewValidatorSetWithLocalNodeProTxHash behaves like NewValidatorSet
-			nValSet = types.NewValidatorSetCheckPublicKeys(validatorUpdates, thresholdPubKey,
-				currentVals.QuorumType, quorumHash, &params)
+			return nValSet, validateSameQuorumUpdate(nValSet, currentVals.HasPublicKeys, validatorUpdates)
 		}
+		nValSet = types.NewValidatorSetCheckPublicKeys(validatorUpdates, thresholdPubKey,
+			currentVals.QuorumType, quorumHash, &params)
 	} else {
 		// validators not changed, but we might have a new quorum hash or threshold public key
 		if !quorumHash.IsZero() {
@@ -350,4 +350,30 @@ func valsetUpdate(
 	}
 
 	return nValSet, nValSet.ValidateBasic()
+}
+
+func validateSameQuorumUpdate(vals *types.ValidatorSet, hadPublicKeys bool, updates []*types.Validator) error {
+	if hadPublicKeys && !vals.HasPublicKeys {
+		return errors.New("same-quorum update leaves a ready validator set without complete public key shares")
+	}
+	if hadPublicKeys || !vals.HasPublicKeys {
+		return vals.ValidateBasic()
+	}
+	newShares := 0
+	for _, update := range updates {
+		if update.VotingPower > 0 && update.PubKey != nil {
+			newShares++
+		}
+	}
+	if newShares == vals.Size() {
+		return vals.ValidateBasic()
+	}
+
+	// Unchanged shares may come from a legacy snapshot with unverified keys.
+	vals.HasPublicKeys = false
+	if err := vals.ValidateBasic(); err != nil {
+		return err
+	}
+	vals.HasPublicKeys = vals.ValidatePublicKeys() == nil
+	return nil
 }
