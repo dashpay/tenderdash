@@ -1073,7 +1073,7 @@ func TestValSetApplyUpdatesTestsExecute(t *testing.T) {
 		// applyUpdates() with the update values
 		valList := createNewValidatorList(tt.updateVals)
 
-		valSet.applyUpdates(valList)
+		valSet.applyUpdates(valList, false)
 
 		// check the new list of validators for proper merge
 		assert.Equal(t, toTestProTxHashValList(valSet.Validators), switchToTestProTxHashValList(tt.expectedVals), "test %v", i)

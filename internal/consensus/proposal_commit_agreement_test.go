@@ -96,6 +96,40 @@ func TestProposalAgreeingWithParkedCommitIsAccepted(t *testing.T) {
 	assert.Equal(t, receiveTime, stateData.ProposalReceiveTime, "the receive time must survive with the proposal")
 }
 
+func TestUnreadyValidatorSetAcceptsProposalWithMatchingCommit(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	n := newCommitFixture(ctx, t, configSetup(t), multiPartBlockPartSize, 0)
+	stateData := n.node.GetStateData()
+	ctx = dash.ContextWithProTxHash(ctx, n.node.privValidator.ProTxHash)
+	proposal := signedProposalFrom(ctx, t, n, n.commit.Round, n.block.CoreChainLockedHeight, n.commit.BlockID)
+	vals := stateData.Validators
+	proposer := stateData.ProposerSelector.MustGetProposer(proposal.Height, proposal.Round)
+	idx, _ := vals.GetByProTxHash(proposer.ProTxHash)
+	require.True(t, vals.HasPublicKeys)
+	vals.HasPublicKeys = false
+	vals.Validators[idx].PubKey = vals.Validators[1-idx].PubKey
+	require.Error(t, vals.ValidatePublicKeys())
+
+	collectFirstPartOf(t, n, &stateData)
+	commitCtx := msgInfoWithCtx(ctx, msgInfo{Msg: &CommitMessage{n.commit}, PeerID: n.peerID})
+	require.NoError(t, n.node.ctrl.Dispatch(commitCtx, &TryAddCommitEvent{Commit: n.commit, PeerID: n.peerID}, &stateData))
+	require.Equal(t, n.commit, stateData.Commit)
+
+	require.NoError(t, n.node.msgDispatcher.dispatch(ctx, &stateData, msgInfo{
+		Msg: &ProposalMessage{Proposal: proposal}, PeerID: n.peerID, ReceiveTime: tmtime.Now(),
+	}))
+	require.Same(t, proposal, stateData.Proposal, "the parked commit attests the proposal's block")
+
+	for i := 1; i < int(n.parts.Total()); i++ {
+		msg := &BlockPartMessage{Height: n.block.Height, Round: n.commit.Round, Part: n.parts.GetPart(i)}
+		partCtx := msgInfoWithCtx(ctx, msgInfo{Msg: msg, PeerID: n.peerID})
+		require.NoError(t, n.node.ctrl.Dispatch(partCtx, &AddProposalBlockPartEvent{Msg: msg, PeerID: n.peerID}, &stateData))
+	}
+	require.Equal(t, n.block.Height, stateData.state.LastBlockHeight)
+	require.True(t, n.commit.BlockID.Equals(stateData.state.LastBlockID))
+}
+
 // TestCommitIsParkedWhileTheProposedBlockIsStillArriving pins what a held
 // Proposal is and is not evidence of. It attests which block the round is
 // collecting; it says nothing about whether that block has arrived. Treating it

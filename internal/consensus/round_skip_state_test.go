@@ -11,10 +11,13 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/dashpay/tenderdash/abci/example/kvstore"
+	"github.com/dashpay/tenderdash/config"
 	"github.com/dashpay/tenderdash/crypto"
 	"github.com/dashpay/tenderdash/dash"
 	cstypes "github.com/dashpay/tenderdash/internal/consensus/types"
 	tmpubsub "github.com/dashpay/tenderdash/internal/pubsub"
+	sf "github.com/dashpay/tenderdash/internal/state/test/factory"
 	"github.com/dashpay/tenderdash/internal/test/factory"
 	"github.com/dashpay/tenderdash/libs/eventemitter"
 	"github.com/dashpay/tenderdash/libs/log"
@@ -201,6 +204,155 @@ func TestStateRoundSkip(t *testing.T) {
 
 	checkTxsRange(ctx, t, test.cs, 0, 1)
 	ensureNewProposal(t, test.proposalCh, 2, 3)
+}
+
+func TestStateRoundSkipVoteRequiresReadyValidatorSet(t *testing.T) {
+	t.Run("ready validator votes", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		cs, _ := newWaitingRoundSkipState(ctx, t)
+		stateData := cs.GetStateData()
+		require.True(t, stateData.Validators.HasPublicKeys)
+
+		started, votes := handleTestProposerSilence(ctx, t, cs, &stateData)
+		require.True(t, started)
+		require.Len(t, votes, 1)
+		assert.Equal(t, stateData.Height, votes[0].Height)
+		assert.Equal(t, stateData.Round, votes[0].Round)
+		assert.Equal(t, cs.privValidator.ProTxHash, votes[0].ValidatorProTxHash)
+		_, local := stateData.Validators.GetByProTxHash(cs.privValidator.ProTxHash)
+		assert.NoError(t, votes[0].Verify(stateData.state.ChainID, stateData.Validators.QuorumType,
+			stateData.Validators.QuorumHash, local.PubKey))
+	})
+
+	t.Run("unready validator waits for peers", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		cs, privVals := newWaitingRoundSkipState(ctx, t)
+		ctx = dash.ContextWithProTxHash(ctx, cs.privValidator.ProTxHash)
+		stateData := cs.GetStateData()
+		height, round, vals := stateData.Height, stateData.Round, stateData.Validators
+		chainID := stateData.state.ChainID
+		proposer := stateData.ProposerSelector.MustGetProposer(height, round)
+		proposerIndex, _ := vals.GetByProTxHash(proposer.ProTxHash)
+		localIndex, _ := vals.GetByProTxHash(cs.privValidator.ProTxHash)
+
+		block, err := sf.MakeBlock(stateData.state, height, stateData.LastCommit, kvstore.ProtocolVersion)
+		require.NoError(t, err)
+		block.CoreChainLockedHeight = stateData.state.LastCoreChainLockedBlockHeight
+		parts, err := block.MakePartSet(types.BlockPartSizeBytes)
+		require.NoError(t, err)
+		proposal := makeProposal(height, round, -1, block, parts)
+		pb := proposal.ToProto()
+		_, err = privVals[proposerIndex].SignProposal(ctx, chainID, vals.QuorumType, vals.QuorumHash, pb)
+		require.NoError(t, err)
+		proposal.Signature = pb.Signature
+		require.True(t, proposer.PubKey.VerifySignatureDigest(
+			types.ProposalBlockSignID(chainID, pb, vals.QuorumType, vals.QuorumHash), proposal.Signature))
+
+		// Keep the proposer's correct share while another member's share is missing.
+		readyVals := vals.Copy()
+		vals.HasPublicKeys = false
+		vals.Validators[localIndex].PubKey = nil
+		require.NoError(t, vals.ValidateBasic())
+		require.Error(t, vals.ValidatePublicKeys())
+		require.Nil(t, stateData.Commit)
+		require.NoError(t, cs.msgDispatcher.dispatch(ctx, &stateData, msgInfo{
+			Msg: &ProposalMessage{Proposal: proposal}, PeerID: "proposer", ReceiveTime: tmtime.Now(),
+		}))
+		require.Nil(t, stateData.Proposal, "the unready set needs a matching commit")
+		require.True(t, waitingRound(&stateData), "the rejected proposal leaves the node waiting")
+
+		started, ownVotes := handleTestProposerSilence(ctx, t, cs, &stateData)
+		assert.False(t, started, "an unready validator must not start signing a skip vote")
+		assert.Empty(t, ownVotes, "an unready validator must not broadcast its own skip vote")
+
+		var peerVotes []*types.RoundSkipVote
+		for i, pv := range privVals {
+			index := int32(i)
+			if index != localIndex && index != proposerIndex {
+				peerVotes = append(peerVotes, signRoundSkipVote(ctx, t, cs,
+					newValidatorStub(pv, index, height), height, round))
+			}
+		}
+		peerVote := peerVotes[0]
+		require.NoError(t, cs.msgDispatcher.dispatch(ctx, &stateData, msgInfo{
+			Msg: &RoundSkipVoteMessage{Vote: peerVote}, PeerID: "peer", ReceiveTime: tmtime.Now(),
+		}))
+		assert.Same(t, peerVote, cs.roundSkips.voteOf(height, round, peerVote.ValidatorProTxHash))
+
+		cert, err := types.RecoverRoundSkipCertificate(chainID, readyVals, peerVotes)
+		require.NoError(t, err)
+		require.NoError(t, cs.msgDispatcher.dispatch(ctx, &stateData, msgInfo{
+			Msg: &RoundSkipCertificateMessage{Certificate: cert}, PeerID: "peer", ReceiveTime: tmtime.Now(),
+		}))
+		assert.Same(t, cert, stateData.RoundSkip)
+		assert.Equal(t, height, stateData.Height)
+		assert.Equal(t, round+1, stateData.Round)
+	})
+}
+
+// newWaitingRoundSkipState applies the first commit and lets the controller
+// enter the next round. The test drives consensus inputs synchronously.
+func newWaitingRoundSkipState(ctx context.Context, t *testing.T) (*State, []types.PrivValidator) {
+	t.Helper()
+	params := factory.ConsensusParams(func(c *types.ConsensusParams) {
+		c.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_2)
+		c.Timeout.ProposerHeartbeat = 50 * time.Millisecond
+		c.Timeout.ProposerSilence = 300 * time.Millisecond
+	})
+	css := makeConsensusStateWithParams(ctx, t, 7, "round_skip_readiness", newTickerFunc(), params,
+		func(cfg *config.Config) { cfg.Consensus.CreateEmptyBlocks = false })
+	n := commitFixtureFromStates(ctx, t, css, types.BlockPartSizeBytes, 0)
+	cs := css[0]
+	t.Cleanup(cs.liveness.stop)
+	ctx = dash.ContextWithProTxHash(ctx, cs.privValidator.ProTxHash)
+	stateData := cs.GetStateData()
+	stateData.ProposalBlock = n.block
+	stateData.ProposalBlockParts = n.parts
+	require.NoError(t, cs.msgDispatcher.dispatch(ctx, &stateData, msgInfo{
+		Msg: &CommitMessage{Commit: n.commit}, PeerID: "peer", ReceiveTime: tmtime.Now(),
+	}))
+	require.NoError(t, stateData.Save())
+	require.Equal(t, n.block.Height+1, stateData.Height)
+	require.True(t, waitingRound(&stateData))
+	require.True(t, stateData.isValidator(cs.privValidator.ProTxHash))
+	require.False(t, stateData.isProposer(cs.privValidator.ProTxHash))
+	return cs, n.privVals
+}
+
+func handleTestProposerSilence(
+	ctx context.Context, t *testing.T, cs *State, stateData *StateData,
+) (bool, []*types.RoundSkipVote) {
+	t.Helper()
+	var votes []*types.RoundSkipVote
+	cs.emitter.AddListener(roundSkipVoteEventName, func(data eventemitter.EventData) error {
+		votes = append(votes, data.(*types.RoundSkipVote))
+		return nil
+	})
+	require.NoError(t, stateData.Save())
+	cs.followLiveness(ctx)
+	select {
+	case silence := <-cs.liveness.silent():
+		require.True(t, cs.liveness.current(silence))
+		cs.handleProposerSilence(ctx, stateData, silence)
+	case <-time.After(5 * time.Second):
+		t.Fatal("no proposer-silence report for the waiting round")
+	}
+
+	// The handler marks the signer busy before launching it. Its result is
+	// then handled synchronously so a missing broadcast cannot be a race.
+	started := cs.roundSkipSigner.busy.Load()
+	if started {
+		select {
+		case signed := <-cs.roundSkipSigner.signed():
+			require.NoError(t, signed.err)
+			cs.handleSignedRoundSkipVote(ctx, stateData, signed)
+		case <-time.After(5 * time.Second):
+			t.Fatal("no result from the round skip signer")
+		}
+	}
+	return started, votes
 }
 
 // The mempool reports transactions once per height. A validator that heard the
