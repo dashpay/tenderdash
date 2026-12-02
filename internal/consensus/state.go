@@ -986,7 +986,7 @@ func (cs *State) handleProposerSilence(ctx context.Context, stateData *StateData
 	if round := (silentRound{height: silence.Height, round: silence.Round}); cs.silenceCounted != round {
 		cs.silenceCounted = round
 		cs.metrics.ProposerSilences.Add(1)
-		cs.logger.Info("proposer of the round is silent, voting to skip the round",
+		cs.logger.Info("proposer of the round is silent",
 			"height", silence.Height,
 			"round", silence.Round,
 			"proposer", silence.Proposer.ShortString())
@@ -1006,7 +1006,7 @@ type silentRound struct {
 func (cs *State) voteToSkipRound(ctx context.Context, stateData *StateData, silence proposerSilence) {
 	pv := cs.privValidator
 	index, val := stateData.Validators.GetByProTxHash(pv.ProTxHash)
-	if pv.IsZero() || val == nil {
+	if pv.IsZero() || val == nil || !stateData.Validators.HasPublicKeys {
 		return
 	}
 	// The proposer is still silent a silence timeout after this validator's
@@ -1045,10 +1045,10 @@ func (cs *State) handleSignedRoundSkipVote(ctx context.Context, stateData *State
 	cs.roundSkipSigner.done()
 	pb, silence := signed.vote, signed.silence
 	// The node went on taking messages while the vote was signed. It may have
-	// left the round since, or heard from the proposer, which re-armed the
-	// watch: it votes again if the proposer goes silent again.
+	// left the round since, lost quorum readiness, or heard from the proposer,
+	// which re-armed the watch: it votes again if the proposer goes silent again.
 	if pb.Height != stateData.Height || pb.Round != stateData.Round || !waitingRound(stateData) ||
-		!cs.liveness.current(silence) {
+		!stateData.Validators.HasPublicKeys || !cs.liveness.current(silence) {
 		return
 	}
 	if errors.Is(signed.err, types.ErrSigningNotSupported) {
