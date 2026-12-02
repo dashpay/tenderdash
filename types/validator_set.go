@@ -106,12 +106,7 @@ func NewValidatorSetCheckPublicKeys(
 	quorumHash crypto.QuorumHash,
 	params *ValidatorParams,
 ) *ValidatorSet {
-	hasPublicKeys := true
-	for _, val := range valz {
-		if val.PubKey == nil || len(val.PubKey.Bytes()) == 0 {
-			hasPublicKeys = false
-		}
-	}
+	hasPublicKeys := (&ValidatorSet{Validators: valz}).HasCompletePublicKeys()
 	return NewValidatorSet(valz, newThresholdPublicKey, quorumType, quorumHash, hasPublicKeys, params)
 }
 
@@ -769,10 +764,10 @@ func numNewValidators(updates []*Validator, vals *ValidatorSet) int {
 }
 
 // Merges the vals' validator list with the updates list.
-// When two elements with same address are seen, the one from updates is selected.
+// Updates replace matching validators, optionally retaining an omitted public-key share.
 // Expects updates to be a list of updates sorted by proTxHash with no duplicates or errors,
 // must have been validated with verifyUpdates() and priorities computed with computeNewPriorities().
-func (vals *ValidatorSet) applyUpdates(updates []*Validator) {
+func (vals *ValidatorSet) applyUpdates(updates []*Validator, keepOmittedPublicKeys bool) {
 	existing := vals.Validators
 	sort.Sort(ValidatorsByProTxHashes(existing))
 
@@ -787,6 +782,9 @@ func (vals *ValidatorSet) applyUpdates(updates []*Validator) {
 			// Apply add or update.
 			merged[i] = updates[0]
 			if bytes.Equal(existing[0].ProTxHash, updates[0].ProTxHash) {
+				if keepOmittedPublicKeys && merged[i].PubKey == nil && existing[0].ValidatePubKey() == nil {
+					merged[i].PubKey = existing[0].PubKey
+				}
 				// Validator is present in both, advance existing.
 				existing = existing[1:]
 			}
@@ -903,7 +901,9 @@ func (vals *ValidatorSet) updateWithChangeSet(changes []*Validator, allowDeletes
 		return err
 	}
 	// Apply updates and removals.
-	vals.applyUpdates(updates)
+	keepOmittedPublicKeys := vals.HasPublicKeys && bytes.Equal(vals.QuorumHash, newQuorumHash) &&
+		vals.ThresholdPublicKey != nil && vals.ThresholdPublicKey.Equals(newThresholdPublicKey)
+	vals.applyUpdates(updates, keepOmittedPublicKeys)
 	vals.applyRemovals(deletes)
 
 	sort.Sort(ValidatorsByProTxHashes(vals.Validators))
@@ -926,13 +926,20 @@ func (vals *ValidatorSet) updateWithChangeSet(changes []*Validator, allowDeletes
 //   - performs scaling and centering of priority values
 //
 // If an error is detected during verification steps, it is returned and the validator set
-// is not changed.
+// is not changed. An empty change set leaves the validator set unchanged.
 func (vals *ValidatorSet) UpdateWithChangeSet(
 	changes []*Validator,
 	newThresholdPublicKey crypto.PubKey,
 	newQuorumHash crypto.QuorumHash,
 ) error {
-	return vals.updateWithChangeSet(changes, true, newThresholdPublicKey, newQuorumHash)
+	if len(changes) == 0 {
+		return nil
+	}
+	if err := vals.updateWithChangeSet(changes, true, newThresholdPublicKey, newQuorumHash); err != nil {
+		return err
+	}
+	vals.HasPublicKeys = vals.HasCompletePublicKeys()
+	return nil
 }
 
 // VerifyCommit verifies +2/3 of the set had signed the given commit.
@@ -1292,9 +1299,8 @@ func (vals *ValidatorSet) ToProto() (*tmproto.ValidatorSet, error) {
 	return vp, nil
 }
 
-// ValidatorSetFromProto sets a protobuf ValidatorSet to the given pointer.
-// It returns an error if any of the validators from the set or the proposer
-// is invalid
+// ValidatorSetFromProto decodes a protobuf validator set.
+// It returns the decoded set alongside any error from ValidateBasic.
 func ValidatorSetFromProto(vp *tmproto.ValidatorSet) (*ValidatorSet, error) {
 	if vp == nil {
 		return nil, ErrValidatorSetNilOrEmpty // validator set should never be nil
@@ -1339,9 +1345,26 @@ func ValidatorSetFromProto(vp *tmproto.ValidatorSet) (*ValidatorSet, error) {
 
 	vals.QuorumHash = vp.QuorumHash
 
-	vals.HasPublicKeys = vp.HasPublicKeys
+	// Availability is local derived state, not a trusted property of the wire format.
+	vals.HasPublicKeys = vals.HasCompletePublicKeys()
 
 	return vals, vals.ValidateBasic()
+}
+
+// StoredValidatorSetFromProto decodes a validator set from local persistence.
+// Structurally valid legacy records with a false flag retain their individual
+// shares even if those shares cannot recover the threshold key.
+func StoredValidatorSetFromProto(vp *tmproto.ValidatorSet) (*ValidatorSet, error) {
+	vals, err := ValidatorSetFromProto(vp)
+	if err == nil || vals == nil || vp.HasPublicKeys || !vals.HasPublicKeys {
+		return vals, err
+	}
+
+	vals.HasPublicKeys = false
+	if err := vals.ValidateBasic(); err != nil {
+		return nil, err
+	}
+	return vals, nil
 }
 
 //----------------------------------------
