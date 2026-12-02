@@ -22,7 +22,7 @@ func TestLoadRouterSharedQueueOccupancyAndDrops(t *testing.T) {
 		t.Skip("skipping test in short mode")
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
 	// Use a small queue to reach its ceiling quickly.
@@ -41,18 +41,16 @@ func TestLoadRouterSharedQueueOccupancyAndDrops(t *testing.T) {
 	// Nothing drains while this runs, which is the case that matters: a
 	// consumer keeping up leaves the queue empty whatever arrives.
 	const offered = 40 * capacity * capacity
-	for i := 0; i < offered; i++ {
-		select {
-		case q.enqueue() <- Envelope{ChannelID: ConsensusVoteChannel, Message: &tmcons.Vote{}}:
-		case <-time.After(5 * time.Second):
-			t.Fatal("the queue stopped accepting, so the ceiling cannot be measured")
-		}
+	evicted := make(chan struct{}, offered)
+	for range offered {
+		e := Envelope{ChannelID: ConsensusVoteChannel, Message: &tmcons.Vote{}}
+		enqueueSimpleQueueWithEvictionNotification(t, ctx, q, e, evicted)
 	}
 
-	held := drainQueue(t, q)
-	reportf(t, "shared inbound queue at capacity %d: %d envelopes offered, %d retained "+
-		"(ceiling %d), %d discarded",
-		capacity, offered, held, ceiling, offered-held)
+	held, dropped := drainQueue(t, ctx, q, evicted, offered)
+	reportf(t, "shared inbound queue with buffer size %d and heap limit %d: %d envelopes offered, %d retained "+
+		"(ceiling %d), %d evicted",
+		capacity, q.maxSize, offered, held, ceiling, dropped)
 
 	require.LessOrEqual(t, held, ceiling,
 		"the shared inbound queue retained more than its ceiling, so its memory is unbounded")
@@ -63,8 +61,8 @@ func TestLoadRouterSharedQueueOccupancyAndDrops(t *testing.T) {
 	// this node has admitted, and this bounds what is waiting to be.
 	for _, chDesc := range ConsensusChannelDescriptors() {
 		size := chDesc.RecvBufferCapacity
-		reportf(t, "channel %q: shared inbound queue holds up to %d envelopes of up to %d bytes",
-			chDesc.Name, size*simpleQueueCapacityMultiplier, chDesc.RecvMessageCapacity)
+		reportf(t, "channel %q: receive buffer size %d, shared inbound heap limit %d envelopes of up to %d bytes",
+			chDesc.Name, size, size*simpleQueueCapacityMultiplier, chDesc.RecvMessageCapacity)
 	}
 }
 
@@ -83,18 +81,30 @@ func TestLoadConsensusChannelsDoNotSilentlyTimeOutOnEnqueue(t *testing.T) {
 	}
 }
 
-// drainQueue takes everything the queue will give up without waiting for more.
-func drainQueue(t *testing.T, q queue) int {
+func enqueueSimpleQueueWithEvictionNotification(t *testing.T, ctx context.Context, q *simpleQueue, e Envelope, evicted chan<- struct{}) {
 	t.Helper()
-	held := 0
-	for {
+	e.EnableDeliveryNotification()
+	e.delivery.setOnCompleted(func() { evicted <- struct{}{} })
+	enqueueSimpleQueue(t, ctx, q, e)
+}
+
+// drainQueue accounts for each offer through delivery or eviction.
+func drainQueue(t *testing.T, ctx context.Context, q queue, evicted <-chan struct{}, offered int) (int, int) {
+	t.Helper()
+	delivered, dropped := 0, 0
+	for range offered {
 		select {
-		case <-q.dequeue():
-			held++
-		case <-time.After(500 * time.Millisecond):
-			return held
+		case _, ok := <-q.dequeue():
+			require.Truef(t, ok, "queue closed after accounting for %d of %d offers", delivered+dropped, offered)
+			delivered++
+		case <-evicted:
+			dropped++
+		case <-ctx.Done():
+			t.Fatalf("accounted for %d of %d offers (%d delivered, %d evicted): %v",
+				delivered+dropped, offered, delivered, dropped, ctx.Err())
 		}
 	}
+	return delivered, dropped
 }
 
 func reportf(t *testing.T, format string, args ...any) {

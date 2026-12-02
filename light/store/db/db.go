@@ -141,7 +141,7 @@ func (s *dbs) LightBlock(height int64) (*types.LightBlock, error) {
 		return nil, fmt.Errorf("unmarshal error: %w", err)
 	}
 
-	lightBlock, err := types.LightBlockFromProto(&lbpb)
+	lightBlock, err := types.StoredLightBlockFromProto(&lbpb)
 	if err != nil {
 		return nil, fmt.Errorf("proto conversion error: %w", err)
 	}
@@ -214,7 +214,7 @@ func (s *dbs) LightBlockBefore(height int64) (*types.LightBlock, error) {
 			return nil, fmt.Errorf("unmarshal error: %w", err)
 		}
 
-		lightBlock, err := types.LightBlockFromProto(&lbpb)
+		lightBlock, err := types.StoredLightBlockFromProto(&lbpb)
 		if err != nil {
 			return nil, fmt.Errorf("proto conversion error: %w", err)
 		}
