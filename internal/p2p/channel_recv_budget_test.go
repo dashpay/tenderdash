@@ -297,6 +297,39 @@ func TestRouterRecvQueueBytesDropsOverCap(t *testing.T) {
 	}
 }
 
+// TestRouterRecvQueueBytesGaugeFollowsReopenedChannel closes a channel with a
+// message still queued, reopens it and takes the old message late: the gauge
+// reports only the reopened channel's bytes.
+func TestRouterRecvQueueBytesGaugeFollowsReopenedChannel(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	m := newRecvBudgetMetrics()
+	r := recvBudgetTestRouter(t, ctx, queueTypeFifo, m.Metrics, false)
+	bz := mempoolPayload(t, 1000)
+	cost := recvCost(bz)
+	const chID = ChannelID(0x70)
+	desc := &ChannelDescriptor{ID: chID, Name: "a", Priority: 1, RecvMessageCapacity: 2048, RecvBufferCapacity: 64}
+
+	oldCtx, closeOld := context.WithCancel(ctx)
+	oldCh, err := r.OpenChannel(oldCtx, desc)
+	require.NoError(t, err)
+	oldIter := oldCh.Receive(ctx)
+	require.ErrorIs(t, r.receivePeer(ctx, ctx, "peer", &channelConn{chID: chID, payloads: repeatPayload(bz, 1)}, 1), io.EOF)
+	require.Equal(t, float64(cost), m.queued(t, chID))
+
+	closeOld()
+	require.Eventually(t, func() bool { return recvBudgetOf(r, chID) == nil }, time.Second, time.Millisecond)
+	require.Zero(t, m.queued(t, chID), "a closed channel must not report queued bytes")
+
+	_, err = r.OpenChannel(ctx, desc)
+	require.NoError(t, err)
+	require.ErrorIs(t, r.receivePeer(ctx, ctx, "peer", &channelConn{chID: chID, payloads: repeatPayload(bz, 2)}, 1), io.EOF)
+	require.Equal(t, float64(2*cost), m.queued(t, chID))
+
+	receiveN(ctx, t, oldIter, 1)
+	require.Equal(t, float64(2*cost), m.queued(t, chID), "taking a message of the closed channel must not change the gauge")
+}
+
 func TestRouterRecvQueueBytesIsolatesChannels(t *testing.T) {
 	for _, queueType := range recvBudgetQueueTypes {
 		t.Run(queueType, func(t *testing.T) {

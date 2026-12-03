@@ -308,9 +308,10 @@ func (r *Router) OpenChannel(ctx context.Context, chDesc *ChannelDescriptor) (Ch
 	}
 	r.logger.Info("opening channel", "channel", chDesc.Name, "ch_id", id,
 		"recv_queue_bytes", recvBytes, "recv_queue_bytes_disabled", r.options.RecvQueueBytesDisabled)
+	var recvBudget *channelRecvBudget
 	if !r.options.RecvQueueBytesDisabled {
-		r.channelRecvBudgets[id] = newChannelRecvBudget(recvBytes,
-			r.metrics.RouterChannelRecvBytes.With("ch_id", strconv.Itoa(int(id))))
+		recvBudget = newChannelRecvBudget(recvBytes, r.metrics.RouterChannelRecvBytes.With("ch_id", strconv.Itoa(int(id))))
+		r.channelRecvBudgets[id] = recvBudget
 	}
 	r.chDescs[id] = chDesc
 
@@ -335,6 +336,10 @@ func (r *Router) OpenChannel(ctx context.Context, chDesc *ChannelDescriptor) (Ch
 			r.channelMtx.Lock()
 			delete(r.channelQueues, id)
 			delete(r.channelRecvBudgets, id)
+			// Retired before a reopened channel can publish under the same ch_id.
+			if recvBudget != nil {
+				recvBudget.retire()
+			}
 			r.channelMtx.Unlock()
 			queue.close()
 			<-queue.closed()
