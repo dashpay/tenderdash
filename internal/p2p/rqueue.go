@@ -56,6 +56,11 @@ func (q *simpleQueue) run(ctx context.Context) {
 
 	pq := make(priorityQueue, 0, q.maxSize)
 	heap.Init(&pq)
+	defer func() {
+		for _, e := range pq {
+			e.envelope.releaseRecvCharge()
+		}
+	}()
 	for {
 		// Sending on a nil channel blocks forever, so the send case stays disabled
 		// while the heap is empty.
@@ -93,6 +98,7 @@ func (q *simpleQueue) trim(pq priorityQueue) priorityQueue {
 	for _, dropped := range pq[q.maxSize:] {
 		q.metrics.PeerQueueDroppedMsgs.With("ch_id", strconv.Itoa(int(dropped.envelope.ChannelID))).Add(1)
 		dropped.envelope.NotifyDelivery()
+		dropped.envelope.releaseRecvCharge()
 	}
 	clear(pq[q.maxSize:])
 	return pq[:q.maxSize]

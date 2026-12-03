@@ -785,7 +785,8 @@ type P2PConfig struct { //nolint: maligned
 	// connection for channels whose messages are at most 1 MiB. The first
 	// shared reservation starts a deadline of one pong timeout plus time to
 	// receive the channel maximum at RecvRate (only the timeout if zero).
-	// A zero budget disables both the shared limit and the deadline.
+	// A zero budget disables the shared limit, the deadline and the per-channel
+	// inbound queue byte caps.
 	RecvBudgetBytes int64 `mapstructure:"recv-budget-bytes"`
 
 	// Peer connection configuration.
