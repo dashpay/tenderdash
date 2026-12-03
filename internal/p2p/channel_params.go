@@ -50,7 +50,10 @@ const (
 	paramMsgSize = int(1e5) // ~100kb
 	// consensusMsgSize is the maximum size of a consensus message
 	maxMsgSize = 1048576 // 1MB; NOTE: keep in sync with types.PartSet sizes.
-
+	// blockSyncMsgSize is the maximum size of a block sync message
+	blockSyncMsgSize = types.MaxBlockSizeBytes +
+		p2pproto.BlockResponseMessagePrefixSize +
+		p2pproto.BlockResponseMessageFieldKeySize
 )
 
 // ChannelDescriptors returns a map of all supported descriptors
@@ -64,14 +67,14 @@ func ChannelDescriptors(cfg *config.Config) map[ChannelID]*ChannelDescriptor {
 			Name:                "error",
 		},
 		BlockSyncChannel: {
-			ID:                 BlockSyncChannel,
-			Priority:           6,
-			SendQueueCapacity:  4,
-			RecvBufferCapacity: 1024,
-			RecvMessageCapacity: types.MaxBlockSizeBytes +
-				p2pproto.BlockResponseMessagePrefixSize +
-				p2pproto.BlockResponseMessageFieldKeySize,
-			Name: "blockSync",
+			ID:                  BlockSyncChannel,
+			Priority:            6,
+			SendQueueCapacity:   4,
+			RecvBufferCapacity:  1024,
+			RecvMessageCapacity: blockSyncMsgSize,
+			// Room for one maximum-size response; a dropped response is requested again.
+			RecvQueueBytes: recvChargeBytes(blockSyncMsgSize, blockSyncMsgSize),
+			Name:           "blockSync",
 		},
 		MempoolChannel: {
 			ID:                  MempoolChannel,
@@ -154,7 +157,9 @@ func ConsensusChannelDescriptors() map[ChannelID]*ChannelDescriptor {
 			SendQueueCapacity:   64,
 			RecvBufferCapacity:  512,
 			RecvMessageCapacity: maxMsgSize,
-			Name:                "data",
+			// Holds a full queue of maximum-size block parts.
+			RecvQueueBytes: 100 << 20,
+			Name:           "data",
 		},
 		ConsensusVoteChannel: {
 			ID:                  ConsensusVoteChannel,
@@ -162,7 +167,9 @@ func ConsensusChannelDescriptors() map[ChannelID]*ChannelDescriptor {
 			SendQueueCapacity:   64,
 			RecvBufferCapacity:  4096,
 			RecvMessageCapacity: maxMsgSize,
-			Name:                "vote",
+			// Holds a full queue of votes carrying the maximum number of extensions.
+			RecvQueueBytes: 72 << 20,
+			Name:           "vote",
 		},
 		VoteSetBitsChannel: {
 			ID:                  VoteSetBitsChannel,

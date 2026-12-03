@@ -1,0 +1,100 @@
+package p2p
+
+import (
+	"fmt"
+	"sync/atomic"
+
+	"github.com/go-kit/kit/metrics"
+
+	"github.com/dashpay/tenderdash/internal/p2p/conn"
+)
+
+const (
+	// recvChargeOverhead is the flat per-message part of an inbound charge,
+	// covering the decoded envelope and its bookkeeping.
+	recvChargeOverhead = 1024
+	// minRecvQueueBytes is the smallest default inbound byte cap of a channel.
+	minRecvQueueBytes = 16 << 20
+)
+
+// recvChargeBytes is the charge of an inbound message held in a buffer of the
+// given capacity and length: the buffer, its decoded copy and a flat overhead.
+func recvChargeBytes(capacity, length int) int64 {
+	return int64(capacity) + int64(length) + recvChargeOverhead
+}
+
+// resolveRecvQueueBytes returns the inbound byte cap of a channel: the
+// descriptor's RecvQueueBytes, or by default room for two maximum-size
+// messages and at least minRecvQueueBytes. A cap that cannot hold one
+// maximum-size message is an error.
+func resolveRecvQueueBytes(chDesc ChannelDescriptor) (int64, error) {
+	desc := chDesc.FillDefaults()
+	maxCharge := recvChargeBytes(desc.RecvMessageCapacity, desc.RecvMessageCapacity)
+	if desc.RecvQueueBytes == 0 {
+		return max(2*maxCharge, minRecvQueueBytes), nil
+	}
+	if desc.RecvQueueBytes < maxCharge {
+		return 0, fmt.Errorf("channel %v: inbound byte cap %d is below %d, the charge of one maximum-size message",
+			desc.ID, desc.RecvQueueBytes, maxCharge)
+	}
+	return desc.RecvQueueBytes, nil
+}
+
+// channelRecvBudget bounds the bytes of inbound messages a channel holds from
+// the moment the router receives them until a reactor takes them or they are
+// dropped. A nil budget admits every message.
+type channelRecvBudget struct {
+	budget *conn.RecvBudget
+	limit  int64
+	gauge  metrics.Gauge
+}
+
+func newChannelRecvBudget(limit int64, gauge metrics.Gauge) *channelRecvBudget {
+	return &channelRecvBudget{budget: conn.NewRecvBudget(limit), limit: limit, gauge: gauge}
+}
+
+// charge accounts n bytes and returns the charge to release later. It returns
+// false, without accounting, when the charge would exceed the cap.
+func (b *channelRecvBudget) charge(n int64) (*recvCharge, bool) {
+	if b == nil {
+		return nil, true
+	}
+	if !b.budget.Reserve(n) {
+		return nil, false
+	}
+	b.publish()
+	c := &recvCharge{budget: b}
+	c.n.Store(n)
+	return c, true
+}
+
+func (b *channelRecvBudget) used() int64 { return b.budget.Used() }
+
+// publish sets the gauge to the accounted bytes. It repeats until the value
+// it set is still current, so the last update always leaves the gauge exact.
+func (b *channelRecvBudget) publish() {
+	for {
+		used := b.budget.Used()
+		b.gauge.Set(float64(used))
+		if b.budget.Used() == used {
+			return
+		}
+	}
+}
+
+// recvCharge is the inbound charge of one message, shared by every copy of its
+// Envelope and released at most once.
+type recvCharge struct {
+	budget *channelRecvBudget
+	n      atomic.Int64
+}
+
+func (c *recvCharge) release() {
+	if c == nil {
+		return
+	}
+	if n := c.n.Swap(0); n > 0 {
+		c.budget.budget.Release(n)
+		c.budget.publish()
+	}
+}

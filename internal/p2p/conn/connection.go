@@ -608,6 +608,11 @@ type ChannelDescriptor struct {
 	// given p2p Channel queue.
 	RecvBufferCapacity int
 
+	// RecvQueueBytes bounds the bytes of inbound messages the router holds for
+	// the channel until its reactor takes them; messages over it are dropped.
+	// Zero selects room for two maximum-size messages, at least 16 MiB.
+	RecvQueueBytes int64
+
 	// Human readable name of the channel, used in logging and
 	// diagnostics.
 	Name string

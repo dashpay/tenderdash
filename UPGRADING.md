@@ -56,6 +56,22 @@ connection's own 2 MiB has room for them (including while a buffer grows). A pee
 traffic would push the shared budget over this limit is disconnected. Set
 `recv-budget-bytes = 0` to disable the bound.
 
+### Inbound channel queues are bounded by bytes
+
+Each p2p channel also bounds the bytes of inbound messages the router holds for
+it, from receipt until the channel's reactor takes them. A message counts its
+receive buffer, its decoded copy and 1 KiB, and is counted before it is decoded.
+When a channel's cap is full, new messages on that channel are dropped and
+counted in `p2p_router_channel_recv_bytes_dropped_msgs`; other channels and the
+sender's connection are unaffected. `p2p_router_channel_recv_bytes` reports the
+bytes each channel holds.
+
+The caps are fixed per channel and do not scale with `recv-budget-bytes`: one
+maximum-size response for block sync, 100 MiB for consensus block parts, 72 MiB
+for consensus votes, and room for two maximum-size messages (at least 16 MiB)
+on every other channel. The node logs each channel's cap when it opens.
+`recv-budget-bytes = 0` disables the caps as well.
+
 ## v2.0.0
 
 ### BREAKING: the `[p2p]` config section is now validated at startup
