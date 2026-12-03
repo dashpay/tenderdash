@@ -297,8 +297,8 @@ send-rate = 5120000
 recv-rate = 5120000
 
 # Memory bound, in bytes, shared by receive-path message assembly buffers across
-# all connections; each connection may also use 2 MiB of its own. 0 disables
-# the bound.
+# all connections; each connection may also use 2 MiB of its own for channels
+# whose messages are at most 1 MiB. 0 disables the bound.
 recv-budget-bytes = 536870912
 
 

@@ -400,8 +400,8 @@ send-rate = {{ .P2P.SendRate }}
 recv-rate = {{ .P2P.RecvRate }}
 
 # Memory bound, in bytes, shared by receive-path message assembly buffers across
-# all connections; each connection may also use 2 MiB of its own. 0 disables
-# the bound.
+# all connections; each connection may also use 2 MiB of its own for channels
+# whose messages are at most 1 MiB. 0 disables the bound.
 recv-budget-bytes = {{ .P2P.RecvBudgetBytes }}
 
 

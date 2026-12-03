@@ -47,9 +47,11 @@ fresh node graph.
 
 A new `[p2p]` key, `recv-budget-bytes` (default `536870912`, i.e. 512 MiB),
 caps the total memory held in receive-path message assembly buffers across all
-connections. A message stays counted until the router takes it. Each
-connection may also use 2 MiB of its own before drawing on the shared budget,
-so small messages are not refused while large ones hold the rest. A peer whose
+connections. A message stays counted until the router takes it, and a buffer
+that grows counts both its old and new size while it is copied. Each
+connection may also use 2 MiB of its own for channels whose messages are at
+most 1 MiB (such as consensus, evidence and peer exchange), so those messages
+are not refused while large ones hold the shared budget. A peer whose
 traffic would push the shared budget over this limit is disconnected. Set
 `recv-budget-bytes = 0` to disable the bound.
 

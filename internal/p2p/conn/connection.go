@@ -144,8 +144,9 @@ type MConnConfig struct {
 	RecvBudget *RecvBudget `mapstructure:"-"`
 
 	// RecvConnAllowance is each connection's private share of assembly memory,
-	// used before RecvBudget, so a connection can still assemble small
-	// messages while other connections hold the whole shared budget.
+	// used before RecvBudget by channels whose largest message fits in half of
+	// it, so a connection can still assemble small messages, such as votes,
+	// while other connections hold the whole shared budget.
 	RecvConnAllowance int64 `mapstructure:"-"`
 
 	// Process/Transport Start time
@@ -660,13 +661,12 @@ type channel struct {
 	maxPacketMsgPayloadSize int
 
 	// recvBudget is the connection-shared receive-path byte budget; nil disables
-	// it. recvReserved tracks the bytes this channel holds for its message,
-	// recvShared the part of them taken from recvBudget rather than the
-	// connection allowance, so the exact amounts are released after handoff
-	// and on teardown.
-	recvBudget   *RecvBudget
-	recvReserved int64
-	recvShared   int64
+	// it. recvRes is what this channel holds for its message, released after
+	// handoff and on teardown. recvOwnOK lets the channel use the connection
+	// allowance: its buffer, old and new while growing, always fits in it.
+	recvBudget *RecvBudget
+	recvRes    recvReservation
+	recvOwnOK  bool
 
 	logger log.Logger
 }
@@ -690,6 +690,7 @@ func newChannel(conn *MConnection, desc ChannelDescriptor) *channel {
 		// holds no assembly memory and reserves nothing against the shared budget.
 		maxPacketMsgPayloadSize: conn.config.MaxPacketMsgPayloadSize,
 		recvBudget:              conn.config.RecvBudget,
+		recvOwnOK:               2*int64(desc.RecvMessageCapacity) <= conn.config.RecvConnAllowance,
 		logger:                  conn.logger,
 	}
 }
@@ -767,16 +768,24 @@ func (ch *channel) recvPacketMsg(packet tmp2p.PacketMsg) ([]byte, error) {
 	// buffer is enlarged so the configured limit bounds real assembly memory.
 	if recvReceived > cap(ch.recving) {
 		newCap := growRecvCap(cap(ch.recving), recvReceived, recvCap)
-		if delta := int64(newCap) - ch.recvReserved; delta > 0 && !ch.reserveRecv(delta) {
+		// Both arrays are live during the copy: reserve the new one in full and
+		// release the old one afterwards.
+		res, ok := ch.reserveRecv(int64(newCap))
+		if !ok {
 			return nil, fmt.Errorf("received message exceeds shared receive budget")
 		}
 		grown := make([]byte, len(ch.recving), newCap)
 		copy(grown, ch.recving)
 		ch.recving = grown
+		ch.releaseRes(ch.recvRes)
+		ch.recvRes = res
 	}
 	ch.recving = append(ch.recving, packet.Data...)
 	if packet.EOF {
 		msgBytes := ch.recving
+		if msgBytes == nil {
+			msgBytes = []byte{} // an empty message is still a message
+		}
 		// The reservation stays with the message until releaseRecv.
 		ch.recving = nil
 		return msgBytes, nil
@@ -784,25 +793,35 @@ func (ch *channel) recvPacketMsg(packet tmp2p.PacketMsg) ([]byte, error) {
 	return nil, nil
 }
 
-// reserveRecv accounts n more bytes for the channel's message, from the
-// connection allowance first and the shared budget for the rest.
-func (ch *channel) reserveRecv(n int64) bool {
-	own := min(n, ch.conn.recvAllowance)
-	if !ch.recvBudget.Reserve(n - own) {
-		return false
-	}
-	ch.conn.recvAllowance -= own
-	ch.recvShared += n - own
-	ch.recvReserved += n
-	return true
+// recvReservation is an amount of assembly memory and the part of it taken
+// from the shared budget; the rest comes from the connection allowance.
+type recvReservation struct {
+	total, shared int64
 }
 
-// releaseRecv returns the channel's whole reservation to the shared budget and
-// the connection allowance.
+// reserveRecv reserves n bytes, from the connection allowance first when the
+// channel may use it and from the shared budget for the rest.
+func (ch *channel) reserveRecv(n int64) (recvReservation, bool) {
+	var own int64
+	if ch.recvOwnOK {
+		own = min(n, ch.conn.recvAllowance)
+	}
+	if !ch.recvBudget.Reserve(n - own) {
+		return recvReservation{}, false
+	}
+	ch.conn.recvAllowance -= own
+	return recvReservation{total: n, shared: n - own}, true
+}
+
+func (ch *channel) releaseRes(r recvReservation) {
+	ch.recvBudget.Release(r.shared)
+	ch.conn.recvAllowance += r.total - r.shared
+}
+
+// releaseRecv returns the channel's whole reservation.
 func (ch *channel) releaseRecv() {
-	ch.recvBudget.Release(ch.recvShared)
-	ch.conn.recvAllowance += ch.recvReserved - ch.recvShared
-	ch.recvReserved, ch.recvShared = 0, 0
+	ch.releaseRes(ch.recvRes)
+	ch.recvRes = recvReservation{}
 }
 
 // growRecvCap returns the capacity to allocate for an assembly buffer growing
@@ -826,7 +845,7 @@ func growRecvCap(oldCap, needed, maxCap int) int {
 // does not leak budget.
 func (c *MConnection) releaseRecvBudget() {
 	for _, ch := range c.channels {
-		if ch.recvReserved > 0 {
+		if ch.recvRes.total > 0 {
 			ch.recving = nil
 			ch.releaseRecv()
 		}

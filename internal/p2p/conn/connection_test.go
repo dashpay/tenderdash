@@ -1,6 +1,7 @@
 package conn
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -761,7 +762,7 @@ func TestRecvPacketMsgBudgetEnforced(t *testing.T) {
 }
 
 func TestRecvPacketMsgBudgetHeldUntilHandoff(t *testing.T) {
-	budget := NewRecvBudget(100)
+	budget := NewRecvBudget(120) // room for 40 + 80 bytes while growing
 	ch := newRecvBudgetChannel(budget)
 
 	_, err := ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: make([]byte, 40)})
@@ -787,6 +788,7 @@ func TestRecvConnAllowanceSplitAndReturned(t *testing.T) {
 	budget := NewRecvBudget(100)
 	ch := newRecvBudgetChannel(budget)
 	ch.conn.recvAllowance = 64
+	ch.recvOwnOK = true
 
 	_, err := ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: make([]byte, 100)})
 	require.NoError(t, err)
@@ -895,7 +897,10 @@ func newServerConnWithAllowance(
 	cfg.RecvConnAllowance = allowance
 	cfg.PingInterval = 250 * time.Millisecond
 	cfg.PongTimeout = 500 * time.Millisecond
-	chDescs := []*ChannelDescriptor{{ID: 0x01, Priority: 1, SendQueueCapacity: 1, RecvMessageCapacity: 1 << 20}}
+	chDescs := []*ChannelDescriptor{
+		{ID: 0x01, Priority: 1, SendQueueCapacity: 1, RecvMessageCapacity: 1 << 20},
+		{ID: 0x02, Priority: 1, SendQueueCapacity: 1, RecvMessageCapacity: int(allowance / 2)},
+	}
 
 	onError := func(ctx context.Context, _ interface{}) {
 		select {
@@ -911,8 +916,13 @@ func newServerConnWithAllowance(
 
 func writePacketMsg(t *testing.T, c net.Conn, data []byte, eof bool) {
 	t.Helper()
+	writeChannelPacketMsg(t, c, 0x01, data, eof)
+}
+
+func writeChannelPacketMsg(t *testing.T, c net.Conn, chID int32, data []byte, eof bool) {
+	t.Helper()
 	_, err := protoio.NewDelimitedWriter(c).
-		WriteMsg(mustWrapPacket(&tmp2p.PacketMsg{ChannelID: 0x01, EOF: eof, Data: data}))
+		WriteMsg(mustWrapPacket(&tmp2p.PacketMsg{ChannelID: chID, EOF: eof, Data: data}))
 	require.NoError(t, err)
 }
 
@@ -1046,11 +1056,11 @@ func TestRecvConnAllowanceWhenBudgetPinned(t *testing.T) {
 	got := make(chan []byte, 1)
 	release := make(chan struct{})
 	errCh := make(chan struct{}, 1)
-	client, server := newServerConnWithAllowance(ctx, t, budget, frag, blockingReceive(got, release), errCh)
+	client, server := newServerConnWithAllowance(ctx, t, budget, 2*frag, blockingReceive(got, release), errCh)
 	t.Cleanup(waitAll(server))
 	t.Cleanup(func() { _ = client.Close() })
 
-	writePacketMsg(t, client, make([]byte, frag), true)
+	writeChannelPacketMsg(t, client, 0x02, make([]byte, frag), true)
 	select {
 	case msg := <-got:
 		require.Len(t, msg, frag)
@@ -1063,9 +1073,10 @@ func TestRecvConnAllowanceWhenBudgetPinned(t *testing.T) {
 	close(release)
 }
 
-// A message larger than the allowance still needs the shared budget; with the
+// A channel whose messages can outgrow the allowance never uses it, so it cannot
+// take the allowance from small messages on other channels; with the shared
 // budget held elsewhere the connection is refused.
-func TestRecvConnAllowanceExceededWhenBudgetPinned(t *testing.T) {
+func TestRecvConnAllowanceOnlyForSmallChannels(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -1074,12 +1085,73 @@ func TestRecvConnAllowanceExceededWhenBudgetPinned(t *testing.T) {
 	require.True(t, budget.Reserve(frag))
 
 	errCh := make(chan struct{}, 1)
-	client, server := newServerConnWithAllowance(ctx, t, budget, frag, func(context.Context, ChannelID, []byte) {}, errCh)
+	client, server := newServerConnWithAllowance(ctx, t, budget, 4*frag, func(context.Context, ChannelID, []byte) {}, errCh)
 	t.Cleanup(waitAll(server))
 	t.Cleanup(func() { _ = client.Close() })
 
 	writePacketMsg(t, client, make([]byte, frag), false)
-	writePacketMsg(t, client, make([]byte, frag), false)
-	require.True(t, expectSend(errCh), "growth beyond the allowance must need the shared budget")
+	require.True(t, expectSend(errCh), "a large-message channel must not draw on the allowance")
 	require.Equal(t, int64(frag), budget.Used())
+}
+
+// While a buffer grows, the old and the new array are both live during the
+// copy, so the reservation covers both.
+func TestRecvPacketMsgGrowthReservesBothBuffers(t *testing.T) {
+	for _, tc := range []struct {
+		limit int64
+		ok    bool
+	}{{limit: 119}, {limit: 120, ok: true}} {
+		budget := NewRecvBudget(tc.limit)
+		ch := newRecvBudgetChannel(budget)
+		_, err := ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: make([]byte, 40)})
+		require.NoError(t, err)
+		// 40 -> 80 bytes: 40 + 80 live while copying.
+		_, err = ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: make([]byte, 20)})
+		if !tc.ok {
+			require.Error(t, err, "limit %d", tc.limit)
+			require.Equal(t, int64(40), budget.Used())
+			continue
+		}
+		require.NoError(t, err)
+		require.Equal(t, int64(cap(ch.recving)), budget.Used(), "the old buffer is released after the copy")
+	}
+}
+
+// Assembly keeps every fragment's bytes in order across buffer growth.
+func TestRecvPacketMsgAssemblesFragments(t *testing.T) {
+	ch := newRecvBudgetChannel(NewRecvBudget(1 << 20))
+	a, b := bytes.Repeat([]byte{0xA5}, 1000), bytes.Repeat([]byte{0x5A}, 3000)
+	_, err := ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: a})
+	require.NoError(t, err)
+	msg, err := ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: b, EOF: true})
+	require.NoError(t, err)
+	require.Equal(t, append(append([]byte{}, a...), b...), msg)
+}
+
+// An empty message is still delivered.
+func TestRecvPacketMsgEmptyMessage(t *testing.T) {
+	ch := newRecvBudgetChannel(NewRecvBudget(100))
+	msg, err := ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, EOF: true})
+	require.NoError(t, err)
+	require.NotNil(t, msg)
+	require.Empty(t, msg)
+}
+
+// A panic while handing a message off still returns its reservation.
+func TestRecvBudgetReleasedWhenHandoffPanics(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	const frag = 1024
+	budget := NewRecvBudget(frag)
+	errCh := make(chan struct{}, 1)
+	client, server := newServerConnWithAllowance(ctx, t, budget, 0,
+		func(context.Context, ChannelID, []byte) { panic("handoff failed") }, errCh)
+	t.Cleanup(func() { _ = client.Close() })
+
+	writePacketMsg(t, client, make([]byte, frag), true)
+	require.True(t, expectSend(errCh), "the panic must stop the connection")
+	server.Stop()
+	server.Wait()
+	require.Zero(t, budget.Used(), "a message whose handoff panicked must release its reservation")
 }
