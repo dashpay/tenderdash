@@ -16,43 +16,41 @@ import (
 // hold, and what it does when it will hold no more, is part of what a flood
 // costs this node.
 //
-// This records both. The numbers are the ones an operator would need and
-// cannot currently read off a metric: the shared inbound queue has neither an
-// occupancy gauge nor a drop counter, only the latency histogram of enqueueing
-// into it.
+// This records occupancy and drops under a stalled consumer.
 func TestLoadRouterSharedQueueOccupancyAndDrops(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping test in short mode")
 	}
 
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 
-	// The production capacity squared is far too large to fill in a test, and
-	// the shape is what is being pinned, not the constant. This is the same
-	// queue the router builds, at a size small enough to reach its ceiling.
+	// Use a small queue to reach its ceiling quickly.
 	const capacity = 8
-	q := newSimplePriorityQueue(ctx, capacity)
-	// Account for the queue's heap and both channel buffers. Depending on
-	// scheduling, draining can make every one of these retained envelopes
-	// observable before the queue gets another chance to trim its heap.
+	q := newSimplePriorityQueue(ctx, capacity, NopMetrics(), func(ChannelID) uint { return 0 })
+	// The queue holds envelopes in three places: waiting in the input buffer,
+	// in the heap, and popped into the output buffer. The heap is trimmed to
+	// maxSize on every push. The run loop holds one envelope in none of these
+	// between taking it from input and pushing it, which frees an input slot
+	// for the producer, but that push trims the heap back to maxSize, so the
+	// envelope replaces one already held instead of adding to the count. A
+	// flood that nobody drains fills all three, and draining can then hand
+	// over every one of them before a later push trims the heap again.
 	ceiling := q.maxSize + cap(q.input) + cap(q.output)
 
 	// Nothing drains while this runs, which is the case that matters: a
 	// consumer keeping up leaves the queue empty whatever arrives.
 	const offered = 40 * capacity * capacity
-	for i := 0; i < offered; i++ {
-		select {
-		case q.enqueue() <- Envelope{ChannelID: ConsensusVoteChannel, Message: &tmcons.Vote{}}:
-		case <-time.After(5 * time.Second):
-			t.Fatal("the queue stopped accepting, so the ceiling cannot be measured")
-		}
+	evicted := make(chan struct{}, offered)
+	for range offered {
+		e := Envelope{ChannelID: ConsensusVoteChannel, Message: &tmcons.Vote{}}
+		enqueueSimpleQueueWithEvictionNotification(t, ctx, q, e, evicted)
 	}
 
-	held := drainQueue(t, q)
-	reportf(t, "shared inbound queue at capacity %d: %d envelopes offered, %d retained "+
-		"(ceiling %d), %d discarded without a metric or a peer error",
-		capacity, offered, held, ceiling, offered-held)
+	held, dropped := drainQueue(t, ctx, q, evicted, offered)
+	reportf(t, "shared inbound queue with buffer size %d and heap limit %d: %d envelopes offered, %d retained "+
+		"(ceiling %d), %d evicted",
+		capacity, q.maxSize, offered, held, ceiling, dropped)
 
 	require.LessOrEqual(t, held, ceiling,
 		"the shared inbound queue retained more than its ceiling, so its memory is unbounded")
@@ -63,8 +61,8 @@ func TestLoadRouterSharedQueueOccupancyAndDrops(t *testing.T) {
 	// this node has admitted, and this bounds what is waiting to be.
 	for _, chDesc := range ConsensusChannelDescriptors() {
 		size := chDesc.RecvBufferCapacity
-		reportf(t, "channel %q: shared inbound queue holds up to %d envelopes of up to %d bytes",
-			chDesc.Name, size*size, chDesc.RecvMessageCapacity)
+		reportf(t, "channel %q: receive buffer size %d, shared inbound heap limit %d envelopes of up to %d bytes",
+			chDesc.Name, size, size*simpleQueueCapacityMultiplier, chDesc.RecvMessageCapacity)
 	}
 }
 
@@ -83,18 +81,30 @@ func TestLoadConsensusChannelsDoNotSilentlyTimeOutOnEnqueue(t *testing.T) {
 	}
 }
 
-// drainQueue takes everything the queue will give up without waiting for more.
-func drainQueue(t *testing.T, q queue) int {
+func enqueueSimpleQueueWithEvictionNotification(t *testing.T, ctx context.Context, q *simpleQueue, e Envelope, evicted chan<- struct{}) {
 	t.Helper()
-	held := 0
-	for {
+	e.EnableDeliveryNotification()
+	e.delivery.setOnCompleted(func() { evicted <- struct{}{} })
+	enqueueSimpleQueue(t, ctx, q, e)
+}
+
+// drainQueue accounts for each offer through delivery or eviction.
+func drainQueue(t *testing.T, ctx context.Context, q queue, evicted <-chan struct{}, offered int) (int, int) {
+	t.Helper()
+	delivered, dropped := 0, 0
+	for range offered {
 		select {
-		case <-q.dequeue():
-			held++
-		case <-time.After(500 * time.Millisecond):
-			return held
+		case _, ok := <-q.dequeue():
+			require.Truef(t, ok, "queue closed after accounting for %d of %d offers", delivered+dropped, offered)
+			delivered++
+		case <-evicted:
+			dropped++
+		case <-ctx.Done():
+			t.Fatalf("accounted for %d of %d offers (%d delivered, %d evicted): %v",
+				delivered+dropped, offered, delivered, dropped, ctx.Err())
 		}
 	}
+	return delivered, dropped
 }
 
 func reportf(t *testing.T, format string, args ...any) {

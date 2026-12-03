@@ -27,15 +27,17 @@ var (
 
 // StateDataStore is a state-data store
 type StateDataStore struct {
-	mtx            sync.Mutex
-	roundState     cstypes.RoundState
-	committedState sm.State
-	metrics        *Metrics
-	logger         log.Logger
-	config         *config.ConsensusConfig
-	emitter        *eventemitter.EventEmitter
-	replayMode     bool
-	version        int64
+	mtx               sync.Mutex
+	roundState        cstypes.RoundState
+	committedState    sm.State
+	metrics           *Metrics
+	logger            log.Logger
+	config            *config.ConsensusConfig
+	emitter           *eventemitter.EventEmitter
+	replayMode        bool
+	version           int64
+	localProTxHash    types.ProTxHash
+	missingKeysQuorum string
 }
 
 // NewStateDataStore creates and returns a new state-data store
@@ -102,21 +104,58 @@ func (s *StateDataStore) update(candidate StateData) error {
 	if candidate.version != s.version {
 		return fmt.Errorf("mismatch state-data versions actual %d want %d", candidate.version, s.version)
 	}
+	readinessChanged := candidate.Height != s.roundState.Height || candidate.Validators != s.roundState.Validators
 	s.roundState = candidate.RoundState
 	if s.committedState.LastBlockHeight == 0 || s.committedState.LastBlockHeight < candidate.state.LastBlockHeight {
 		// fires the event to update committed-state in those components that have a reference with this data
 		s.emitter.Emit(committedStateUpdateEventName, candidate.state)
 	}
 	s.committedState = candidate.state
+	if readinessChanged {
+		s.reportQuorumKeyReadiness()
+	}
 	s.version++
 	return nil
 }
 
 func (s *StateDataStore) Subscribe(evsw *eventemitter.EventEmitter) {
+	evsw.AddListener(setPrivValidatorEventName, func(obj eventemitter.EventData) error {
+		s.mtx.Lock()
+		defer s.mtx.Unlock()
+		s.localProTxHash = obj.(privValidator).ProTxHash.Copy()
+		s.reportQuorumKeyReadiness()
+		return nil
+	})
 	evsw.AddListener(setReplayModeEventName, func(obj eventemitter.EventData) error {
 		s.UpdateReplayMode(obj.(bool))
 		return nil
 	})
+}
+
+// Called with s.mtx held, after installing active state or the local identity.
+func (s *StateDataStore) reportQuorumKeyReadiness() {
+	if s.metrics == nil || s.logger == nil {
+		return
+	}
+	vals := s.roundState.Validators
+	if vals.IsNilOrEmpty() || len(s.localProTxHash) == 0 ||
+		!vals.HasProTxHash(s.localProTxHash) || vals.HasPublicKeys {
+		s.metrics.ValidatorMissingQuorumKeys.Set(0)
+		if s.missingKeysQuorum != "" && vals != nil && vals.HasPublicKeys &&
+			vals.QuorumHash.String() == s.missingKeysQuorum {
+			s.logger.Info("quorum member public keys restored",
+				"quorum_hash", s.missingKeysQuorum, "height", s.roundState.Height)
+		}
+		s.missingKeysQuorum = ""
+		return
+	}
+	s.metrics.ValidatorMissingQuorumKeys.Set(1)
+	quorum := vals.QuorumHash.String()
+	if s.missingKeysQuorum != quorum {
+		s.logger.Error("active validator is missing quorum member public keys; waiting for an application validator-set update",
+			"quorum_hash", quorum, "height", s.roundState.Height)
+		s.missingKeysQuorum = quorum
+	}
 }
 
 // StateData is a copy of the current RoundState and state.State stored in the store
@@ -321,6 +360,8 @@ func (s *StateData) updateToState(state sm.State, commit *types.Commit, blockSto
 	s.LastValidators = state.LastValidators
 	s.TriggeredTimeoutPrecommit = false
 	s.ProposeNextBlockImmediately = false
+	s.RoundSkip = nil
+	s.TxsReported = false
 
 	s.state = state
 
@@ -368,6 +409,10 @@ func (s *StateData) proposalIsTimely() error {
 			s.ProposalReceiveTime.Sub(s.Proposal.Timestamp).String(),
 		)
 	case 1: // too late
+		if s.replayMode {
+			// In replay, the receive time is the WAL time, which can lag the receipt.
+			return nil
+		}
 		return fmt.Errorf(
 			"%w: received too late: height %d, round %d, delay %s",
 			errPrevoteProposalNotTimely, s.Height, s.Round,
@@ -633,6 +678,54 @@ func (s *StateData) replaceProposalBlockOnLockedBlock(blockID types.BlockID) {
 	s.logger.Trace("commit is for a locked block; set ProposalBlock=LockedBlock", "block_hash", blockID.Hash)
 }
 
+// waitsAfterRoundSkip reports whether round, which a certificate let the node
+// enter after +2/3 of the validators skipped the round before it, waits for
+// transactions as round 0 does. It does once nothing at this height is locked
+// or has a polka: the skipped rounds produced no proposal, and the next
+// proposer waits for something to propose like the silent one did.
+//
+// A polka is read from the prevotes, not from ValidRound, which is set only
+// once the polka's block is complete. Skip votes do not stop validators from
+// voting, so a late proposal can win a polka in a round that is then skipped
+// before this node has its parts. Entering the next round drops that
+// download, and a proposer that waited again could hold transactions that
+// exist only in the proposed block back for good.
+//
+// It does not wait either once another validator has prevoted in round.
+// Whether a node waits depends on what it has seen, and validators can see
+// different things: a polka's last prevote can reach one validator alone, and
+// a node does not pass on the votes of a round to a peer that has moved past
+// it. A validator that cannot wait goes on to propose and prevote by itself,
+// while the rest wait under a proposer whose heartbeats arrive. Its prevote
+// reaches them as the votes of their own round do, and brings them along.
+//
+// The node decides as it enters the round. A polka or a prevote recorded once
+// it waits ends the wait then (see waitingForTxs).
+func (s *StateData) waitsAfterRoundSkip(round int32) bool {
+	polRound, _ := s.Votes.POLInfo()
+	return s.mayWaitAfterRoundSkip(round) &&
+		polRound == -1 &&
+		s.Votes.Prevotes(round).BitArray().IsEmpty()
+}
+
+// mayWaitAfterRoundSkip is waitsAfterRoundSkip without the polka: whether
+// round, entered on the certificate of the round before it, can be waiting for
+// transactions. The node decides whether to wait as it enters the round, so
+// the mempool's report ends any wait it began, whatever was recorded since.
+//
+// It does not once the mempool has reported transactions at this height. The
+// mempool reports them once per height, so a node that heard the report
+// before the certificate arrived would wait for one that never comes, with
+// the transactions already in its mempool.
+func (s *StateData) mayWaitAfterRoundSkip(round int32) bool {
+	return round > 0 &&
+		s.RoundSkip != nil &&
+		s.RoundSkip.Round == round-1 &&
+		s.LockedRound == -1 &&
+		s.ValidRound == -1 &&
+		!s.TxsReported
+}
+
 func (s *StateData) proposeTimeout(round int32) time.Duration {
 	tp := s.state.ConsensusParams.Timeout.TimeoutParamsOrDefaults()
 	p := tp.Propose
@@ -676,7 +769,7 @@ func (s *StateData) isValidForPrevote() error {
 	}
 
 	// if this block was not validated yet, we check if it's timely
-	if !s.replayMode && !s.ProposalBlock.HashesTo(s.ValidBlock.Hash()) {
+	if !s.ProposalBlock.HashesTo(s.ValidBlock.Hash()) {
 		if err := s.proposalIsTimely(); err != nil {
 			return err
 		}

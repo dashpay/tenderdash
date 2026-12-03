@@ -148,6 +148,9 @@ func (cfg *Config) ValidateBasic() error {
 		}
 	}
 
+	if err := cfg.PrivValidator.ValidateBasic(); err != nil {
+		errs = multierror.Append(errs, fmt.Errorf("error in [priv-validator] section: %w", err))
+	}
 	if err := cfg.RPC.ValidateBasic(); err != nil {
 		errs = multierror.Append(errs, fmt.Errorf("error in [rpc] section: %w", err))
 	}
@@ -384,19 +387,8 @@ type PrivValidatorConfig struct {
 	// Path to the JSON file containing the last sign state of a validator
 	State string `mapstructure:"state-file"`
 
-	// TCP or UNIX socket address for Tendermint to listen on for
-	// connections from an external PrivValidator process
-	ListenAddr string `mapstructure:"laddr"`
-
-	// Client certificate generated while creating needed files for secure connection.
-	// If a remote validator address is provided but no certificate, the connection will be insecure
-	ClientCertificate string `mapstructure:"client-certificate-file"`
-
-	// Client key generated while creating certificates for secure connection
-	ClientKey string `mapstructure:"client-key-file"`
-
-	// Path Root Certificate Authority used to sign both client and server certificates
-	RootCA string `mapstructure:"root-ca-file"`
+	// DeprecatedListenAddr is decoded only to reject configs selecting the removed signer.
+	DeprecatedListenAddr string `mapstructure:"laddr"`
 
 	// RPC port for Tendermint to query for
 	// an external PrivValidator process
@@ -422,21 +414,6 @@ func DefaultPrivValidatorConfig() *PrivValidatorConfig {
 	}
 }
 
-// ClientKeyFile returns the full path to the priv_validator_key.json file
-func (cfg *PrivValidatorConfig) ClientKeyFile() string {
-	return rootify(cfg.ClientKey, cfg.RootDir)
-}
-
-// ClientCertificateFile returns the full path to the priv_validator_key.json file
-func (cfg *PrivValidatorConfig) ClientCertificateFile() string {
-	return rootify(cfg.ClientCertificate, cfg.RootDir)
-}
-
-// CertificateAuthorityFile returns the full path to the priv_validator_key.json file
-func (cfg *PrivValidatorConfig) RootCAFile() string {
-	return rootify(cfg.RootCA, cfg.RootDir)
-}
-
 // KeyFile returns the full path to the priv_validator_key.json file
 func (cfg *PrivValidatorConfig) KeyFile() string {
 	return rootify(cfg.Key, cfg.RootDir)
@@ -447,17 +424,12 @@ func (cfg *PrivValidatorConfig) StateFile() string {
 	return rootify(cfg.State, cfg.RootDir)
 }
 
-func (cfg *PrivValidatorConfig) AreSecurityOptionsPresent() bool {
-	switch {
-	case cfg.RootCA == "":
-		return false
-	case cfg.ClientKey == "":
-		return false
-	case cfg.ClientCertificate == "":
-		return false
-	default:
-		return true
+// ValidateBasic rejects configuration selecting an unsupported signer.
+func (cfg *PrivValidatorConfig) ValidateBasic() error {
+	if cfg != nil && cfg.DeprecatedListenAddr != "" {
+		return errors.New("priv-validator.laddr: the socket and gRPC remote signer has been removed; use core-rpc-host or the file PV")
 	}
+	return nil
 }
 
 //-----------------------------------------------------------------------------
@@ -1147,7 +1119,8 @@ type ConsensusConfig struct {
 	RootDir string `mapstructure:"home"`
 	WalPath string `mapstructure:"wal-file"`
 	walFile string // overrides WalPath if set
-	// Use "true" to skip the rounds to the last during WAL replay messages
+	// Use "true" to skip the rounds to the last during WAL replay messages.
+	// Ignored on a chain that skips the rounds of silent proposers.
 	WalSkipRoundsToLast bool `mapstructure:"wal-skip-rounds-to-last"`
 
 	// EmptyBlocks mode and possible interval between empty blocks
@@ -1166,7 +1139,18 @@ type ConsensusConfig struct {
 	// tick then already exceeds the gap it is meant to enforce. Lowering it
 	// does not shrink the gap — it only fits more ticks (and so more sends of
 	// a multi-part block) into that same fixed window before it applies.
-	PeerGossipSleepDuration     time.Duration `mapstructure:"peer-gossip-sleep-duration"`
+	//
+	// Either duration under 1ms is run at 1ms, which only prevents a busy loop:
+	// well below the defaults, peers drop this node's state updates over their
+	// per-peer allowance.
+	PeerGossipSleepDuration time.Duration `mapstructure:"peer-gossip-sleep-duration"`
+	// PeerQueryMaj23SleepDuration is the cadence of the per-peer majority-claim
+	// gossip and of the repairs paced against it: round state re-announces
+	// (which bound how long a peer's view of this node stays stale after a lost
+	// announcement), round skip certificate and round vote resends, and the
+	// redelivery of votes a peer has not acknowledged (one interval after a
+	// vote went out, then doubling up to 8 intervals). Raising it to cut
+	// majority-claim chatter slows stall recovery.
 	PeerQueryMaj23SleepDuration time.Duration `mapstructure:"peer-query-maj23-sleep-duration"`
 
 	// PeerVoteRateLimit bounds the per-second token budget a single peer may

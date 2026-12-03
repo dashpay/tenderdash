@@ -96,18 +96,12 @@ func tryCallStop(client abciclient.Client) {
 }
 
 func (app *proxyClient) OnStart(ctx context.Context) error {
-	var err error
-	defer func() {
-		if err != nil {
-			tryCallStop(app.client)
-		}
-	}()
+	if err := app.client.Start(ctx); err != nil {
+		return err
+	}
 
 	// Kill Tendermint if the ABCI application crashes.
-	go func() {
-		if !app.client.IsRunning() {
-			return
-		}
+	if !app.Go(ctx, func(ctx context.Context) {
 		app.client.Wait()
 		if ctx.Err() != nil {
 			return
@@ -123,9 +117,12 @@ func (app *proxyClient) OnStart(ctx context.Context) error {
 			}
 		}
 
-	}()
+	}) {
+		tryCallStop(app.client)
+		app.client.Wait()
+	}
 
-	return app.client.Start(ctx)
+	return nil
 }
 
 func kill() error {
@@ -180,6 +177,13 @@ func (app *proxyClient) CheckTx(ctx context.Context, req *types.RequestCheckTx) 
 func (app *proxyClient) Echo(ctx context.Context, msg string) (r *types.ResponseEcho, err error) {
 	defer addTimeSample(app.metrics.MethodTiming.With("method", "echo", "type", "sync"))(&err)
 	return app.client.Echo(ctx, msg)
+}
+
+// EchoRoute passes the probe on to the client it wraps, which may send
+// requests of method to other backends than Echo (see abciclient.EchoRoute).
+func (app *proxyClient) EchoRoute(ctx context.Context, method abciclient.RequestType, msg string) (err error) {
+	defer addTimeSample(app.metrics.MethodTiming.With("method", "echo", "type", "sync"))(&err)
+	return abciclient.EchoRoute(ctx, app.client, method, msg)
 }
 
 func (app *proxyClient) Info(ctx context.Context, req *types.RequestInfo) (r *types.ResponseInfo, err error) {

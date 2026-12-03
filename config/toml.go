@@ -196,11 +196,6 @@ key-file = "{{ js .PrivValidator.Key }}"
 # Path to the JSON file containing the last sign state of a validator
 state-file = "{{ js .PrivValidator.State }}"
 
-# TCP or UNIX socket address for Tendermint to listen on for
-# connections from an external PrivValidator process
-# when the listenAddr is prefixed with grpc instead of tcp it will use the gRPC Client
-laddr = "{{ .PrivValidator.ListenAddr }}"
-
 # Local Dash Core Host to connect to
 # If this is set, the node follows a Dash Core PrivValidator process
 core-rpc-host = "{{ .PrivValidator.CoreRPCHost }}"
@@ -210,17 +205,6 @@ core-rpc-username = "{{ .PrivValidator.CoreRPCUsername }}"
 
 # Local Dash Core RPC Password
 core-rpc-password = "{{ .PrivValidator.CoreRPCPassword }}"
-
-# Path to the client certificate generated while creating needed files for secure connection.
-# If a remote validator address is provided but no certificate, the connection will be insecure
-client-certificate-file = "{{ js .PrivValidator.ClientCertificate }}"
-
-# Client key generated while creating certificates for secure connection
-client-key-file = "{{ js .PrivValidator.ClientKey }}"
-
-# Path to the Root Certificate Authority used to sign both client and server certificates
-root-ca-file = "{{ js .PrivValidator.RootCA }}"
-
 
 #######################################################################
 ###                 Advanced Configuration Options                  ###
@@ -550,7 +534,8 @@ fetchers = "{{ .StateSync.Fetchers }}"
 wal-file = "{{ js .Consensus.WalPath }}"
 # wal-skip-rounds-to-last set to true will skip replaying all non-committed rounds stored in
 # WAL, increasing performance in a significant way. It should be set to false by default, as it
-# can have security side-effects.
+# can have security side-effects. It has no effect on a chain that skips the rounds of silent
+# proposers (consensus version 2), whose replay needs every round of the height.
 wal-skip-rounds-to-last = "{{ .Consensus.WalSkipRoundsToLast }}"
 
 # Legacy compatibility setting; currently unused by consensus.
@@ -565,7 +550,13 @@ create-empty-blocks-interval = "{{ .Consensus.CreateEmptyBlocksInterval }}"
 # Reactor sleep duration parameters. peer-gossip-sleep-duration also sets the
 # tick rate a lagging peer's catch-up block-part replay is metered against
 # (a fixed 500ms internal throttle): raising this above 500ms disables that
-# throttle.
+# throttle. peer-query-maj23-sleep-duration also sets how often the node
+# re-announces its round state to each peer (recovery latency after a lost
+# announcement) and paces the redelivery of votes a peer has not acknowledged:
+# one interval after a vote went out, then doubling up to 8 intervals. Raising
+# it slows stall recovery. Either duration under 1ms is run at 1ms, which only
+# prevents a busy loop: well below the defaults, peers drop this node's state
+# updates over their per-peer allowance.
 peer-gossip-sleep-duration = "{{ .Consensus.PeerGossipSleepDuration }}"
 peer-query-maj23-sleep-duration = "{{ .Consensus.PeerQueryMaj23SleepDuration }}"
 

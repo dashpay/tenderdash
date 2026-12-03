@@ -539,6 +539,8 @@ func newStateWithConfigAndBlockStore(
 
 	eventBus := eventbus.NewDefault(logger.With("module", "events"))
 	require.NoError(t, eventBus.Start(ctx))
+	// Join the bus before the test ends: its shutdown logs through t.
+	t.Cleanup(func() { eventBus.Stop(); eventBus.Wait() })
 
 	blockExec := sm.NewBlockExecutor(stateStore, proxyAppConnCon, mpool, evpool, blockStore, eventBus)
 	cs, err := NewState(logger.With("module", "consensus"),
@@ -861,8 +863,22 @@ func makeConsensusState(
 	configOpts ...func(*config.Config),
 ) []*State {
 	t.Helper()
+	return makeConsensusStateWithParams(ctx, t, nValidators, testName, tickerFunc, factory.ConsensusParams(), configOpts...)
+}
 
-	genDoc, privVals := factory.RandGenesisDoc(nValidators, factory.ConsensusParams())
+// makeConsensusStateWithParams is makeConsensusState for a genesis with params.
+func makeConsensusStateWithParams(
+	ctx context.Context,
+	t *testing.T,
+	nValidators int,
+	testName string,
+	tickerFunc func() TimeoutTicker,
+	params *types.ConsensusParams,
+	configOpts ...func(*config.Config),
+) []*State {
+	t.Helper()
+
+	genDoc, privVals := factory.RandGenesisDoc(nValidators, params)
 	css := make([]*State, nValidators)
 	logger := consensusLogger(t)
 
@@ -1090,6 +1106,18 @@ func newCommitFixture(
 	t.Helper()
 
 	css := makeConsensusState(ctx, t, cfg, 2, strings.ReplaceAll(t.Name(), "/", "_"), newTickerFunc())
+	return commitFixtureFromStates(ctx, t, css, partSize, commitRound)
+}
+
+func commitFixtureFromStates(
+	ctx context.Context,
+	t *testing.T,
+	css []*State,
+	partSize uint32,
+	commitRound int32,
+) commitFixture {
+	t.Helper()
+
 	privVals := make([]types.PrivValidator, 0, len(css))
 	for _, c := range css {
 		privVals = append(privVals, c.privValidator.PrivValidator)

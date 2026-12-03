@@ -163,6 +163,8 @@ proto-doc:
 		--doc_opt=markdown,api.md \
 		--doc_out=spec/abci \
 		tendermint/abci/types.proto
+# Types from other packages are not in api.md; link their protos instead.
+	@perl -pi -e 's{\]\(#tendermint-(types|crypto|version)-\w+\)}{](../../proto/tendermint/$$1/)}g; s{\]\(#google-protobuf-(\w+)\)}{"](https://protobuf.dev/reference/protobuf/google.protobuf/#" . lc($$1) . ")"}ge' spec/abci/api.md
 
 ###############################################################################
 ###                              Build ABCI                                 ###
@@ -188,27 +190,6 @@ build_abcidump:
 install_abcidump:
 	go install ./cmd/abcidump
 .PHONY: install_abcidump
-
-###############################################################################
-###				Privval Server                              ###
-###############################################################################
-
-build_privval_server:
-	@go build -mod=readonly -o $(BUILDDIR)/ -i ./cmd/priv_val_server/...
-.PHONY: build_privval_server
-
-generate_test_cert:
-	# generate self signing ceritificate authority
-	@certstrap init --common-name "root CA" --expires "20 years"
-	# generate server cerificate
-	@certstrap request-cert -cn server -ip 127.0.0.1
-	# self-sign server cerificate with rootCA
-	@certstrap sign server --CA "root CA"
-	# generate client cerificate
-	@certstrap request-cert -cn client -ip 127.0.0.1
-	# self-sign client cerificate with rootCA
-	@certstrap sign client --CA "root CA"
-.PHONY: generate_test_cert
 
 ###############################################################################
 ###                              Distribution                               ###
@@ -318,7 +299,8 @@ vet:
 
 vulncheck:
 	@echo "--> Running vulnerability scanner"
-	go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
+	python3 scripts/govulncheck-gate.py .github/govulncheck-allowlist.txt -- \
+		go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 -format json ./...
 .PHONY: vulncheck
 
 DESTINATION = ./index.html.md

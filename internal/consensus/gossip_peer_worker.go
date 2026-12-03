@@ -3,37 +3,74 @@ package consensus
 import (
 	"context"
 	"runtime/debug"
-	"sync/atomic"
 	"time"
 
 	"github.com/jonboulle/clockwork"
 
+	"github.com/dashpay/tenderdash/config"
 	"github.com/dashpay/tenderdash/libs/log"
+	"github.com/dashpay/tenderdash/libs/service"
 )
+
+// minGossipSleepDuration is the shortest cadence a gossip handler runs at,
+// whatever the config says. A handler sleeping for zero runs back to back,
+// spinning a goroutine per handler per peer, and config validation runs only
+// on the CLI path, so the reactor holds a floor itself. It stops the spin and
+// nothing more: well below the defaults the handlers still offer peers more
+// than their state-channel allowance admits (see peerStateRateLimit), and the
+// excess is dropped there. 1ms is the floor incoming-connection-window uses
+// too; the test config runs at 5ms.
+const minGossipSleepDuration = time.Millisecond
+
+// gossipCadence is how often each peer's gossip handlers run, floored at
+// minGossipSleepDuration. The reactor derives it from the config once and
+// every consumer of these settings reads it from there.
+type gossipCadence struct {
+	// gossip is PeerGossipSleepDuration: votes, commits and block parts.
+	gossip time.Duration
+	// queryMaj23 is PeerQueryMaj23SleepDuration: majority claims, round state,
+	// skip certificates and vote resends.
+	queryMaj23 time.Duration
+}
+
+// flooredGossipCadence returns the configured cadences, each raised to
+// minGossipSleepDuration if shorter, warning once per raised setting.
+func flooredGossipCadence(logger log.Logger, cfg *config.ConsensusConfig) gossipCadence {
+	return gossipCadence{
+		gossip:     flooredGossipSleep(logger, "peer-gossip-sleep-duration", cfg.PeerGossipSleepDuration),
+		queryMaj23: flooredGossipSleep(logger, "peer-query-maj23-sleep-duration", cfg.PeerQueryMaj23SleepDuration),
+	}
+}
+
+func flooredGossipSleep(logger log.Logger, key string, configured time.Duration) time.Duration {
+	if configured >= minGossipSleepDuration {
+		return configured
+	}
+	logger.Warn("gossip sleep duration below the minimum, gossiping at the minimum instead",
+		"key", key, "configured", configured, "minimum", minGossipSleepDuration)
+	return minGossipSleepDuration
+}
 
 type gossipHandlerFunc func(ctx context.Context, appState StateData)
 
 type gossipHandler struct {
 	sleepDuration time.Duration
 	handlerFunc   func(ctx context.Context, appState StateData)
-	stoppedCh     chan struct{}
 }
 
 func newGossipHandler(fn gossipHandlerFunc, sleep time.Duration) gossipHandler {
 	return gossipHandler{
 		sleepDuration: sleep,
 		handlerFunc:   fn,
-		stoppedCh:     make(chan struct{}),
 	}
 }
 
 type peerGossipWorker struct {
+	service.BaseService
 	clock          clockwork.Clock
 	logger         log.Logger
 	handlers       []gossipHandler
-	running        atomic.Bool
 	stateDataStore *StateDataStore
-	stopCh         chan struct{}
 }
 
 func newPeerGossipWorker(
@@ -41,6 +78,7 @@ func newPeerGossipWorker(
 	ps *PeerState,
 	state *State,
 	msgSender *p2pMsgSender,
+	cadence gossipCadence,
 ) *peerGossipWorker {
 	clock := clockwork.NewRealClock()
 	gossiper := msgGossiper{
@@ -51,55 +89,64 @@ func newPeerGossipWorker(
 		optimistic: true,
 		clock:      clock,
 	}
-	return &peerGossipWorker{
+	worker := &peerGossipWorker{
 		clock:          clock,
 		logger:         logger,
-		stopCh:         make(chan struct{}),
 		stateDataStore: state.stateDataStore,
 		handlers: []gossipHandler{
 			newGossipHandler(
-				votesAndCommitGossipHandler(ps, state.blockStore, &gossiper),
-				state.config.PeerGossipSleepDuration,
+				votesAndCommitGossipHandler(ps, state.blockStore, &gossiper, cadence.queryMaj23),
+				cadence.gossip,
 			),
 			newGossipHandler(
 				dataGossipHandler(ps, logger, state.blockStore, &gossiper),
-				state.config.PeerGossipSleepDuration,
+				cadence.gossip,
 			),
 			newGossipHandler(
 				queryMaj23GossipHandler(ps, &gossiper),
-				state.config.PeerQueryMaj23SleepDuration,
+				cadence.queryMaj23,
+			),
+			newGossipHandler(
+				roundStateGossipHandler(logger, msgSender.send),
+				cadence.queryMaj23,
+			),
+			// A certificate is resent at the majority-claim cadence: a peer
+			// behind waits for nothing else, and one that applied it stops
+			// being sent it as soon as it announces its new round.
+			newGossipHandler(
+				roundSkipGossipHandler(ps, logger, msgSender.send),
+				cadence.queryMaj23,
+			),
+			// So is a vote of its round, or of a later round +2/3 voted in, to
+			// a peer that waits in this node's round, or is in a round this
+			// node left: ordinary gossip re-offers a lost vote only after a
+			// redelivery interval, never one of a later round, and the peer
+			// may have no timeout to fall back on. It stops once the peer
+			// announces the propose step, or this node's round.
+			newGossipHandler(
+				roundVoteResendGossipHandler(ps, logger, msgSender.send),
+				cadence.queryMaj23,
 			),
 		},
 	}
+	worker.BaseService = *service.NewBaseService(lifecycleTraceLogger{logger}, "PeerGossipWorker", worker)
+	return worker
 }
 
-func (g *peerGossipWorker) IsRunning() bool {
-	return g.running.Load()
-}
+// lifecycleTraceLogger logs BaseService lifecycle events at Trace: a peer gossip
+// worker starts and stops with every peer connection.
+type lifecycleTraceLogger struct{ log.Logger }
 
-func (g *peerGossipWorker) Start(ctx context.Context) error {
-	g.running.Store(true)
+func (l lifecycleTraceLogger) Info(msg string, keyVals ...interface{}) { l.Trace(msg, keyVals...) }
+
+func (g *peerGossipWorker) OnStart(ctx context.Context) error {
 	for _, handler := range g.handlers {
-		go g.runHandler(ctx, handler)
+		g.Go(ctx, func(ctx context.Context) { g.runHandler(ctx, handler) })
 	}
 	return nil
 }
 
-func (g *peerGossipWorker) Stop() {
-	if !g.running.Swap(false) {
-		return
-	}
-	g.logger.Trace("peer gossip worker stopping")
-	close(g.stopCh)
-	g.Wait()
-}
-
-func (g *peerGossipWorker) Wait() {
-	for _, hd := range g.handlers {
-		<-hd.stoppedCh
-		g.logger.Trace("peer gossip worker stopped")
-	}
-}
+func (g *peerGossipWorker) OnStop() {}
 
 // runGossipHandler invokes a gossip handler, converting a panic into a logged
 // error. Handlers load historical records at heights chosen by the peer they
@@ -124,13 +171,8 @@ func (g *peerGossipWorker) runHandler(ctx context.Context, hd gossipHandler) {
 		timer.Reset(hd.sleepDuration)
 		select {
 		case <-timer.Chan():
-		case <-g.stopCh:
-			g.logger.Trace("peer gossip worker got stop signal")
-			close(hd.stoppedCh)
-			return
 		case <-ctx.Done():
 			g.logger.Trace("peer gossip worker got stop signal via context.Done")
-			close(hd.stoppedCh)
 			return
 		}
 	}

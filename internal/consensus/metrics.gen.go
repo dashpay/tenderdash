@@ -26,6 +26,12 @@ func PrometheusMetrics(namespace string, labelsAndValues ...string) *Metrics {
 			Name:      "validator_last_signed_height",
 			Help:      "Last height signed by this validator if the node is a validator.",
 		}, append(labels, "validator_address")).With(labelsAndValues...),
+		ValidatorMissingQuorumKeys: prometheus.NewGaugeFrom(stdprometheus.GaugeOpts{
+			Namespace: namespace,
+			Subsystem: MetricsSubsystem,
+			Name:      "validator_missing_quorum_keys",
+			Help:      "Whether this node is an active validator missing its quorum's member public keys (0 or 1).",
+		}, labels).With(labelsAndValues...),
 		Rounds: prometheus.NewGaugeFrom(stdprometheus.GaugeOpts{
 			Namespace: namespace,
 			Subsystem: MetricsSubsystem,
@@ -278,6 +284,30 @@ func PrometheusMetrics(namespace string, labelsAndValues ...string) *Metrics {
 
 			Buckets: stdprometheus.ExponentialBucketsRange(0.01, 1000, 12),
 		}, append(labels, "stage")).With(labelsAndValues...),
+		ProposerHeartbeatsSent: prometheus.NewCounterFrom(stdprometheus.CounterOpts{
+			Namespace: namespace,
+			Subsystem: MetricsSubsystem,
+			Name:      "proposer_heartbeats_sent",
+			Help:      "Number of proposer heartbeats this node sent.",
+		}, labels).With(labelsAndValues...),
+		ProposerHeartbeatsReceived: prometheus.NewCounterFrom(stdprometheus.CounterOpts{
+			Namespace: namespace,
+			Subsystem: MetricsSubsystem,
+			Name:      "proposer_heartbeats_received",
+			Help:      "Number of proposer heartbeats this node accepted.",
+		}, labels).With(labelsAndValues...),
+		ProposerSilences: prometheus.NewCounterFrom(stdprometheus.CounterOpts{
+			Namespace: namespace,
+			Subsystem: MetricsSubsystem,
+			Name:      "proposer_silences",
+			Help:      "Number of rounds in which the proposer went silent while this validator waited for transactions.",
+		}, labels).With(labelsAndValues...),
+		RoundSkips: prometheus.NewCounterFrom(stdprometheus.CounterOpts{
+			Namespace: namespace,
+			Subsystem: MetricsSubsystem,
+			Name:      "round_skips",
+			Help:      "Number of rounds skipped on a certificate from +2/3 of the validators.",
+		}, labels).With(labelsAndValues...),
 	}
 }
 
@@ -285,6 +315,7 @@ func NopMetrics() *Metrics {
 	return &Metrics{
 		Height:                       discard.NewGauge(),
 		ValidatorLastSignedHeight:    discard.NewGauge(),
+		ValidatorMissingQuorumKeys:   discard.NewGauge(),
 		Rounds:                       discard.NewGauge(),
 		RoundDuration:                discard.NewHistogram(),
 		Validators:                   discard.NewGauge(),
@@ -325,5 +356,9 @@ func NopMetrics() *Metrics {
 		PeerLaneActiveCount:          discard.NewGauge(),
 		PeerLaneMaxDepth:             discard.NewGauge(),
 		BlockSyncApplyStageDuration:  discard.NewHistogram(),
+		ProposerHeartbeatsSent:       discard.NewCounter(),
+		ProposerHeartbeatsReceived:   discard.NewCounter(),
+		ProposerSilences:             discard.NewCounter(),
+		RoundSkips:                   discard.NewCounter(),
 	}
 }

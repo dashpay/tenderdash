@@ -197,7 +197,7 @@ func (store dbStore) loadState(key []byte) (state State, err error) {
 		panic(fmt.Sprintf("data has been corrupted or its spec has changed: %+v", err))
 	}
 
-	sm, err := FromProto(sp)
+	sm, err := stateFromProto(sp, types.StoredValidatorSetFromProto)
 	if err != nil {
 		return state, err
 	}
@@ -584,7 +584,7 @@ func (store dbStore) LoadValidators(height int64, bs selectproposer.BlockStore) 
 		return nil, ErrNoValSetForHeight{Height: height, Err: err}
 	}
 
-	valSet, err := types.ValidatorSetFromProto(valInfo.ValidatorSet)
+	valSet, err := types.StoredValidatorSetFromProto(valInfo.ValidatorSet)
 	if err != nil {
 		return nil, err
 	}

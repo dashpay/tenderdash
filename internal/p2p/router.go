@@ -141,10 +141,11 @@ func (o *RouterOptions) Validate() error {
 //	up the recipient peer's outbound message queue in peerQueues, and submits
 //	the message to it.
 //
-// All channel sends in the router are blocking. It is the responsibility of the
-// queue interface in peerQueues and channelQueues to prioritize and drop
-// messages as appropriate during contention to prevent stalls and ensure good
-// quality of service.
+// Messages on channels with DropOnFullPeerQueue are dropped when a peer queue
+// is full, so one slow peer cannot stall them for other peers. Other outbound
+// sends block.
+// Inbound sends block unless the channel specifies an enqueue timeout.
+// Queues may also prioritize and drop messages.
 type Router struct {
 	*service.BaseService
 	logger log.Logger
@@ -164,7 +165,7 @@ type Router struct {
 	peerQueues map[types.NodeID]queue // outbound messages per peer for all channels
 	// the channels that the peer queue has open
 	peerChannels     map[types.NodeID]ChannelIDSet
-	queueFactory     func(int) queue
+	queueFactory     func(size int) queue
 	nodeInfoProducer func() *types.NodeInfo
 	deliveryMtx      sync.Mutex
 	deliveries       map[types.NodeID]*deliverySet
@@ -173,6 +174,7 @@ type Router struct {
 	// channels on router start. This depends on whether we want to allow
 	// dynamic channels in the future.
 	channelMtx    sync.RWMutex
+	ctx           context.Context
 	channelQueues map[ChannelID]queue // inbound messages from all peers to a single channel
 }
 
@@ -226,7 +228,7 @@ func NewRouter(
 // createQueueFactory creates a queue factory function based on the queue type
 //
 // Caller should hold the r.channelMtx RLock.
-func (r *Router) createQueueFactory(ctx context.Context) (func(int) queue, error) {
+func (r *Router) createQueueFactory(ctx context.Context) (func(size int) queue, error) {
 	switch r.options.QueueType {
 	case queueTypeFifo:
 		return newFIFOQueue, nil
@@ -242,11 +244,22 @@ func (r *Router) createQueueFactory(ctx context.Context) (func(int) queue, error
 		}, nil
 
 	case queueTypeSimplePriority:
-		return func(size int) queue { return newSimplePriorityQueue(ctx, size) }, nil
+		return func(size int) queue {
+			return newSimplePriorityQueue(ctx, size, r.metrics, r.channelPriority)
+		}, nil
 
 	default:
 		return nil, fmt.Errorf("cannot construct queue of type %q", r.options.QueueType)
 	}
+}
+
+func (r *Router) channelPriority(chID ChannelID) uint {
+	r.channelMtx.RLock()
+	defer r.channelMtx.RUnlock()
+	if desc := r.chDescs[chID]; desc != nil {
+		return uint(desc.Priority)
+	}
+	return 0
 }
 
 // ChannelCreator allows routers to construct their own channels,
@@ -261,8 +274,20 @@ type ChannelCreator func(context.Context, *ChannelDescriptor) (Channel, error)
 // wrapper message. The caller may provide a size to make the channel buffered,
 // which internally makes the inbound, outbound, and error channel buffered.
 func (r *Router) OpenChannel(ctx context.Context, chDesc *ChannelDescriptor) (Channel, error) {
+	var abandoned queue
+	// Registered before the unlock, so it runs after channelMtx is released:
+	// closing a queue joins its delivery callbacks.
+	defer func() {
+		if abandoned != nil {
+			abandoned.close()
+			<-abandoned.closed()
+		}
+	}()
 	r.channelMtx.Lock()
 	defer r.channelMtx.Unlock()
+	if r.ctx == nil || r.ctx.Err() != nil {
+		return nil, errors.New("router is not running")
+	}
 
 	id := chDesc.ID
 	if _, ok := r.channelQueues[id]; ok {
@@ -282,16 +307,27 @@ func (r *Router) OpenChannel(ctx context.Context, chDesc *ChannelDescriptor) (Ch
 
 	r.transport.AddChannelDescriptors([]*ChannelDescriptor{chDesc})
 
-	go func() {
+	channelCtx, cancel := context.WithCancel(ctx)
+	stopCancel := context.AfterFunc(r.ctx, cancel)
+	if !r.Go(r.ctx, func(context.Context) {
+		defer stopCancel()
+		defer cancel()
 		defer func() {
 			r.channelMtx.Lock()
 			delete(r.channelQueues, id)
 			r.channelMtx.Unlock()
 			queue.close()
+			<-queue.closed()
 		}()
 
-		r.routeChannel(ctx, chDesc.ID, outCh, errCh)
-	}()
+		r.routeChannel(channelCtx, chDesc, outCh, errCh)
+	}) {
+		stopCancel()
+		cancel()
+		delete(r.channelQueues, id)
+		abandoned = queue
+		return nil, errors.New("router is stopping")
+	}
 
 	return channel, nil
 }
@@ -303,10 +339,11 @@ func (r *Router) OpenChannel(ctx context.Context, chDesc *ChannelDescriptor) (Ch
 // for messages, see Wrapper for details.
 func (r *Router) routeChannel(
 	ctx context.Context,
-	chID ChannelID,
+	chDesc *ChannelDescriptor,
 	outCh <-chan Envelope,
 	errCh <-chan PeerError,
 ) {
+	chID := chDesc.ID
 	for {
 		select {
 		case envelope := <-outCh:
@@ -369,6 +406,22 @@ func (r *Router) routeChannel(
 			// send message to peers
 			for _, q := range queues {
 				start := time.Now().UTC()
+
+				if chDesc.DropOnFullPeerQueue {
+					select {
+					case q.enqueue() <- envelope:
+						r.metrics.RouterPeerQueueSend.Observe(time.Since(start).Seconds())
+					case <-q.closed():
+						envelope.NotifyDelivery()
+						r.logger.Debug("dropping state message for peer with closed queue", "peer", envelope.To, "channel", chID)
+					case <-ctx.Done():
+						return
+					default:
+						envelope.NotifyDelivery()
+						r.metrics.PeerQueueDroppedMsgs.With("ch_id", fmt.Sprint(chID)).Add(1)
+					}
+					continue
+				}
 
 				select {
 				case q.enqueue() <- envelope:
@@ -477,13 +530,16 @@ func (r *Router) acceptPeers(ctx context.Context, transport Transport) {
 		}
 
 		// Spawn a goroutine for the handshake, to avoid head-of-line blocking.
-		go r.openConnection(ctx, conn)
+		if !r.Go(ctx, func(ctx context.Context) { r.openConnection(ctx, conn) }) {
+			r.closeConnection(conn)
+			r.connTracker.RemoveConn(incomingIP)
+		}
 
 	}
 }
 
 func (r *Router) openConnection(ctx context.Context, conn Connection) {
-	defer conn.Close()
+	defer r.closeConnection(conn)
 	defer r.connTracker.RemoveConn(conn.RemoteEndpoint().IP)
 
 	re := conn.RemoteEndpoint()
@@ -597,14 +653,14 @@ func (r *Router) connectPeer(ctx context.Context, address NodeAddress) {
 	peerInfo, err := r.handshakePeer(ctx, conn, address.NodeID)
 	switch {
 	case errors.Is(err, context.Canceled):
-		conn.Close()
+		r.closeConnection(conn)
 		return
 	case err != nil:
 		r.logger.Error("failed to handshake with peer", "peer", address, "err", err)
 		if err = r.peerManager.DialFailed(ctx, address); err != nil {
 			r.logger.Error("failed to report dial failure", "peer", address, "err", err)
 		}
-		conn.Close()
+		r.closeConnection(conn)
 		return
 	}
 
@@ -612,12 +668,25 @@ func (r *Router) connectPeer(ctx context.Context, address NodeAddress) {
 	if err != nil {
 		r.logger.Error("failed to dial peer", "op", "outgoing/dialing", "peer", address.NodeID, "err", err)
 		r.peerManager.dialWaker.Wake()
-		conn.Close()
+		r.closeConnection(conn)
 		return
 	}
 
 	// routePeer (also) calls connection close
-	go r.routePeer(ctx, address.NodeID, conn, toChannelIDs(peerInfo.Channels.ToSlice()))
+	if !r.Go(ctx, func(ctx context.Context) {
+		r.routePeer(ctx, address.NodeID, conn, toChannelIDs(peerInfo.Channels.ToSlice()))
+	}) {
+		r.closeConnection(conn)
+		r.peerManager.Disconnected(ctx, address.NodeID)
+	}
+}
+
+// closeConnection joins transport workers from their owner, never from a callback.
+func (r *Router) closeConnection(conn Connection) {
+	_ = conn.Close()
+	if waiter, ok := conn.(interface{ Wait() }); ok {
+		waiter.Wait()
+	}
 }
 
 func (r *Router) getOrMakeQueue(peerID types.NodeID, channels ChannelIDSet) queue {
@@ -747,8 +816,9 @@ func (r *Router) routePeer(ctx context.Context, peerID types.NodeID, conn Connec
 		r.peerMtx.Unlock()
 		r.completePeerDeliveries(peerID)
 
-		_ = conn.Close()
+		r.closeConnection(conn)
 		sendQueue.close()
+		<-sendQueue.closed()
 
 		r.peerManager.Disconnected(ctx, peerID)
 		r.metrics.PeersConnected.Add(-1)
@@ -1104,6 +1174,9 @@ func (r *Router) setupQueueFactory(ctx context.Context) error {
 
 // OnStart implements service.Service.
 func (r *Router) OnStart(ctx context.Context) error {
+	r.channelMtx.Lock()
+	r.ctx = ctx
+	r.channelMtx.Unlock()
 	if err := r.setupQueueFactory(ctx); err != nil {
 		return err
 	}
@@ -1112,9 +1185,9 @@ func (r *Router) OnStart(ctx context.Context) error {
 		return err
 	}
 
-	go r.dialPeers(ctx)
-	go r.evictPeers(ctx)
-	go r.acceptPeers(ctx, r.transport)
+	r.Go(ctx, r.dialPeers)
+	r.Go(ctx, r.evictPeers)
+	r.Go(ctx, func(ctx context.Context) { r.acceptPeers(ctx, r.transport) })
 
 	return nil
 }
@@ -1131,7 +1204,7 @@ func (r *Router) OnStop() {
 		r.logger.Error("failed to close transport", "err", err)
 	}
 
-	// Collect all remaining queues, and wait for them to close.
+	// Queue owners join their workers after cancellation.
 	queues := []queue{}
 
 	r.channelMtx.RLock()
@@ -1148,7 +1221,6 @@ func (r *Router) OnStop() {
 
 	for _, q := range queues {
 		q.close()
-		<-q.closed()
 	}
 }
 

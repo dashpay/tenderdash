@@ -5,8 +5,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/dashpay/dashd-go/btcjson"
@@ -34,10 +36,8 @@ import (
 	"github.com/dashpay/tenderdash/internal/state/indexer"
 	"github.com/dashpay/tenderdash/internal/store"
 	"github.com/dashpay/tenderdash/libs/log"
-	tmnet "github.com/dashpay/tenderdash/libs/net"
 	"github.com/dashpay/tenderdash/libs/service"
 	"github.com/dashpay/tenderdash/privval"
-	tmgrpc "github.com/dashpay/tenderdash/privval/grpc"
 	"github.com/dashpay/tenderdash/types"
 	"github.com/dashpay/tenderdash/version"
 
@@ -465,66 +465,6 @@ func makeSeedNodeInfo(
 	return nodeInfo, nodeInfo.Validate()
 }
 
-func createAndStartPrivValidatorSocketClient(
-	ctx context.Context,
-	listenAddr, chainID string,
-	quorumHash crypto.QuorumHash,
-	logger log.Logger,
-) (types.PrivValidator, error) {
-
-	pve, err := privval.NewSignerListener(listenAddr, logger)
-	if err != nil {
-		return nil, fmt.Errorf("starting validator listener: %w", err)
-	}
-
-	pvsc, err := privval.NewSignerClient(ctx, pve, chainID)
-	if err != nil {
-		return nil, fmt.Errorf("starting validator client: %w", err)
-	}
-
-	// try to get a pubkey from private validate first time
-	_, err = pvsc.GetPubKey(ctx, quorumHash)
-	if err != nil {
-		return nil, fmt.Errorf("can't get pubkey: %w", err)
-	}
-
-	const (
-		timeout = 100 * time.Millisecond
-		maxTime = 5 * time.Second
-		retries = int(maxTime / timeout)
-	)
-	pvscWithRetries := privval.NewRetrySignerClient(ctx, pvsc, retries, timeout, logger)
-
-	return pvscWithRetries, nil
-}
-
-func createAndStartPrivValidatorGRPCClient(
-	ctx context.Context,
-	cfg *config.Config,
-	chainID string,
-	quorumHash crypto.QuorumHash,
-	logger log.Logger,
-) (types.PrivValidator, error) {
-	pvsc, err := tmgrpc.DialRemoteSigner(
-		ctx,
-		cfg.PrivValidator,
-		chainID,
-		logger,
-		cfg.Instrumentation.Prometheus,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("failed to start private validator: %w", err)
-	}
-
-	// try to get a pubkey from private validate first time
-	_, err = pvsc.GetPubKey(ctx, quorumHash)
-	if err != nil {
-		return nil, fmt.Errorf("can't get pubkey: %w", err)
-	}
-
-	return pvsc, nil
-}
-
 func makeDefaultPrivval(conf *config.Config) (*privval.FilePV, error) {
 	if conf.Mode == config.ModeValidator {
 		pval, err := privval.LoadOrGenFilePV(conf.PrivValidator.KeyFile(), conf.PrivValidator.StateFile())
@@ -539,31 +479,10 @@ func makeDefaultPrivval(conf *config.Config) (*privval.FilePV, error) {
 
 // createPrivval creates and returns new PrivVal based on provided config.
 func createPrivval(ctx context.Context, logger log.Logger, conf *config.Config, genDoc *types.GenesisDoc) (types.PrivValidator, error) {
+	if err := conf.PrivValidator.ValidateBasic(); err != nil {
+		return nil, err
+	}
 	switch {
-	case conf.PrivValidator.ListenAddr != "": // Generic tendermint privval
-		protocol, _ := tmnet.ProtocolAndAddress(conf.PrivValidator.ListenAddr)
-		// FIXME: we should return un-started services and
-		// then start them later.
-		if protocol == "grpc" {
-			privValidator, err := createAndStartPrivValidatorGRPCClient(ctx, conf, genDoc.ChainID, genDoc.QuorumHash, logger)
-			if err != nil {
-				return nil, fmt.Errorf("error with private validator grpc client: %w", err)
-			}
-			return privValidator, nil
-		}
-
-		privValidator, err := createAndStartPrivValidatorSocketClient(
-			ctx,
-			conf.PrivValidator.ListenAddr,
-			genDoc.ChainID,
-			genDoc.QuorumHash,
-			logger,
-		)
-		if err != nil {
-			return nil, fmt.Errorf("error with private validator socket client: %w", err)
-		}
-		return privValidator, nil
-
 	case conf.PrivValidator.CoreRPCHost != "": // DASH Core Privval
 		if conf.Mode != config.ModeValidator {
 			return nil, fmt.Errorf("cannot initialize PrivValidator: this node is NOT a validator")
@@ -615,8 +534,6 @@ func createAndStartPrivValidatorDashCoreClient(
 		return nil, fmt.Errorf("failed to start private validator: %w", err)
 	}
 
-	// pvsc := privval.NewRetrySignerClient(ctx, dashcoreSignerClient, 3, 2*time.Second, logger)
-
 	// try to ping Core from private validator first time to make sure connection works
 	err = pvsc.Ping(ctx)
 	if err != nil {
@@ -650,12 +567,11 @@ func createBlockReplayer(n *nodeImpl) *consensus.BlockReplayer {
 	)
 }
 
-// startPrometheusServer starts a Prometheus HTTP server, listening for metrics
-// collectors on addr.
-func startPrometheusServer(ctx context.Context, cfg config.InstrumentationConfig) *http.Server {
-	addr := cfg.PrometheusListenAddr
+// startPrometheusServer serves Prometheus metrics on the configured address as
+// work owned by owner.
+func startPrometheusServer(ctx context.Context, owner *service.BaseService, logger log.Logger, cfg config.InstrumentationConfig) {
 	srv := &http.Server{
-		Addr:              addr,
+		Addr:              cfg.PrometheusListenAddr,
 		ReadHeaderTimeout: httpReadHeaderTimeout,
 		Handler: promhttp.InstrumentMetricHandler(
 			prometheus.DefaultRegisterer, promhttp.HandlerFor(
@@ -664,51 +580,67 @@ func startPrometheusServer(ctx context.Context, cfg config.InstrumentationConfig
 			),
 		),
 	}
-
-	signal := make(chan struct{})
-	go func() {
-		select {
-		case <-ctx.Done():
-			sctx, scancel := context.WithTimeout(context.Background(), time.Second)
-			defer scancel()
-			_ = srv.Shutdown(sctx)
-		case <-signal:
-		}
-	}()
-
-	go func() {
-		if err := srv.ListenAndServe(); err != nil {
-			close(signal)
-		}
-	}()
-
-	return srv
+	startHTTPServer(ctx, owner, logger, srv)
 }
 
-// startPProfServer creates a new pprof server
-// FIXME: implement as a Service
-func startPProfServer(ctx context.Context, cfg config.RPCConfig) {
-	signal := make(chan struct{})
+// startPProfServer serves pprof on the configured address as work owned by owner.
+func startPProfServer(ctx context.Context, owner *service.BaseService, logger log.Logger, cfg config.RPCConfig) {
 	srv := &http.Server{
 		Addr:              cfg.PprofListenAddress,
 		ReadHeaderTimeout: httpReadHeaderTimeout,
-		Handler:           nil,
+		Handler:           http.DefaultServeMux,
 	}
-	go func() {
-		select {
-		case <-ctx.Done():
-			sctx, scancel := context.WithTimeout(context.Background(), time.Second)
-			defer scancel()
-			_ = srv.Shutdown(sctx)
-		case <-signal:
-		}
-	}()
+	startHTTPServer(ctx, owner, logger, srv)
+}
 
-	go func() {
-		if err := srv.ListenAndServe(); err != nil {
-			close(signal)
+// startHTTPServer binds srv.Addr and serves it until ctx is canceled. A bind
+// failure is logged; the auxiliary server is skipped as before.
+func startHTTPServer(ctx context.Context, owner *service.BaseService, logger log.Logger, srv *http.Server) {
+	ln, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		logger.Error("failed to start HTTP server", "addr", srv.Addr, "err", err)
+		return
+	}
+	serveOwnedHTTP(ctx, owner, srv, ln)
+}
+
+// serveOwnedHTTP serves srv on ln as work of owner. On cancellation it rejects
+// new requests, cancels request contexts and closes connections, so a stalled
+// client cannot block shutdown, then joins the active handlers.
+func serveOwnedHTTP(ctx context.Context, owner *service.BaseService, srv *http.Server, ln net.Listener) {
+	var mu sync.Mutex
+	var handlers sync.WaitGroup
+	stopping := false
+	next := srv.Handler
+	srv.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Serialize admission with the WaitGroup join below.
+		mu.Lock()
+		if stopping {
+			mu.Unlock()
+			http.Error(w, "server is stopping", http.StatusServiceUnavailable)
+			return
 		}
-	}()
+		handlers.Add(1)
+		mu.Unlock()
+		defer handlers.Done()
+		next.ServeHTTP(w, r)
+	})
+	srv.BaseContext = func(net.Listener) context.Context { return ctx }
+	if !owner.Go(ctx, func(ctx context.Context) {
+		<-ctx.Done()
+		mu.Lock()
+		stopping = true
+		mu.Unlock()
+		_ = srv.Close()
+		handlers.Wait()
+	}) {
+		_ = ln.Close()
+		return
+	}
+	// Serve closes ln, including when Close has already run.
+	if !owner.Go(ctx, func(context.Context) { _ = srv.Serve(ln) }) {
+		_ = ln.Close()
+	}
 }
 
 // stateSyncMetricsSetter is the consensus-side surface of the state sync handoff.

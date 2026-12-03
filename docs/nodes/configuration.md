@@ -9,6 +9,17 @@ Tenderdash Core can be configured via a TOML file in
 command-line flags. For most users, the options in the `##### main base configuration options #####` are intended to be modified while config options
 further below are intended for advance power users.
 
+## Private validator migration
+
+Tenderdash v3 validators support the file PV and the Dash Core signer. Configure
+`[priv-validator] core-rpc-host` for Dash Core; validators leave it empty to use
+the file PV. Full nodes still require `core-rpc-host` for light-client verification.
+The socket and gRPC remote signer and `--priv-validator-laddr` flag are removed.
+A non-empty `[priv-validator] laddr` stops startup with a migration error, even
+when `core-rpc-host` is set. Remove it after selecting a supported signer.
+An empty `laddr` and the obsolete `client-certificate-file`, `client-key-file`,
+and `root-ca-file` keys are ignored and can be deleted.
+
 ## Options
 
 The default configuration file create by `tenderdash init` has all
@@ -102,21 +113,10 @@ key-file = "config/priv_validator_key.json"
 # Path to the JSON file containing the last sign state of a validator
 state-file = "data/priv_validator_state.json"
 
-# TCP or UNIX socket address for Tenderdash to listen on for
-# connections from an external PrivValidator process
-# when the listenAddr is prefixed with grpc instead of tcp it will use the gRPC Client
-laddr = ""
-
-# Path to the client certificate generated while creating needed files for secure connection.
-# If a remote validator address is provided but no certificate, the connection will be insecure
-client-certificate-file = ""
-
-# Client key generated while creating certificates for secure connection
-client-key-file = ""
-
-# Path to the Root Certificate Authority used to sign both client and server certificates
-root-ca-file = ""
-
+# Dash Core RPC endpoint; validators can leave empty to use the file PV
+core-rpc-host = ""
+core-rpc-username = "rpcuser"
+core-rpc-password = "rpcpassword"
 
 #######################################################################
 ###                 Advanced Configuration Options                  ###
@@ -407,7 +407,16 @@ double-sign-check-height = 0
 create-empty-blocks = true
 create-empty-blocks-interval = "0s"
 
-# Reactor sleep duration parameters
+# Reactor sleep duration parameters. peer-gossip-sleep-duration also sets the
+# tick rate a lagging peer's catch-up block-part replay is metered against
+# (a fixed 500ms internal throttle): raising this above 500ms disables that
+# throttle. peer-query-maj23-sleep-duration also sets how often the node
+# re-announces its round state to each peer (recovery latency after a lost
+# announcement) and paces the redelivery of votes a peer has not acknowledged:
+# one interval after a vote went out, then doubling up to 8 intervals. Raising
+# it slows stall recovery. Either duration under 1ms is run at 1ms, which only
+# prevents a busy loop: well below the defaults, peers drop this node's state
+# updates over their per-peer allowance.
 peer-gossip-sleep-duration = "100ms"
 peer-query-maj23-sleep-duration = "2s"
 
@@ -487,7 +496,12 @@ namespace = "tendermint"
 `create-empty-blocks = false` makes round 0 wait for transactions above the
 initial height. A positive `create-empty-blocks-interval` starts a proposal after
 that interval even without transactions. Later rounds do not wait for
-transactions.
+transactions, except on a chain with consensus version 2, where a round entered
+because the validators skipped a silent proposer's waiting round may wait too,
+unless the node holds a locked or valid block, the mempool has already reported
+transactions at this height, a polka exists at the height, or a prevote of that
+round was recorded; its interval counts from the start of the height. See
+[Proposer liveness and round skipping](../../spec/consensus/consensus-proposer-liveness.md).
 
 The application can bypass that wait for the next height by setting
 `ResponseFinalizeBlock.propose_next_block_immediately`. The hint is local,
