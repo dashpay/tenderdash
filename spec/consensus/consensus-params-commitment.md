@@ -291,17 +291,28 @@ The parameter update returned for H-1 that raises the consensus version to 3 MUS
 explicitly supply all seven parameter-group messages: block, evidence, validator,
 version, synchrony, timeout and ABCI. Every duration field MUST be supplied. Each supplied group is
 the complete intended replacement under the normal update semantics; zero scalar
-values are intentional values where valid. Within the complete validator group,
-an absent threshold explicitly means no configured override, not inheritance.
-Recompute the candidate validator set's live voting threshold from these complete
-parameters even when membership does not change: absence MUST clear a copied
-override to the quorum-default representation (`VotingPowerThreshold = 0`).
-Explicit zero also selects that default at runtime, while remaining distinct in
-the snapshot. A signed parameter hash MUST NOT coexist with a stale inherited
-validator-set override.
+values are intentional values where valid.
+
+The voting threshold follows the other optional parameter fields (such as the
+synchrony and timeout durations), at activation and after it. A present
+validator group replaces `pub_key_types`, while its optional
+`voting_power_threshold` is applied by presence: absent keeps the previous
+value, `0` clears the override so the live threshold follows the quorum type
+(the canonical LLMQ threshold, or the size-based floor of an unknown type), and
+a positive value sets the override. Recompute the candidate validator set's
+live voting threshold from the merged parameters whenever the threshold is
+present, even when membership does not change, so a cleared override resets a
+copied one to the quorum-default representation (`VotingPowerThreshold = 0`).
+The snapshot keeps the merged value, so a never-set threshold and an explicit
+zero stay distinct while selecting the same runtime default. A signed parameter
+hash MUST NOT coexist with a validator-set threshold that differs from the
+merged value.
 
 Reject activation patches that omit a group or duration, require inherited
-uncommitted values, or fail normal validation. Validate completeness before any
+uncommitted values, or fail normal validation. An absent voting threshold is the
+one permitted inheritance: before activation, state sync pins the threshold to
+the locally trusted genesis value, so the inherited value is not an
+unauthenticated seed. Validate completeness before any
 completion routine can fill omissions. This prevents an earlier unauthenticated
 state-sync parameter from seeding the first full snapshot. Validate the complete
 candidate after normal ABCI processing and require the proposer and validator to
@@ -439,8 +450,14 @@ The following remain for the implementation:
    through `internal/state/current_round_state.go`, `internal/state/validation.go` and
    proposal/block validation. Enforce the complete transition in genesis/InitChain
    and proposal processing. Recompute derived validator thresholds, including
-   clearing a prior positive override when the complete new snapshot has none;
-   do not depend on a membership update to perform this reset.
+   clearing a prior positive override when an update sets the threshold to `0`;
+   do not depend on a membership update to perform this reset. Known items:
+   `UpdateConsensusParams` replaces the whole validator group, so an absent
+   threshold clears the override instead of keeping it
+   ([`types/params.go:514`](../../types/params.go)); merge the threshold by
+   presence. `valsetUpdate` keeps the copied threshold when the merged value is
+   unset ([`internal/state/current_round_state.go:329`](../../internal/state/current_round_state.go),
+   `:346`); derive it from the merged parameters.
 4. Update persisted-state conversions, replay and startup handling. Update both
    `internal/statesync/stateprovider.go` providers, `verifyConsensusParams`,
    `applyVotingPowerThreshold` and P2P parameter-response conversion. Audit RPC,
@@ -455,7 +472,7 @@ The following remain for the implementation:
 | --- | --- |
 | Coverage | Mutate every mapped scalar and each list element/order; test nil, present zero and positive threshold separately. Every effective change changes the full hash. |
 | Updates | Different patches reaching the same state hash equally; omitted groups/durations retain values only after activation; invalid values, unknown consensus versions, unsupported fields and any consensus-version decrease, including a present version group with 0, fail closed. |
-| Transition | Complete H-1 proposal accepted, incomplete transition rejected; current/next hashes at H-2/H-1/H agree across proposer, validators, stored state and RPC. Old positive live threshold to FULL with no override clears the derived threshold even with unchanged members. Complete genesis at consensus version 3 works. |
+| Transition | Complete H-1 proposal accepted, incomplete transition rejected; current/next hashes at H-2/H-1/H agree across proposer, validators, stored state and RPC. With unchanged members, an update (activating or later) with an absent threshold keeps a positive override, `0` clears it and resets the derived threshold, and a positive value replaces it; an update without a validator group keeps it. Complete genesis at consensus version 3 works. |
 | Encoding | Cross-language bytes and hashes for valid complete snapshots, zero-value omission, threshold presence, `max_gas = -1`, list order, UTF-8 and duration boundaries; reject duplicate/unknown fields and nonminimal encodings. |
 | Authentication | Substitute each previously unhashed field in RPC/P2P responses; correlate response height and signed header; require per-height thresholds when validator sets cross an update. |
 | Application version | Proposal with zero `app_version` rejected; committed and rolled-back state follow the header app version; legacy hashes unchanged; field 1 from an old application and in genesis JSON ignored; state sync accepts Info above the header version and rejects below. |
