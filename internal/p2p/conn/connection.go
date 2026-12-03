@@ -690,7 +690,7 @@ func newChannel(conn *MConnection, desc ChannelDescriptor) *channel {
 		// holds no assembly memory and reserves nothing against the shared budget.
 		maxPacketMsgPayloadSize: conn.config.MaxPacketMsgPayloadSize,
 		recvBudget:              conn.config.RecvBudget,
-		recvOwnOK:               2*int64(desc.RecvMessageCapacity) <= conn.config.RecvConnAllowance,
+		recvOwnOK:               int64(desc.RecvMessageCapacity) <= conn.config.RecvConnAllowance/2,
 		logger:                  conn.logger,
 	}
 }

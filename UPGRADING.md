@@ -51,7 +51,8 @@ connections. A message stays counted until the router takes it, and a buffer
 that grows counts both its old and new size while it is copied. Each
 connection may also use 2 MiB of its own for channels whose messages are at
 most 1 MiB (such as consensus, evidence and peer exchange), so those messages
-are not refused while large ones hold the shared budget. A peer whose
+are still accepted while large ones hold the shared budget, as long as the
+connection's own 2 MiB has room for them (including while a buffer grows). A peer whose
 traffic would push the shared budget over this limit is disconnected. Set
 `recv-budget-bytes = 0` to disable the bound.
 

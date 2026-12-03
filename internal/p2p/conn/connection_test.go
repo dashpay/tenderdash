@@ -999,6 +999,21 @@ func blockingReceive(got chan<- []byte, release <-chan struct{}) receiveCbFunc {
 	}
 }
 
+// awaitReceived returns the next message handed to onReceive, failing if the
+// connection errors first or nothing arrives in time.
+func awaitReceived(t *testing.T, got <-chan []byte, errCh <-chan struct{}) []byte {
+	t.Helper()
+	select {
+	case msg := <-got:
+		return msg
+	case <-errCh:
+		t.Fatal("connection failed before the message was handed off")
+	case <-time.After(5 * time.Second):
+		t.Fatal("message not handed off")
+	}
+	return nil
+}
+
 // A completed message stays accounted until onReceive returns, i.e. until the
 // router has taken it.
 func TestRecvBudgetHeldUntilHandoff(t *testing.T) {
@@ -1009,12 +1024,13 @@ func TestRecvBudgetHeldUntilHandoff(t *testing.T) {
 	budget := NewRecvBudget(frag)
 	got := make(chan []byte, 1)
 	release := make(chan struct{})
-	client, server := newServerConnWithAllowance(ctx, t, budget, 0, blockingReceive(got, release), make(chan struct{}, 1))
+	errCh := make(chan struct{}, 1)
+	client, server := newServerConnWithAllowance(ctx, t, budget, 0, blockingReceive(got, release), errCh)
 	t.Cleanup(waitAll(server))
 	t.Cleanup(func() { _ = client.Close() })
 
 	writePacketMsg(t, client, make([]byte, frag), true)
-	msg := <-got
+	msg := awaitReceived(t, got, errCh)
 	require.Len(t, msg, frag)
 	require.Equal(t, int64(frag), budget.Used(), "a message waiting for handoff must stay accounted")
 
@@ -1031,11 +1047,12 @@ func TestRecvBudgetReleasedWhenClosedDuringHandoff(t *testing.T) {
 	const frag = 1024
 	budget := NewRecvBudget(frag)
 	got := make(chan []byte, 1)
-	client, server := newServerConnWithAllowance(ctx, t, budget, 0, blockingReceive(got, nil), make(chan struct{}, 1))
+	errCh := make(chan struct{}, 1)
+	client, server := newServerConnWithAllowance(ctx, t, budget, 0, blockingReceive(got, nil), errCh)
 	t.Cleanup(func() { _ = client.Close() })
 
 	writePacketMsg(t, client, make([]byte, frag), true)
-	<-got
+	awaitReceived(t, got, errCh)
 	require.Equal(t, int64(frag), budget.Used())
 
 	server.Stop()
