@@ -5,6 +5,7 @@ import (
 	"sync/atomic"
 
 	"github.com/go-kit/kit/metrics"
+	sync "github.com/sasha-s/go-deadlock"
 
 	"github.com/dashpay/tenderdash/internal/p2p/conn"
 )
@@ -46,7 +47,12 @@ func resolveRecvQueueBytes(chDesc ChannelDescriptor) (int64, error) {
 type channelRecvBudget struct {
 	budget *conn.RecvBudget
 	limit  int64
-	gauge  metrics.Gauge
+
+	// gaugeMtx orders gauge updates so the last one reports the latest total.
+	// It is never held while taking another lock.
+	gaugeMtx sync.Mutex
+	gauge    metrics.Gauge
+	retired  bool // the channel is closed; its gauge belongs to any reopened instance
 }
 
 func newChannelRecvBudget(limit int64, gauge metrics.Gauge) *channelRecvBudget {
@@ -70,16 +76,22 @@ func (b *channelRecvBudget) charge(n int64) (*recvCharge, bool) {
 
 func (b *channelRecvBudget) used() int64 { return b.budget.Used() }
 
-// publish sets the gauge to the accounted bytes. It repeats until the value
-// it set is still current, so the last update always leaves the gauge exact.
+// publish sets the gauge to the accounted bytes.
 func (b *channelRecvBudget) publish() {
-	for {
-		used := b.budget.Used()
-		b.gauge.Set(float64(used))
-		if b.budget.Used() == used {
-			return
-		}
+	b.gaugeMtx.Lock()
+	defer b.gaugeMtx.Unlock()
+	if !b.retired {
+		b.gauge.Set(float64(b.budget.Used()))
 	}
+}
+
+// retire zeroes the gauge of a closed channel and stops later releases of its
+// messages from updating it.
+func (b *channelRecvBudget) retire() {
+	b.gaugeMtx.Lock()
+	defer b.gaugeMtx.Unlock()
+	b.retired = true
+	b.gauge.Set(0)
 }
 
 // recvCharge is the inbound charge of one message, shared by every copy of its
