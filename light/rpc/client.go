@@ -746,14 +746,13 @@ func (c *Client) SubscribeWS(ctx context.Context, query string) (*coretypes.Resu
 }
 
 // UnsubscribeWS calls original client's Unsubscribe using remote address as a
-// subscriber, waiting at most wsUnsubscribeTimeout. The caller's forwarder for
-// query is retired even when an error is returned.
+// subscriber, waiting at most wsUnsubscribeTimeout (see unsubscribeWS). The
+// caller's forwarder for query is retired even when an error is returned.
 func (c *Client) UnsubscribeWS(ctx context.Context, query string) (*coretypes.ResultUnsubscribe, error) {
-	// Bound upstream reconnect waits while preserving session cancellation.
-	ctx, cancel := context.WithTimeout(ctx, wsUnsubscribeTimeout)
-	defer cancel()
 	callInfo := rpctypes.GetCallInfo(ctx)
-	err := c.next.Unsubscribe(ctx, callInfo.RemoteAddr(), query) //nolint:staticcheck
+	err := c.unsubscribeWS(ctx, func(ctx context.Context) error {
+		return c.next.Unsubscribe(ctx, callInfo.RemoteAddr(), query) //nolint:staticcheck
+	})
 	// The backend forgets the subscription even on error.
 	if callInfo != nil && callInfo.WSConn != nil {
 		c.retireWSForwarder(wsKey{callInfo.WSConn, query})
@@ -765,14 +764,13 @@ func (c *Client) UnsubscribeWS(ctx context.Context, query string) (*coretypes.Re
 }
 
 // UnsubscribeAllWS calls original client's UnsubscribeAll using remote address
-// as a subscriber, waiting at most wsUnsubscribeTimeout. The caller's forwarders
-// are retired even when an error is returned.
+// as a subscriber, waiting at most wsUnsubscribeTimeout (see unsubscribeWS). The
+// caller's forwarders are retired even when an error is returned.
 func (c *Client) UnsubscribeAllWS(ctx context.Context) (*coretypes.ResultUnsubscribe, error) {
-	// Bound upstream reconnect waits while preserving session cancellation.
-	ctx, cancel := context.WithTimeout(ctx, wsUnsubscribeTimeout)
-	defer cancel()
 	callInfo := rpctypes.GetCallInfo(ctx)
-	err := c.next.UnsubscribeAll(ctx, callInfo.RemoteAddr()) //nolint:staticcheck
+	err := c.unsubscribeWS(ctx, func(ctx context.Context) error {
+		return c.next.UnsubscribeAll(ctx, callInfo.RemoteAddr()) //nolint:staticcheck
+	})
 	if callInfo != nil && callInfo.WSConn != nil {
 		c.retireWSForwarders(callInfo.WSConn)
 	}
@@ -780,6 +778,25 @@ func (c *Client) UnsubscribeAllWS(ctx context.Context) (*coretypes.ResultUnsubsc
 		return nil, err
 	}
 	return &coretypes.ResultUnsubscribe{}, nil
+}
+
+// unsubscribeWS runs call as a client worker and waits for it at most
+// wsUnsubscribeTimeout or until ctx ends. The backend forgets a subscription
+// before sending its upstream removal, so a retry cannot resend it: the call
+// keeps running for the client's lifetime after the caller stops waiting.
+func (c *Client) unsubscribeWS(ctx context.Context, call func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, wsUnsubscribeTimeout)
+	defer cancel()
+	result := make(chan error, 1)
+	if !c.Go(c.serviceCtx, func(ctx context.Context) { result <- call(ctx) }) {
+		return call(ctx)
+	}
+	select {
+	case err := <-result:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // setWSForwarder records fwd as serving key, retiring the forwarder it replaces.

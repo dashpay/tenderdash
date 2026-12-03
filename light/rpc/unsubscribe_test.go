@@ -102,10 +102,18 @@ func TestUnsubscribeWSTimeoutRetiresWorkers(t *testing.T) {
 			c, next, ctx := startWSClient(t)
 			s := newFakeWSSession(ctx, "peer:1")
 			removed := subscribeWS(t, c, next, s, 1, queryNewBlock)
-			var backendCtx context.Context
+			// The backend forgets the subscription before sending its removal, so
+			// a send that outlives the caller's wait must still be delivered.
+			writerResumed := make(chan struct{})
+			sent := make(chan error, 1)
 			block := func(args mock.Arguments) {
-				backendCtx = args.Get(0).(context.Context)
-				blockUntilCanceled(args)
+				backendCtx := args.Get(0).(context.Context)
+				select {
+				case <-writerResumed:
+					sent <- backendCtx.Err()
+				case <-backendCtx.Done():
+					sent <- backendCtx.Err()
+				}
 			}
 			if method == "Unsubscribe" {
 				next.On(method, mock.Anything, s.remote, queryNewBlock).Run(block).
@@ -130,12 +138,17 @@ func TestUnsubscribeWSTimeoutRetiresWorkers(t *testing.T) {
 			require.ErrorIs(t, err, context.DeadlineExceeded)
 			require.Nil(t, result)
 			require.Less(t, time.Since(started), 2*time.Second)
-			deadline, ok := backendCtx.Deadline()
-			require.True(t, ok)
-			require.WithinDuration(t, started.Add(time.Second), deadline, 100*time.Millisecond)
 			require.NoError(t, requestCtx.Err())
 			requireRetired(t, removed)
 			requireTracked(t, c, 0)
+
+			close(writerResumed)
+			select {
+			case err := <-sent:
+				require.NoError(t, err, "upstream removal abandoned after the caller's wait")
+			case <-time.After(5 * time.Second):
+				t.Fatal("upstream removal never completed")
+			}
 		})
 	}
 }
