@@ -152,3 +152,94 @@ func TestUnsubscribeWSTimeoutRetiresWorkers(t *testing.T) {
 		})
 	}
 }
+
+// A removal still running after the caller's wait belongs to the light client:
+// stopping the client cancels it, and Wait joins it.
+func TestUnsubscribeWSTimeoutRemovalEndsWithClient(t *testing.T) {
+	c, next, ctx := startWSClient(t)
+	s := newFakeWSSession(ctx, "peer:1")
+	removed := subscribeWS(t, c, next, s, 1, queryNewBlock)
+	sent := make(chan error, 1)
+	next.On("UnsubscribeAll", mock.Anything, s.remote).Run(func(args mock.Arguments) {
+		backendCtx := args.Get(0).(context.Context)
+		<-backendCtx.Done()
+		sent <- backendCtx.Err()
+	}).Return(context.Canceled).Once()
+
+	_, err := c.UnsubscribeAllWS(s.callCtx(2))
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	requireRetired(t, removed)
+
+	c.Stop()
+	waited := make(chan struct{})
+	go func() { c.Wait(); close(waited) }()
+	select {
+	case <-waited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Wait did not return after the pending removal was canceled")
+	}
+	select {
+	case err := <-sent:
+		require.ErrorIs(t, err, context.Canceled)
+	default:
+		t.Fatal("Wait returned before the pending removal ended")
+	}
+}
+
+// While a connection's earlier removal is still running, a further unsubscribe
+// neither starts another backend call nor retires forwarders the backend still
+// feeds.
+func TestUnsubscribeWSWhileRemovalPending(t *testing.T) {
+	for _, method := range []string{"Unsubscribe", "UnsubscribeAll"} {
+		t.Run(method, func(t *testing.T) {
+			c, next, ctx := startWSClient(t)
+			s := newFakeWSSession(ctx, "peer:1")
+			first := subscribeWS(t, c, next, s, 1, queryNewBlock)
+			resume := make(chan struct{})
+			finished := make(chan struct{})
+			block := func(args mock.Arguments) {
+				defer close(finished)
+				select {
+				case <-resume:
+				case <-args.Get(0).(context.Context).Done():
+				}
+			}
+			call := func(id int, query string) error {
+				if method == "Unsubscribe" {
+					_, err := c.UnsubscribeWS(s.callCtx(id), query)
+					return err
+				}
+				_, err := c.UnsubscribeAllWS(s.callCtx(id))
+				return err
+			}
+			expect := func(query string) *mock.Call {
+				if method == "Unsubscribe" {
+					return next.On(method, mock.Anything, s.remote, query)
+				}
+				return next.On(method, mock.Anything, s.remote)
+			}
+			expect(queryNewBlock).Run(block).Return(nil).Once()
+
+			require.ErrorIs(t, call(2, queryNewBlock), context.DeadlineExceeded)
+			requireRetired(t, first)
+			second := subscribeWS(t, c, next, s, 3, queryTx)
+
+			started := time.Now()
+			require.ErrorIs(t, call(4, queryTx), context.DeadlineExceeded)
+			require.Less(t, time.Since(started), 2*time.Second)
+			requireForwards(t, s, second)
+			requireTracked(t, c, 1)
+
+			close(resume)
+			select {
+			case <-finished:
+			case <-time.After(5 * time.Second):
+				t.Fatal("pending removal did not finish")
+			}
+			expect(queryTx).Return(nil).Once()
+			require.NoError(t, call(5, queryTx))
+			requireRetired(t, second)
+			requireTracked(t, c, 0)
+		})
+	}
+}
