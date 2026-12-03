@@ -7,7 +7,7 @@ removal is partly implemented; see
 [application version](#application-version-is-not-a-consensus-parameter).
 MUST, MUST NOT and SHOULD describe the target implementation.
 
-In this document FULL means effective `Version.ConsensusVersion >= 2`, and
+In this document FULL means effective `Version.ConsensusVersion >= 3`, and
 LEGACY means a lower consensus version.
 
 ## Acceptance scenarios
@@ -17,7 +17,7 @@ LEGACY means a lower consensus version.
 | Change any effective parameter, including evidence limits, timeout or threshold presence | The full commitment changes; a substituted snapshot fails authentication. |
 | Equivalent complete state reached through different partial updates | Identical canonical bytes and hash; raw ABCI patches are never hashed. |
 | Omit the version group in a partial update | Retain the current consensus version. Any update lowering it is rejected. |
-| Raise the consensus version to 2 at height H | H-1 signs the full next-parameter hash; H uses the full current-parameter hash. |
+| Raise the consensus version to 3 at height H | H-1 signs the full next-parameter hash; H uses the full current-parameter hash. |
 | Attempt activation with incomplete groups or duration fields | Reject before accepting a candidate; unauthenticated legacy values cannot fill gaps. |
 | Bootstrap from FULL history with a changed threshold | Authenticate each required height's parameters and validator context; do not pin a legitimate mutable threshold to genesis. |
 | Replay or restart across activation | Hash each height's parameters by their own consensus version; produce the original block IDs and verify the original signatures. |
@@ -26,9 +26,11 @@ LEGACY means a lower consensus version.
 ## Existing commitment and threat boundary
 
 At this proposal's base, `types/params.go:HashConsensusParams` hashes only
-`Block.MaxBytes`, `Block.MaxGas` and `Version.ConsensusVersion` through the existing
-`HashedParams` message. Evidence limits, validator key types and voting threshold,
-synchrony bounds, timeouts and ABCI rechecking are outside that digest. The
+`Block.MaxBytes`, `Block.MaxGas`, `Version.ConsensusVersion` and, from
+`CONSENSUS_VERSION_2`, the proposer liveness timeouts `Timeout.ProposerHeartbeat`
+and `Timeout.ProposerSilence` through the existing `HashedParams` message. Evidence
+limits, validator key types and voting threshold, synchrony bounds, the other
+timeouts and ABCI rechecking are outside that digest. The
 application version leaves consensus parameters entirely; see
 [application version](#application-version-is-not-a-consensus-parameter).
 Actual evidence proofs already contribute to `EvidenceHash`; this proposal adds
@@ -57,33 +59,33 @@ A node bootstrapped by state sync takes `ConsensusParams` from its state
 provider: the configured primary RPC server
 ([`internal/statesync/stateprovider.go:207`](../../internal/statesync/stateprovider.go))
 or, with P2P state sync, its peers (`stateprovider.go:355`).
-`verifyConsensusParams` (`stateprovider.go:509`) checks only `Block.MaxBytes`,
-`Block.MaxGas` and `Version.ConsensusVersion` against the signed `ConsensusHash`,
+`verifyConsensusParams` (`stateprovider.go:509`) checks only the legacy
+`HashedParams` subset above against the signed `ConsensusHash`,
 and pins `Validator.VotingPowerThreshold` to the locally trusted genesis/InitChain
 value (`stateprovider.go:522`,
-[`internal/statesync/reactor.go:280`](../../internal/statesync/reactor.go)).
+[`internal/statesync/reactor.go:281`](../../internal/statesync/reactor.go)).
 Every other value is taken on trust.
 
 | Parameter | Forged lower or narrower | Forged higher or wider |
 | --- | --- | --- |
 | `evidence.max_age_*` (both) | Rejects valid evidence ([`internal/evidence/verify.go:53`](../../internal/evidence/verify.go)); halts on a committed block containing it. | Accepts expired evidence; its own proposals carrying it are rejected. |
-| `evidence.max_bytes` | Rejects blocks with more evidence ([`internal/state/validation.go:129`](../../internal/state/validation.go)); halts on such a committed block. | Its proposals with more evidence are rejected. |
-| `validator.pub_key_types` | Rejects valid validator updates (`validation.go:245`); halts at the next rotation. | Accepts key types honest nodes reject; it cannot commit alone, so this matters only if validators share the forged view. |
+| `evidence.max_bytes` | Rejects blocks with more evidence ([`internal/state/validation.go:103`](../../internal/state/validation.go)); halts on such a committed block. | Its proposals with more evidence are rejected. |
+| `validator.pub_key_types` | Rejects valid validator updates (`validation.go:257`); halts at the next rotation. | Accepts key types honest nodes reject; it cannot commit alone, so this matters only if validators share the forged view. |
 | `validator.voting_power_threshold` | Not forgeable at bootstrap: a mismatch with the pinned value fails state sync. If it were, the node would unlock on minority polkas (below). | Not forgeable at bootstrap; if it were, it would refuse valid polkas and commits (`vote_set.go:427`) and halt. |
-| `synchrony.*` | Treats timely proposals as too early or late and prevotes nil ([`internal/consensus/state_data.go:361`](../../internal/consensus/state_data.go)). | Accepts untimely proposals. |
-| `timeout.*` | Leaves rounds early and casts more nil votes (`state_data.go:636`, `:651`); local unsafe overrides take precedence. | Slower rounds; affects its own liveness. |
-| `abci.recheck_tx` | Invalid transactions linger in the mempool and in its proposals ([`internal/state/execution.go:766`](../../internal/state/execution.go)). | Needless `CheckTx` load. |
+| `synchrony.*` | Treats timely proposals as too early or late and prevotes nil ([`internal/consensus/state_data.go:402`](../../internal/consensus/state_data.go)). | Accepts untimely proposals. |
+| `timeout.*` except the version 2 proposer liveness timeouts | Leaves rounds early and casts more nil votes (`state_data.go:729`, `:744`); local unsafe overrides take precedence. | Slower rounds; affects its own liveness. |
+| `abci.recheck_tx` | Invalid transactions linger in the mempool and in its proposals ([`internal/state/execution.go:798`](../../internal/state/execution.go)). | Needless `CheckTx` load. |
 
 A lowered voting-power threshold cannot finalize a commit on its own: precommit
 finalization recovers a BLS threshold signature, which needs the DKG threshold
 `QuorumTypeThresholdVotingPower`
 ([`types/vote_set.go:418`](../../types/vote_set.go), `:437`;
-[`types/validator_set.go:608`](../../types/validator_set.go)). Prevote +2/3, the
+[`types/validator_set.go:603`](../../types/validator_set.go)). Prevote +2/3, the
 polka behind POL, uses the configurable `QuorumVotingThresholdPower`
-(`vote_set.go:411`, `validator_set.go:585`) with no signature recovery. A low
+(`vote_set.go:411`, `validator_set.go:580`) with no signature recovery. A low
 threshold therefore lets a small minority create polkas that unlock honest
 validators across rounds
-([`internal/consensus/state_prevoter.go:147`](../../internal/consensus/state_prevoter.go)),
+([`internal/consensus/state_prevoter.go:146`](../../internal/consensus/state_prevoter.go)),
 so the classic cross-round fork no longer needs at least 1/3 Byzantine power.
 This applies to any threshold below the strict 2/3+1 floor, which the override
 from [#1052](https://github.com/dashpay/tenderdash/pull/1052) permits through
@@ -94,13 +96,13 @@ make a state-synced validator unlock on minority polkas.
 
 Halting is the common outcome and survives restarts: the forged values are
 stored, and later partial updates replace only the groups they carry
-([`types/params.go:408`](../../types/params.go)). Recovery requires wiping the
+([`types/params.go:505`](../../types/params.go)). Recovery requires wiping the
 node and re-syncing from a trusted source. Divergence is the worse case: a node
 serving clients answers from a different parameter view. A validator with forged
 parameters reduces liveness in proportion to its voting power. Nothing detects
 the forgery today, because the full-node `ConsensusHash` check
-([`internal/state/validation.go:66`](../../internal/state/validation.go)) also
-covers only three fields. A network-wide safety impact requires many nodes or validators
+([`internal/state/validation.go:40`](../../internal/state/validation.go)) also
+covers only that subset. A network-wide safety impact requires many nodes or validators
 to sync from the same malicious source, such as a widely used public RPC
 endpoint. With the full commitment, state sync rejects forged parameters at
 bootstrap.
@@ -112,48 +114,53 @@ contains it:
 
 | Effective `consensus_version` | Hash rule for `ConsensusHash` and `NextConsensusHash` |
 | --- | --- |
-| `CONSENSUS_VERSION_0`, `CONSENSUS_VERSION_1` | Legacy `HashedParams` hash, unchanged |
-| `CONSENSUS_VERSION_2` | `FullHash` of the complete `HashedParamsV2` snapshot below |
+| `CONSENSUS_VERSION_0`, `CONSENSUS_VERSION_1` | Legacy `HashedParams` hash (tags 1–3), unchanged |
+| `CONSENSUS_VERSION_2` | Legacy `HashedParams` hash with the proposer liveness timeouts (tags 4–5), unchanged |
+| `CONSENSUS_VERSION_3` | `FullHash` of the complete `HashedParamsV2` snapshot below |
 | Any other value | Rejected |
 
-`CONSENSUS_VERSION_2` keeps the version 1 proposer selection
-(`NewHeightRoundProposerSelector`) and adds the full commitment.
+`CONSENSUS_VERSION_3` keeps the version 2 behavior, including the version 1
+proposer selection (`NewHeightRoundProposerSelector`) and proposer liveness, and
+adds the full commitment. Same-block randomness
+([#1583](https://github.com/dashpay/tenderdash/pull/1583)) activates at the same
+version, so both changes share one hard fork; the full commitment can move to a
+later consensus version if their activations need to be separated.
 `NewProposerSelector`
 ([`internal/consensus/versioned/selectproposer/proposer_selector.go:59`](../../internal/consensus/versioned/selectproposer/proposer_selector.go))
-MUST map version 2 accordingly; today it rejects every value above 1.
+MUST map version 3 accordingly; today it rejects every value above 2.
 
 The rule is self-describing: each parameter set is hashed by its own version. At
 H-1, `NextConsensusHash` is computed from the next parameters, which already carry
-version 2, so it uses the full rule while `ConsensusHash` stays legacy. The domain
-prefix starts with byte `0x74`, which no legacy `HashedParams` encoding (tags 1–3)
+version 3, so it uses the full rule while `ConsensusHash` stays legacy. The domain
+prefix starts with byte `0x74`, which no legacy `HashedParams` encoding (tags 1–5)
 can start with, so legacy and full preimages never coincide.
 
 Validation MUST add two checks that do not exist today:
 
 1. **Known versions only.** `ValidateConsensusParams`
-   ([`types/params.go:289`](../../types/params.go)) does not range-check
+   ([`types/params.go:354`](../../types/params.go)) does not range-check
    `Version.ConsensusVersion`. It MUST reject values outside the defined enum,
    including negative values, for genesis, InitChain, updates and state sync.
 2. **Never decrease.** Where an ABCI update is merged and validated
-   ([`internal/state/current_round_state.go:171`](../../internal/state/current_round_state.go)),
+   ([`internal/state/current_round_state.go:172`](../../internal/state/current_round_state.go)),
    reject any candidate whose consensus version is lower than the current one.
    `ValidateConsensusParams` sees only the candidate, so this check compares the
    current and candidate parameters. This changes today's behavior, which
    accepts any decrease, including 1 to 0.
 
 Activation uses the existing mechanism: the application returns
-`consensus_param_updates` with `version.consensus_version = 2`, as e2e testnets do
+`consensus_param_updates` with `version.consensus_version = 3`, as e2e testnets do
 with `consensus_version_updates`
 ([`test/e2e/pkg/manifest.go:63`](../../test/e2e/pkg/manifest.go)). A genesis
 document without a version group resolves to version 0
-([`types/params.go:143`](../../types/params.go)) and therefore LEGACY.
+([`types/params.go:156`](../../types/params.go)) and therefore LEGACY.
 
-Activation MUST NOT bump `version.BlockProtocol`; `CONSENSUS_VERSION_2` is the
+Activation MUST NOT bump `version.BlockProtocol`; `CONSENSUS_VERSION_3` is the
 only switch. `Header.ValidateBasic` requires every header's `Version.Block` to
 equal the binary constant
 ([`types/block.go:477`](../../types/block.go)), state takes that constant at
 genesis and rollback
-([`internal/state/state.go:37`](../../internal/state/state.go),
+([`internal/state/state.go:38`](../../internal/state/state.go),
 [`internal/state/rollback.go:77`](../../internal/state/rollback.go)) and
 otherwise copies it from trusted headers in state sync, and peers must match it
 ([`types/node_info.go:148`](../../types/node_info.go)). A bump would make the new
@@ -161,7 +168,7 @@ binary reject every historical block in block sync, replay and state sync, and
 would split the network while nodes upgrade instead of switching at height H.
 
 `UpdateConsensusParams` replaces the whole version group
-([`types/params.go:420`](../../types/params.go)). Before `app_version` was
+([`types/params.go:517`](../../types/params.go)). Before `app_version` was
 removed, a group sent only to set it also overwrote `consensus_version`,
 typically with 0. The group now carries only `consensus_version`, so that pitfall
 is gone. Protobuf cannot distinguish an omitted enum inside a present group from
@@ -182,14 +189,15 @@ effective parameter values for validation and commitment.
 The source of truth is
 [`proto/tendermint/types/params.proto`](../../proto/tendermint/types/params.proto).
 `HashedParamsV2` is a flat message; the following mapping is exhaustive for the
-seven parameter groups in this base. Durations are signed 64-bit nanosecond counts.
+seven parameter groups in this base, including the version 2 proposer liveness
+timeouts. Durations are signed 64-bit nanosecond counts.
 `Version.AppVersion` is deprecated and excluded rather than committed (see
 [application version](#application-version-is-not-a-consensus-parameter)).
 Tags are contiguous; the schema is not frozen yet.
 
 | Tag | Snapshot field | Protobuf type | Effective source |
 | --- | --- | --- | --- |
-| 1 | `consensus_version` | `int32` | `Version.ConsensusVersion`; always 2 or higher, so always encoded |
+| 1 | `consensus_version` | `int32` | `Version.ConsensusVersion`; always 3 or higher, so always encoded |
 | 2 | `block_max_bytes` | `int64` | `Block.MaxBytes` |
 | 3 | `block_max_gas` | `int64` | `Block.MaxGas` |
 | 4 | `evidence_max_age_num_blocks` | `int64` | `Evidence.MaxAgeNumBlocks` |
@@ -204,6 +212,8 @@ Tags are contiguous; the schema is not frozen yet.
 | 13 | `timeout_vote_ns` | `int64` | `Timeout.Vote` |
 | 14 | `timeout_vote_delta_ns` | `int64` | `Timeout.VoteDelta` |
 | 15 | `abci_recheck_tx` | `bool` | `ABCI.RecheckTx` |
+| 16 | `timeout_proposer_heartbeat_ns` | `int64` | `Timeout.ProposerHeartbeat`, after applying its default |
+| 17 | `timeout_proposer_silence_ns` | `int64` | `Timeout.ProposerSilence`, after applying its default |
 
 Do not sort or deduplicate public-key types during hashing. Their order is part of
 the committed value even if current validation treats the list as a membership
@@ -255,18 +265,18 @@ never apply it retroactively to a legacy hash.
 
 ## Activation and ordinary updates
 
-Let H be the first height whose current parameters have consensus version 2 or
+Let H be the first height whose current parameters have consensus version 3 or
 higher. The software and application upgrade MUST be deployed before height H-1,
 whose candidate already needs to construct and validate a full next-parameter
 commitment.
 
 | Block height | Current version and `ConsensusHash` | Next version and `NextConsensusHash` |
 | --- | --- | --- |
-| H-2 | Below 2 / historical hash | Below 2 / historical hash |
-| H-1 | Below 2 / historical hash | 2 / `FullHash(P_H)` |
-| H and later | 2 or higher / `FullHash(P_h)` | 2 or higher / `FullHash(P_(h+1))` |
+| H-2 | Below 3 / historical hash | Below 3 / historical hash |
+| H-1 | Below 3 / historical hash | 3 / `FullHash(P_H)` |
+| H and later | 3 or higher / `FullHash(P_h)` | 3 or higher / `FullHash(P_(h+1))` |
 
-The parameter update returned for H-1 that raises the consensus version to 2 MUST
+The parameter update returned for H-1 that raises the consensus version to 3 MUST
 explicitly supply all seven parameter-group messages: block, evidence, validator,
 version, synchrony, timeout and ABCI. Every duration field MUST be supplied. Each supplied group is
 the complete intended replacement under the normal update semantics; zero scalar
@@ -285,7 +295,7 @@ completion routine can fill omissions. This prevents an earlier unauthenticated
 state-sync parameter from seeding the first full snapshot. Validate the complete
 candidate after normal ABCI processing and require the proposer and validator to
 derive identical next commitments before acceptance. A chain starting at
-consensus version 2 MUST likewise supply a complete validated genesis/InitChain parameter snapshot.
+consensus version 3 MUST likewise supply a complete validated genesis/InitChain parameter snapshot.
 
 After activation, ordinary partial updates are allowed: merge into the last
 authenticated full state, retain the consensus version when the version group is
@@ -302,7 +312,7 @@ mismatches or unknown versions before installing state. A peer's claimed version
 is authenticated only by reproducing the signed hash under the rule it selects. Authenticate the snapshot at the
 height whose `ConsensusHash` is used; if using a prior header's `NextConsensusHash`,
 bind it to the successor height. Do not infer authenticity from structural
-validation, a claimed response height or a claimed version of 2 or higher.
+validation, a claimed response height or a claimed version of 3 or higher.
 
 For FULL, allow legitimate threshold updates only after complete-hash verification;
 do not keep the legacy genesis pin as a substitute for that authentication.
@@ -316,7 +326,7 @@ because it accompanies an application snapshot.
 For LEGACY history, retain existing genesis-threshold and quorum-binding defenses;
 FULL is not a reason to weaken verification of old blocks. Keep each historical
 hash variant applicable to its original protocol and height. Old clients that
-do not know version 2 cannot safely follow activation: interoperability is an
+do not know version 3 cannot safely follow activation: interoperability is an
 upgrade requirement, not a fallback to legacy verification.
 
 ## Application version is not a consensus parameter
@@ -332,18 +342,18 @@ This change implements the following:
 2. **Block header.** `ResponsePrepareProposal.app_version` is the only source of
    `Header.Version.App` and MUST be non-zero. `ResponsePrepareProposal.Validate`
    already rejects zero ([`abci/types/types.go:275`](../../abci/types/types.go),
-   called at [`internal/state/execution.go:301`](../../internal/state/execution.go)),
+   called at [`internal/state/execution.go:302`](../../internal/state/execution.go)),
    so the proposer cannot produce a proposal without it. The value enters
    `StateID.AppVersion` ([`types/block.go:553`](../../types/block.go)) and is signed.
    Tenderdash does not check `Version.App` on non-proposers
-   ([`internal/state/validation.go:33`](../../internal/state/validation.go)); the
+   ([`internal/state/validation.go:114`](../../internal/state/validation.go)); the
    application MUST verify it in ProcessProposal.
 3. **Committed state.** `State.Update` sets `State.Version.Consensus.App` from the
    committed header's `Version.App`
-   ([`internal/state/execution.go:795`](../../internal/state/execution.go)), not
+   ([`internal/state/execution.go:827`](../../internal/state/execution.go)), not
    from parameters. InitChain keeps the value that the handshake took from
    `ResponseInfo` at height 0
-   ([`internal/consensus/replay.go:273`](../../internal/consensus/replay.go)).
+   ([`internal/consensus/replay.go:304`](../../internal/consensus/replay.go)).
    Rollback takes it from the header of the block rolled back to
    ([`internal/state/rollback.go:78`](../../internal/state/rollback.go)).
 4. **Example applications.** The kvstore example and the e2e application do not
@@ -374,16 +384,16 @@ The following remain for the implementation:
 
 1. **Node state.** Remove `State.Version.Consensus.App`, its height-0 write from
    `ResponseInfo` and its use in `State.MakeBlock`
-   ([`internal/state/state.go:291`](../../internal/state/state.go)). Then
+   ([`internal/state/state.go:296`](../../internal/state/state.go)). Then
    `RequestPrepareProposal.version` carries only the block version and that field's
-   comment changes. The `ver > 0` guard at `execution.go:324` becomes an
+   comment changes. The `ver > 0` guard at `execution.go:325` becomes an
    unconditional assignment. The shared `tendermint.version.Consensus` message
    keeps `app` because `Header.Version` uses it.
 2. **Node info.** Take `NodeInfo.ProtocolVersion.App` from
    `ResponseInfo.app_version`, which the handshake already returns
-   ([`internal/consensus/replay.go:287`](../../internal/consensus/replay.go),
-   [`node/node.go:514`](../../node/node.go)), instead of from state
-   ([`node/node.go:533`](../../node/node.go),
+   ([`internal/consensus/replay.go:318`](../../internal/consensus/replay.go),
+   [`node/node.go:563`](../../node/node.go)), instead of from state
+   ([`node/node.go:582`](../../node/node.go),
    [`node/setup.go:447`](../../node/setup.go) for seeds, which have no application
    and report 0). Peer compatibility checks only the block version
    ([`types/node_info.go:148`](../../types/node_info.go)).
@@ -398,19 +408,17 @@ The following remain for the implementation:
 
 ## Integration and implementation sequence
 
-1. Resolve the integration blocker before freezing this snapshot. This document
-   allocates `CONSENSUS_VERSION_2`. Open
-   [#1572](https://github.com/dashpay/tenderdash/pull/1572) also assigns
-   `ConsensusVersion = 2` to heartbeat behavior and adds two timeouts to its legacy
-   hash; [#1583](https://github.com/dashpay/tenderdash/pull/1583) also uses version 2
-   for randomness. Reconcile these number assignments before any of them merges.
-   Any heartbeat parameters merged before activation MUST be added to the full
-   mapping/schema and vectors before freezing it. Preserve any merged legacy hash
-   variant for replay. The 15-field draft above MUST NOT activate while that
-   coverage is stale.
+1. Keep the version assignment consistent. `CONSENSUS_VERSION_2` is proposer
+   liveness, which hashes its two timeouts in the legacy `HashedParams`; this
+   snapshot covers them as tags 16 and 17. This document and same-block randomness
+   ([#1583](https://github.com/dashpay/tenderdash/pull/1583)) both activate at
+   `CONSENSUS_VERSION_3`, one hard fork; whichever merges second extends the
+   other's enum and specification text. Any parameter merged before activation
+   MUST be added to the mapping, schema and vectors before freezing them, and
+   every merged legacy hash variant MUST be preserved for replay.
 2. Implement the version range check, the never-decrease check, conversions,
    defaults and equality in `types/params.go` and ABCI/state messages, and map
-   version 2 in `NewProposerSelector`. `Equals` currently omits voting-threshold
+   version 3 in `NewProposerSelector`. `Equals` currently omits voting-threshold
    presence/value; include it to avoid incorrect empty/no-op shortcuts.
 3. Implement the canonical snapshot encoder and dispatch `HashConsensusParams` by
    consensus version; retain the existing legacy encoder. Wire current/next hashes
@@ -433,7 +441,7 @@ The following remain for the implementation:
 | --- | --- |
 | Coverage | Mutate every mapped scalar and each list element/order; test nil, present zero and positive threshold separately. Every effective change changes the full hash. |
 | Updates | Different patches reaching the same state hash equally; omitted groups/durations retain values only after activation; invalid values, unknown consensus versions, unsupported fields and any consensus-version decrease, including a present version group with 0, fail closed. |
-| Transition | Complete H-1 proposal accepted, incomplete transition rejected; current/next hashes at H-2/H-1/H agree across proposer, validators, stored state and RPC. Old positive live threshold to FULL with no override clears the derived threshold even with unchanged members. Complete genesis at consensus version 2 works. |
+| Transition | Complete H-1 proposal accepted, incomplete transition rejected; current/next hashes at H-2/H-1/H agree across proposer, validators, stored state and RPC. Old positive live threshold to FULL with no override clears the derived threshold even with unchanged members. Complete genesis at consensus version 3 works. |
 | Encoding | Cross-language bytes and hashes for valid complete snapshots, zero-value omission, threshold presence, `max_gas = -1`, list order, UTF-8 and duration boundaries; reject duplicate/unknown fields and nonminimal encodings. |
 | Authentication | Substitute each previously unhashed field in RPC/P2P responses; correlate response height and signed header; require per-height thresholds when validator sets cross an update. |
 | Application version | Proposal with zero `app_version` rejected; committed and rolled-back state follow the header app version; legacy hashes unchanged; field 1 from an old application and in genesis JSON ignored; state sync accepts Info above the header version and rejects below. |
