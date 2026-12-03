@@ -2,8 +2,8 @@ package rpc
 
 import (
 	"context"
-	"sync"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
