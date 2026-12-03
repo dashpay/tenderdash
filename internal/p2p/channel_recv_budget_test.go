@@ -21,6 +21,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"golang.org/x/time/rate"
 
+	"github.com/dashpay/tenderdash/crypto/bls12381"
 	tmsync "github.com/dashpay/tenderdash/internal/libs/sync"
 	"github.com/dashpay/tenderdash/internal/p2p/conn"
 	dbm "github.com/dashpay/tenderdash/libs/db"
@@ -558,17 +559,26 @@ func TestConsensusRecvQueueBytesAdmitCountBound(t *testing.T) {
 	for i := range aunts {
 		aunts[i] = hash
 	}
+	// Sized for signature-request extensions: the most a vote may carry, each
+	// with a 32-byte payload.
 	extensions := make([]*tmproto.VoteExtension, types.MaxVoteExtensions)
 	for i := range extensions {
 		extensions[i] = &tmproto.VoteExtension{
 			Type:           tmproto.VoteExtensionType_THRESHOLD_RECOVER_RAW,
 			Extension:      hash,
-			Signature:      make([]byte, 96),
-			XSignRequestId: &tmproto.VoteExtension_SignRequestId{SignRequestId: hash},
+			Signature:      make([]byte, bls12381.SignatureSize),
+			XSignRequestId: &tmproto.VoteExtension_SignRequestId{SignRequestId: append([]byte("dpevote"), hash...)},
 		}
 	}
 	blockID := tmproto.BlockID{Hash: hash, StateID: hash,
-		PartSetHeader: tmproto.PartSetHeader{Total: math.MaxUint32, Hash: hash}}
+		PartSetHeader: tmproto.PartSetHeader{Total: types.MaxBlockPartsCount, Hash: hash}}
+	vote := &tmproto.Vote{Type: tmproto.PrecommitType, Height: math.MaxInt64, Round: math.MaxInt32,
+		BlockID: blockID, ValidatorProTxHash: hash, ValidatorIndex: math.MaxInt32,
+		BlockSignature: make([]byte, bls12381.SignatureSize), VoteExtensions: extensions}
+	domainVote, err := types.VoteFromProto(vote)
+	require.NoError(t, err)
+	require.NoError(t, domainVote.ValidateWithExtension())
+
 	bitArray := func(n int) tmbits.BitArray { return tmbits.BitArray{Bits: int64(n), Elems: make([]uint64, (n+63)/64)} }
 	parts := bitArray(int(types.MaxBlockPartsCount))
 	honestMax := map[ChannelID]Envelope{
@@ -578,11 +588,29 @@ func TestConsensusRecvQueueBytesAdmitCountBound(t *testing.T) {
 			Part: tmproto.Part{Index: types.MaxBlockPartsCount, Bytes: make([]byte, types.BlockPartSizeBytes),
 				Proof: tmcrypto.Proof{Total: int64(types.MaxBlockPartsCount), Index: int64(types.MaxBlockPartsCount),
 					LeafHash: hash, Aunts: aunts}}}},
-		ConsensusVoteChannel: {Message: &tmcons.Vote{Vote: &tmproto.Vote{Type: tmproto.PrecommitType,
-			Height: math.MaxInt64, Round: math.MaxInt32, BlockID: blockID, ValidatorProTxHash: hash,
-			ValidatorIndex: math.MaxInt32, BlockSignature: make([]byte, 96), VoteExtensions: extensions}}},
+		ConsensusVoteChannel: {Message: &tmcons.Vote{Vote: vote}},
 		VoteSetBitsChannel: {Message: &tmcons.VoteSetBits{Height: math.MaxInt64, Round: math.MaxInt32,
 			Type: tmproto.PrecommitType, BlockID: blockID, Votes: bitArray(types.MaxVotesCount)}},
+	}
+	// Messages each queue type holds for a channel of the given buffer size.
+	countBound := map[string]func(size int) int{
+		queueTypeFifo: func(size int) int { return size },
+		// Enqueue and dequeue buffers of half the even-rounded size, plus the
+		// message the scheduler holds while the dequeue buffer is full.
+		queueTypePriority: func(size int) int { return size + size%2 + 1 },
+	}
+	// assemblyCap is the capacity of a receive buffer that grew by doubling,
+	// from one default-size packet, to hold an n-byte message.
+	packet := conn.DefaultMConnConfig().MaxPacketMsgPayloadSize
+	assemblyCap := func(n, maxCap int) int {
+		if n <= packet {
+			return n
+		}
+		c := packet
+		for c < n {
+			c *= 2
+		}
+		return min(c, maxCap)
 	}
 
 	descs := ConsensusChannelDescriptors()
@@ -595,7 +623,7 @@ func TestConsensusRecvQueueBytesAdmitCountBound(t *testing.T) {
 				envelope.ChannelID = chID
 				pe, err := envelope.ToProto()
 				require.NoError(t, err)
-				size := int64(pe.Size())
+				size := pe.Size()
 
 				r := &Router{logger: log.NewNopLogger(), metrics: NopMetrics(), lc: newMetricsLabelCache(),
 					options: RouterOptions{QueueType: queueType}, chDescs: descs}
@@ -603,22 +631,19 @@ func TestConsensusRecvQueueBytesAdmitCountBound(t *testing.T) {
 				require.NoError(t, err)
 				q := factory(desc.RecvBufferCapacity)
 				defer func() { q.close(); <-q.closed() }()
-				held := 0
-			fill:
-				for {
+				held := countBound[queueType](desc.RecvBufferCapacity)
+				for i := 0; i < held; i++ {
 					select {
 					case q.enqueue() <- envelope:
-						held++
-					case <-time.After(100 * time.Millisecond):
-						break fill
+					case <-time.After(time.Second):
+						t.Fatalf("the queue held %d messages, expected %d", i, held)
 					}
 				}
 
 				limit, err := resolveRecvQueueBytes(*desc)
 				require.NoError(t, err)
-				// A buffer grown by doubling holds less than twice its message.
-				maxCost := 3*size + 1024
-				require.GreaterOrEqual(t, limit, int64(held)*maxCost,
+				charge := recvChargeBytes(assemblyCap(size, desc.RecvMessageCapacity), size)
+				require.GreaterOrEqual(t, limit, int64(held)*charge,
 					"%d queued messages of %d bytes do not fit the byte cap", held, size)
 			})
 		}
