@@ -114,7 +114,7 @@ func PrometheusMetrics(namespace string, labelsAndValues ...string) *Metrics {
 			Namespace: namespace,
 			Subsystem: MetricsSubsystem,
 			Name:      "router_channel_recv_bytes",
-			Help:      "Bytes of inbound messages a channel holds until its reactor takes them.",
+			Help:      "Bytes the router accounts for inbound messages a channel holds until its reactor takes them.",
 		}, append(labels, "ch_id")).With(labelsAndValues...),
 		RouterChannelRecvBytesDroppedMsgs: prometheus.NewCounterFrom(stdprometheus.CounterOpts{
 			Namespace: namespace,

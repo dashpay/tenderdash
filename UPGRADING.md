@@ -58,13 +58,14 @@ traffic would push the shared budget over this limit is disconnected. Set
 
 ### Inbound channel queues are bounded by bytes
 
-Each p2p channel also bounds the bytes of inbound messages the router holds for
-it, from receipt until the channel's reactor takes them. A message counts its
-receive buffer, its decoded copy and 1 KiB, and is counted before it is decoded.
-When a channel's cap is full, new messages on that channel are dropped and
-counted in `p2p_router_channel_recv_bytes_dropped_msgs`; other channels and the
-sender's connection are unaffected. `p2p_router_channel_recv_bytes` reports the
-bytes each channel holds.
+Each p2p channel also bounds the bytes the router accounts for inbound messages
+it holds for that channel, from receipt until the channel's reactor takes them.
+Each message is accounted, before it is decoded, as its receive buffer
+capacity plus its encoded length plus 1 KiB. These are accounted bytes, not a
+heap measurement. When a channel's cap is full, new messages on that channel
+are dropped and counted in `p2p_router_channel_recv_bytes_dropped_msgs`; other
+channels and the sender's connection are unaffected.
+`p2p_router_channel_recv_bytes` reports the bytes accounted for each channel.
 
 The caps are fixed per channel and do not scale with `recv-budget-bytes`: one
 maximum-size response for block sync, 100 MiB for consensus block parts, 72 MiB

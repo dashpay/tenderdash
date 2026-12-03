@@ -80,7 +80,8 @@ type Metrics struct {
 	//metrics:The size of messages sent over a peer's queue for a specific p2p Channel.
 	PeerQueueMsgSize metrics.Gauge `metrics_labels:"ch_id" metric_name:"router_channel_queue_msg_size"`
 
-	// Bytes of inbound messages a channel holds until its reactor takes them.
+	// Bytes the router accounts for inbound messages a channel holds until its
+	// reactor takes them.
 	RouterChannelRecvBytes metrics.Gauge `metrics_labels:"ch_id"`
 	// Inbound messages dropped because the channel's inbound byte cap was full.
 	RouterChannelRecvBytesDroppedMsgs metrics.Counter `metrics_labels:"ch_id"`
