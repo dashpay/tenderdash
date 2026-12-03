@@ -2,6 +2,7 @@ package rpc
 
 import (
 	"context"
+	"sync"
 	"errors"
 	"testing"
 	"time"
@@ -251,6 +252,9 @@ func TestSubscribeWSSharedRemoteKeepsLiveForwarder(t *testing.T) {
 			c, next, ctx := startWSClient(t)
 			a, b := newFakeWSSession(ctx, "unix"), newFakeWSSession(ctx, "unix")
 			paused, release := make(chan struct{}), make(chan struct{})
+			var releaseOnce sync.Once
+			resume := func() { releaseOnce.Do(func() { close(release) }) }
+			t.Cleanup(resume) // a failed assertion must not leave Wait blocked
 			tc.setup(t, c, next, a, func(mock.Arguments) { close(paused); <-release })
 			done := make(chan error, 1)
 			go func() { done <- tc.call(c, a) }()
@@ -261,8 +265,13 @@ func TestSubscribeWSSharedRemoteKeepsLiveForwarder(t *testing.T) {
 			}
 
 			live := subscribeWS(t, c, next, b, 3, queryNewBlock)
-			close(release)
-			require.NoError(t, <-done)
+			resume()
+			select {
+			case err := <-done:
+				require.NoError(t, err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("first connection's call did not return")
+			}
 
 			requireForwards(t, b, live)
 		})
