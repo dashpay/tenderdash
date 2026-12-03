@@ -264,7 +264,21 @@ func TestSubscribeWSSharedRemoteKeepsLiveForwarder(t *testing.T) {
 				t.Fatal("first connection's call never reached the backend")
 			}
 
-			live := subscribeWS(t, c, next, b, 3, queryNewBlock)
+			events := make(chan coretypes.ResultEvent)
+			next.On("Subscribe", mock.Anything, b.remote, queryNewBlock).
+				Return((<-chan coretypes.ResultEvent)(events), nil).Once()
+			subscribed := make(chan error, 1)
+			go func() {
+				_, err := c.SubscribeWS(b.callCtx(3), queryNewBlock)
+				subscribed <- err
+			}()
+			select {
+			case err := <-subscribed:
+				require.NoError(t, err)
+			case <-time.After(5 * time.Second):
+				t.Fatal("second connection's subscription waited for the first connection's call")
+			}
+			live := wsSubscription{events: events, retired: b.retired[len(b.retired)-1], id: rpctypes.NewRequest(3).ID()}
 			resume()
 			select {
 			case err := <-done:
