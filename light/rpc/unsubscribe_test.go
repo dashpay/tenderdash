@@ -159,11 +159,13 @@ func TestUnsubscribeWSTimeoutRemovalEndsWithClient(t *testing.T) {
 	c, next, ctx := startWSClient(t)
 	s := newFakeWSSession(ctx, "peer:1")
 	removed := subscribeWS(t, c, next, s, 1, queryNewBlock)
-	sent := make(chan error, 1)
+	canceled := make(chan error, 1)
+	exit := make(chan struct{})
 	next.On("UnsubscribeAll", mock.Anything, s.remote).Run(func(args mock.Arguments) {
 		backendCtx := args.Get(0).(context.Context)
 		<-backendCtx.Done()
-		sent <- backendCtx.Err()
+		canceled <- backendCtx.Err()
+		<-exit
 	}).Return(context.Canceled).Once()
 
 	_, err := c.UnsubscribeAllWS(s.callCtx(2))
@@ -171,18 +173,74 @@ func TestUnsubscribeWSTimeoutRemovalEndsWithClient(t *testing.T) {
 	requireRetired(t, removed)
 
 	c.Stop()
+	select {
+	case err := <-canceled:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(5 * time.Second):
+		t.Fatal("Stop did not cancel the pending removal")
+	}
 	waited := make(chan struct{})
 	go func() { c.Wait(); close(waited) }()
 	select {
 	case <-waited:
-	case <-time.After(5 * time.Second):
-		t.Fatal("Wait did not return after the pending removal was canceled")
+		t.Fatal("Wait returned while the pending removal was still running")
+	case <-time.After(100 * time.Millisecond):
 	}
+	close(exit)
 	select {
-	case err := <-sent:
-		require.ErrorIs(t, err, context.Canceled)
-	default:
-		t.Fatal("Wait returned before the pending removal ended")
+	case <-waited:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Wait did not return after the pending removal ended")
+	}
+}
+
+// A running client answers within the bound also for calls without WebSocket
+// metadata, even when the backend ignores the deadline.
+func TestUnsubscribeWithoutConnectionBounded(t *testing.T) {
+	for _, method := range []string{"Unsubscribe", "UnsubscribeAll"} {
+		t.Run(method, func(t *testing.T) {
+			c, next, _ := startWSClient(t)
+			resume := make(chan struct{})
+			t.Cleanup(func() { close(resume) }) // runs before the client is stopped
+			args := []interface{}{mock.Anything, ""}
+			if method == "Unsubscribe" {
+				args = append(args, queryNewBlock)
+			}
+			next.On(method, args...).Run(func(mock.Arguments) { <-resume }).Return(nil).Once()
+
+			done := make(chan error, 1)
+			go func() {
+				var err error
+				if method == "Unsubscribe" {
+					_, err = c.UnsubscribeWS(context.Background(), queryNewBlock)
+				} else {
+					_, err = c.UnsubscribeAllWS(context.Background())
+				}
+				done <- err
+			}()
+			select {
+			case err := <-done:
+				require.ErrorIs(t, err, context.DeadlineExceeded)
+			case <-time.After(2 * time.Second):
+				t.Fatal("unsubscribe waited for a backend that ignores its deadline")
+			}
+		})
+	}
+}
+
+// Once the client has been stopped, unsubscribe fails without calling the
+// backend, which could otherwise outlive Wait.
+func TestUnsubscribeAfterStopRejected(t *testing.T) {
+	c, _, ctx := startWSClient(t)
+	s := newFakeWSSession(ctx, "peer:1")
+	c.Stop()
+	c.Wait()
+	for _, call := range []func(context.Context) error{
+		func(ctx context.Context) error { _, err := c.UnsubscribeWS(ctx, queryNewBlock); return err },
+		func(ctx context.Context) error { _, err := c.UnsubscribeAllWS(ctx); return err },
+	} {
+		require.ErrorIs(t, call(context.Background()), errClientNotRunning)
+		require.ErrorIs(t, call(s.callCtx(1)), errClientNotRunning)
 	}
 }
 

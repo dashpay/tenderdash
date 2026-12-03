@@ -27,6 +27,8 @@ import (
 
 const wsUnsubscribeTimeout = time.Second
 
+var errClientNotRunning = errors.New("light client is not running")
+
 // KeyPathFunc builds a merkle path out of the given path and key.
 type KeyPathFunc func(path string, key []byte) (merkle.KeyPath, error)
 
@@ -793,12 +795,13 @@ func (c *Client) UnsubscribeAllWS(ctx context.Context) (*coretypes.ResultUnsubsc
 	return &coretypes.ResultUnsubscribe{}, nil
 }
 
-// unsubscribeWS runs call for conn as a client worker and waits for it at most
+// unsubscribeWS runs call as a client worker and waits for it at most
 // wsUnsubscribeTimeout or until ctx ends; started reports whether call ran. The
 // backend forgets a subscription before sending its upstream removal, so a retry
 // cannot resend it: the call keeps running for the client's lifetime after the
 // caller stops waiting. A connection runs one such call at a time; a later one
-// waits for it within the same bound and otherwise does not start.
+// waits for it within the same bound and otherwise does not start. Before Start
+// the call runs inline; once the client has stopped it fails.
 func (c *Client) unsubscribeWS(
 	ctx context.Context,
 	conn rpctypes.WSRPCConnection,
@@ -806,20 +809,30 @@ func (c *Client) unsubscribeWS(
 ) (started bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, wsUnsubscribeTimeout)
 	defer cancel()
-	if conn == nil || !c.IsRunning() {
+	if !c.IsRunning() {
+		if c.Stopping() != nil {
+			return false, errClientNotRunning
+		}
 		return true, call(ctx)
 	}
-	done, err := c.claimWSUnsubscribe(ctx, conn)
-	if err != nil {
-		return false, err
+	var done chan struct{}
+	if conn != nil {
+		if done, err = c.claimWSUnsubscribe(ctx, conn); err != nil {
+			return false, err
+		}
+	}
+	release := func() {
+		if done != nil {
+			c.releaseWSUnsubscribe(conn, done)
+		}
 	}
 	result := make(chan error, 1)
 	if !c.Go(c.serviceCtx, func(ctx context.Context) {
-		defer c.releaseWSUnsubscribe(conn, done)
+		defer release()
 		result <- call(ctx)
 	}) {
-		c.releaseWSUnsubscribe(conn, done)
-		return true, call(ctx)
+		release()
+		return false, errClientNotRunning
 	}
 	select {
 	case err := <-result:
@@ -834,6 +847,10 @@ func (c *Client) unsubscribeWS(
 func (c *Client) claimWSUnsubscribe(ctx context.Context, conn rpctypes.WSRPCConnection) (chan struct{}, error) {
 	for {
 		c.wsMtx.Lock()
+		if err := ctx.Err(); err != nil {
+			c.wsMtx.Unlock()
+			return nil, err
+		}
 		running := c.wsUnsubscribing[conn]
 		if running == nil {
 			done := make(chan struct{})
