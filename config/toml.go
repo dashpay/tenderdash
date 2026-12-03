@@ -399,8 +399,9 @@ send-rate = {{ .P2P.SendRate }}
 # TODO: Remove once MConnConnection is removed.
 recv-rate = {{ .P2P.RecvRate }}
 
-# Total memory bound, in bytes, for receive-path message assembly buffers across
-# all connections. 0 disables the bound.
+# Memory bound, in bytes, shared by receive-path message assembly buffers across
+# all connections; each connection may also use 2 MiB of its own. 0 disables
+# the bound.
 recv-budget-bytes = {{ .P2P.RecvBudgetBytes }}
 
 

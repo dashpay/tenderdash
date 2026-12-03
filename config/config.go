@@ -780,8 +780,9 @@ type P2PConfig struct { //nolint: maligned
 	// Rate at which packets can be received, in bytes/second
 	RecvRate int64 `mapstructure:"recv-rate"`
 
-	// RecvBudgetBytes bounds the total memory held in receive-path message
-	// assembly buffers across all connections. 0 disables the bound.
+	// RecvBudgetBytes bounds the memory shared by receive-path message assembly
+	// buffers across all connections, on top of a 2 MiB allowance per
+	// connection. 0 disables the bound.
 	RecvBudgetBytes int64 `mapstructure:"recv-budget-bytes"`
 
 	// Peer connection configuration.

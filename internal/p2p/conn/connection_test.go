@@ -760,21 +760,51 @@ func TestRecvPacketMsgBudgetEnforced(t *testing.T) {
 	require.Equal(t, int64(cap(ch.recving)), budget.Used())
 }
 
-func TestRecvPacketMsgBudgetReleasedOnEOF(t *testing.T) {
+func TestRecvPacketMsgBudgetHeldUntilHandoff(t *testing.T) {
 	budget := NewRecvBudget(100)
 	ch := newRecvBudgetChannel(budget)
 
 	_, err := ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: make([]byte, 40)})
 	require.NoError(t, err)
-	require.Equal(t, int64(cap(ch.recving)), budget.Used())
+	reserved := int64(cap(ch.recving))
+	require.Equal(t, reserved, budget.Used())
 
 	msg, err := ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: make([]byte, 40), EOF: true})
 	require.NoError(t, err)
 	require.Len(t, msg, 80)
-	// A completed message hands its bytes off, detaches the buffer, and frees the
-	// whole assembly reservation.
-	require.Equal(t, int64(0), budget.Used())
+	// A completed message detaches the buffer but stays accounted until it has
+	// been handed off.
 	require.Nil(t, ch.recving)
+	require.Equal(t, int64(cap(msg)), budget.Used())
+
+	ch.releaseRecv()
+	require.Zero(t, budget.Used())
+}
+
+// The per-connection allowance is reserved before the shared budget, and both
+// parts are returned when the message has been handed off.
+func TestRecvConnAllowanceSplitAndReturned(t *testing.T) {
+	budget := NewRecvBudget(100)
+	ch := newRecvBudgetChannel(budget)
+	ch.conn.recvAllowance = 64
+
+	_, err := ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: make([]byte, 100)})
+	require.NoError(t, err)
+	require.Equal(t, int64(cap(ch.recving))-64, budget.Used())
+	require.Zero(t, ch.conn.recvAllowance)
+
+	_, err = ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, EOF: true})
+	require.NoError(t, err)
+	ch.releaseRecv()
+	require.Zero(t, budget.Used())
+	require.Equal(t, int64(64), ch.conn.recvAllowance)
+
+	// The returned allowance serves the next message on its own.
+	_, err = ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: make([]byte, 64), EOF: true})
+	require.NoError(t, err)
+	require.Zero(t, budget.Used())
+	ch.releaseRecv()
+	require.Equal(t, int64(64), ch.conn.recvAllowance)
 }
 
 func TestRecvPacketMsgLargeBudgetAllowsNormalTraffic(t *testing.T) {
@@ -787,6 +817,7 @@ func TestRecvPacketMsgLargeBudgetAllowsNormalTraffic(t *testing.T) {
 	msg, err := ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: data, EOF: true})
 	require.NoError(t, err)
 	require.Len(t, msg, 2048)
+	ch.releaseRecv()
 	require.Equal(t, int64(0), budget.Used())
 }
 
@@ -843,15 +874,29 @@ func newServerConnWithBudget(
 	chOnErr chan struct{},
 ) (net.Conn, *MConnection) {
 	t.Helper()
+	return newServerConnWithAllowance(ctx, t, budget, 0, func(context.Context, ChannelID, []byte) {}, chOnErr)
+}
+
+// newServerConnWithAllowance is newServerConnWithBudget with a per-connection
+// allowance and a custom onReceive.
+func newServerConnWithAllowance(
+	ctx context.Context,
+	t *testing.T,
+	budget *RecvBudget,
+	allowance int64,
+	onReceive receiveCbFunc,
+	chOnErr chan struct{},
+) (net.Conn, *MConnection) {
+	t.Helper()
 	server, client := net.Pipe()
 
 	cfg := DefaultMConnConfig()
 	cfg.RecvBudget = budget
+	cfg.RecvConnAllowance = allowance
 	cfg.PingInterval = 250 * time.Millisecond
 	cfg.PongTimeout = 500 * time.Millisecond
 	chDescs := []*ChannelDescriptor{{ID: 0x01, Priority: 1, SendQueueCapacity: 1, RecvMessageCapacity: 1 << 20}}
 
-	onReceive := func(context.Context, ChannelID, []byte) {}
 	onError := func(ctx context.Context, _ interface{}) {
 		select {
 		case <-ctx.Done():
@@ -930,4 +975,111 @@ func TestRecvBudgetReleasedOnConnectionTeardown(t *testing.T) {
 	server.Stop()
 	require.Eventually(t, func() bool { return budget.Used() == 0 }, 5*time.Second, 5*time.Millisecond,
 		"a connection torn down mid-assembly must release its budget")
+}
+
+// blockingReceive returns an onReceive that hands each message to got, then
+// blocks like the transport's handoff until release is closed or ctx ends.
+func blockingReceive(got chan<- []byte, release <-chan struct{}) receiveCbFunc {
+	return func(ctx context.Context, _ ChannelID, msg []byte) {
+		got <- msg
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+	}
+}
+
+// A completed message stays accounted until onReceive returns, i.e. until the
+// router has taken it.
+func TestRecvBudgetHeldUntilHandoff(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	const frag = 1024
+	budget := NewRecvBudget(frag)
+	got := make(chan []byte, 1)
+	release := make(chan struct{})
+	client, server := newServerConnWithAllowance(ctx, t, budget, 0, blockingReceive(got, release), make(chan struct{}, 1))
+	t.Cleanup(waitAll(server))
+	t.Cleanup(func() { _ = client.Close() })
+
+	writePacketMsg(t, client, make([]byte, frag), true)
+	msg := <-got
+	require.Len(t, msg, frag)
+	require.Equal(t, int64(frag), budget.Used(), "a message waiting for handoff must stay accounted")
+
+	close(release)
+	require.Eventually(t, func() bool { return budget.Used() == 0 }, 5*time.Second, 5*time.Millisecond,
+		"the reservation must be released once the message is taken")
+}
+
+// Closing the connection while a message waits for handoff releases it.
+func TestRecvBudgetReleasedWhenClosedDuringHandoff(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	const frag = 1024
+	budget := NewRecvBudget(frag)
+	got := make(chan []byte, 1)
+	client, server := newServerConnWithAllowance(ctx, t, budget, 0, blockingReceive(got, nil), make(chan struct{}, 1))
+	t.Cleanup(func() { _ = client.Close() })
+
+	writePacketMsg(t, client, make([]byte, frag), true)
+	<-got
+	require.Equal(t, int64(frag), budget.Used())
+
+	server.Stop()
+	server.Wait()
+	require.Zero(t, budget.Used(), "a message abandoned at close must release its reservation")
+}
+
+// With the shared budget held elsewhere, a connection still assembles messages
+// that fit its own allowance, including one waiting for handoff.
+func TestRecvConnAllowanceWhenBudgetPinned(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	const frag = 1024
+	budget := NewRecvBudget(frag)
+	require.True(t, budget.Reserve(frag), "another holder pins the whole shared budget")
+
+	got := make(chan []byte, 1)
+	release := make(chan struct{})
+	errCh := make(chan struct{}, 1)
+	client, server := newServerConnWithAllowance(ctx, t, budget, frag, blockingReceive(got, release), errCh)
+	t.Cleanup(waitAll(server))
+	t.Cleanup(func() { _ = client.Close() })
+
+	writePacketMsg(t, client, make([]byte, frag), true)
+	select {
+	case msg := <-got:
+		require.Len(t, msg, frag)
+	case <-errCh:
+		t.Fatal("a message within the connection allowance must not be refused")
+	case <-time.After(5 * time.Second):
+		t.Fatal("message not delivered")
+	}
+	require.Equal(t, int64(frag), budget.Used(), "a waiting message must draw on the allowance, not the shared budget")
+	close(release)
+}
+
+// A message larger than the allowance still needs the shared budget; with the
+// budget held elsewhere the connection is refused.
+func TestRecvConnAllowanceExceededWhenBudgetPinned(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	const frag = 1024
+	budget := NewRecvBudget(frag)
+	require.True(t, budget.Reserve(frag))
+
+	errCh := make(chan struct{}, 1)
+	client, server := newServerConnWithAllowance(ctx, t, budget, frag, func(context.Context, ChannelID, []byte) {}, errCh)
+	t.Cleanup(waitAll(server))
+	t.Cleanup(func() { _ = client.Close() })
+
+	writePacketMsg(t, client, make([]byte, frag), false)
+	writePacketMsg(t, client, make([]byte, frag), false)
+	require.True(t, expectSend(errCh), "growth beyond the allowance must need the shared budget")
+	require.Equal(t, int64(frag), budget.Used())
 }
