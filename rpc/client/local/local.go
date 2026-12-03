@@ -260,6 +260,8 @@ func (c *Local) eventsRoutine(ctx context.Context, sub eventbus.Subscription, su
 		msg, err := sub.Next(ctx)
 		if errors.Is(err, pubsub.ErrUnsubscribed) {
 			return // client unsubscribed
+		} else if ctx.Err() != nil {
+			return // subscriber gone; resubscribing could outlive its removal
 		} else if err != nil {
 			c.Logger.Error("subscription was canceled, resubscribing",
 				"err", err, "query", subArgs.Query.String())
