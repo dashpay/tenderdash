@@ -87,7 +87,8 @@ threshold therefore lets a small minority create polkas that unlock honest
 validators across rounds
 ([`internal/consensus/state_prevoter.go:146`](../../internal/consensus/state_prevoter.go)),
 so the classic cross-round fork no longer needs at least 1/3 Byzantine power.
-This applies to any threshold below the strict 2/3+1 floor, which the override
+This applies to any threshold low enough that fewer validators than the strict
+2/3+1 floor requires can reach it, which the override
 from [#1052](https://github.com/dashpay/tenderdash/pull/1052) permits through
 genesis or `consensus_param_updates`. It is a configuration risk, not a
 bootstrap-forgery one: state sync pins the threshold to the trusted local value.
@@ -170,8 +171,10 @@ would split the network while nodes upgrade instead of switching at height H.
 `UpdateConsensusParams` replaces the whole version group
 ([`types/params.go:517`](../../types/params.go)). Before `app_version` was
 removed, a group sent only to set it also overwrote `consensus_version`,
-typically with 0. The group now carries only `consensus_version`, so that pitfall
-is gone. Protobuf cannot distinguish an omitted enum inside a present group from
+typically with 0. The group now carries only `consensus_version`, but an older
+application that still sends a group with only `app_version` sends a present
+group whose `consensus_version` decodes as 0: today that resets the version, and
+under the never-decrease rule it is rejected. Protobuf cannot distinguish an omitted enum inside a present group from
 an explicit 0, so a present version group with a lower value, including 0, is a
 decrease and is rejected; omitting the group retains the version.
 
@@ -214,6 +217,14 @@ Tags are contiguous; the schema is not frozen yet.
 | 15 | `abci_recheck_tx` | `bool` | `ABCI.RecheckTx` |
 | 16 | `timeout_proposer_heartbeat_ns` | `int64` | `Timeout.ProposerHeartbeat`, after applying its default |
 | 17 | `timeout_proposer_silence_ns` | `int64` | `Timeout.ProposerSilence`, after applying its default |
+
+Tags 16 and 17 commit the proposer liveness pair in effect, as
+`TimeoutParams.TimeoutParamsOrDefaults`
+([`types/params.go:219`](../../types/params.go)) derives it: the values the
+version 2 legacy hash commits. An update naming only one of the two clears the
+other, which is then derived from the named one rather than retained
+([`types/params.go:542`](../../types/params.go)). Conformance vectors MUST cover
+updates naming one, both and neither.
 
 Do not sort or deduplicate public-key types during hashing. Their order is part of
 the committed value even if current validation treats the list as a membership
@@ -363,7 +374,7 @@ This change implements the following:
    determine its initial protocol version itself, for example per network or from
    its own configuration.
 6. **Compatibility.** Protobuf decoding ignores field 1 sent by older applications
-   in `InitChain`, `PrepareProposal` or `FinalizeBlock` parameter updates, and in
+   in `InitChain`, `PrepareProposal` or `ProcessProposal` parameter updates, and in
    stored parameters. Genesis JSON containing
    `consensus_params.version.app_version` still loads, because
    [`types/genesis.go`](../../types/genesis.go) decodes with lenient
@@ -399,9 +410,9 @@ The following remain for the implementation:
    ([`types/node_info.go:148`](../../types/node_info.go)).
 3. **State sync.** `verifyApp`
    ([`internal/statesync/syncer.go:697`](../../internal/statesync/syncer.go)) MUST
-   require `ResponseInfo.app_version >= Header.Version.App` of the trusted snapshot
-   header instead of equality; the header value is reached through the state
-   provider's `State.Version`
+   require `ResponseInfo.app_version >= Header.Version.App` of the trusted header
+   at the snapshot height + 1 instead of equality; the state provider copies that
+   header's version into `State.Version`
    ([`internal/statesync/stateprovider.go:177`](../../internal/statesync/stateprovider.go)).
    Applications may report their latest supported protocol version in Info, as
    Dash Platform does.
@@ -413,9 +424,12 @@ The following remain for the implementation:
    snapshot covers them as tags 16 and 17. This document and same-block randomness
    ([#1583](https://github.com/dashpay/tenderdash/pull/1583)) both activate at
    `CONSENSUS_VERSION_3`, one hard fork; whichever merges second extends the
-   other's enum and specification text. Any parameter merged before activation
-   MUST be added to the mapping, schema and vectors before freezing them, and
-   every merged legacy hash variant MUST be preserved for replay.
+   other's enum and specification text. Version 3 MUST NOT activate until the
+   runtime of both is implemented, including the full hash and the
+   never-decrease check; otherwise one of them moves to a later version. Any
+   parameter merged before activation MUST be added to the mapping, schema and
+   vectors before freezing them, and every merged legacy hash variant MUST be
+   preserved for replay.
 2. Implement the version range check, the never-decrease check, conversions,
    defaults and equality in `types/params.go` and ABCI/state messages, and map
    version 3 in `NewProposerSelector`. `Equals` currently omits voting-threshold
