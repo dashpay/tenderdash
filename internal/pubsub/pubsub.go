@@ -198,13 +198,17 @@ func (s *Server) RemoveObserver() {
 }
 
 // SubscribeWithArgs creates a subscription for the given arguments.  It is an
-// error if the query is nil, a subscription already exists for the specified
-// client ID and query, or if the capacity arguments are invalid.
-func (s *Server) SubscribeWithArgs(_ctx context.Context, args SubscribeArgs) (*Subscription, error) {
+// error if ctx has ended, the query is nil, a subscription already exists for
+// the specified client ID and query, or if the capacity arguments are invalid.
+func (s *Server) SubscribeWithArgs(ctx context.Context, args SubscribeArgs) (*Subscription, error) {
 	s.subs.Lock()
 	defer s.subs.Unlock()
 
-	if s.subs.index == nil {
+	// Checked under the lock: a caller that gave up while waiting for it must
+	// not be subscribed after a removal that ran in the meantime.
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	} else if s.subs.index == nil {
 		return nil, ErrServerStopped
 	} else if s.subs.index.contains(args.ClientID, args.Query.String()) {
 		return nil, ErrAlreadySubscribed

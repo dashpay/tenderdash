@@ -480,3 +480,34 @@ func (s *testSub) mustFail(ctx context.Context, want error) {
 	}
 	require.ErrorIs(s.t, err, want)
 }
+
+// A subscription whose context ends while it waits for the server is not
+// added, so a caller that gave up cannot leave a subscription behind.
+func TestSubscribeWithArgsCanceledWhileWaiting(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := newTestServer(ctx, t, log.NewNopLogger())
+
+	observing := make(chan struct{})
+	release := make(chan struct{})
+	require.NoError(t, s.Observe(ctx, func(pubsub.Message) error {
+		close(observing)
+		<-release
+		return nil
+	}))
+	require.NoError(t, s.Publish(pubstring("hold")))
+	<-observing
+
+	subCtx, subCancel := context.WithCancel(ctx)
+	result := make(chan error, 1)
+	go func() {
+		_, err := s.SubscribeWithArgs(subCtx, pubsub.SubscribeArgs{ClientID: clientID, Query: query.All})
+		result <- err
+	}()
+	time.Sleep(100 * time.Millisecond) // let the subscription queue for the server
+	subCancel()
+	close(release)
+
+	require.ErrorIs(t, <-result, context.Canceled)
+	require.Zero(t, s.NumClientSubscriptions(clientID))
+}

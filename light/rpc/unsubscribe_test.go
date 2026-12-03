@@ -3,6 +3,7 @@ package rpc
 import (
 	"context"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -161,6 +162,9 @@ func TestUnsubscribeWSTimeoutRemovalEndsWithClient(t *testing.T) {
 	removed := subscribeWS(t, c, next, s, 1, queryNewBlock)
 	canceled := make(chan error, 1)
 	exit := make(chan struct{})
+	var exitOnce sync.Once
+	releaseBackend := func() { exitOnce.Do(func() { close(exit) }) }
+	t.Cleanup(releaseBackend) // a failed assertion must not leave Wait blocked
 	next.On("UnsubscribeAll", mock.Anything, s.remote).Run(func(args mock.Arguments) {
 		backendCtx := args.Get(0).(context.Context)
 		<-backendCtx.Done()
@@ -186,7 +190,7 @@ func TestUnsubscribeWSTimeoutRemovalEndsWithClient(t *testing.T) {
 		t.Fatal("Wait returned while the pending removal was still running")
 	case <-time.After(100 * time.Millisecond):
 	}
-	close(exit)
+	releaseBackend()
 	select {
 	case <-waited:
 	case <-time.After(5 * time.Second):
@@ -225,6 +229,20 @@ func TestUnsubscribeWithoutConnectionBounded(t *testing.T) {
 				t.Fatal("unsubscribe waited for a backend that ignores its deadline")
 			}
 		})
+	}
+}
+
+// A request already canceled does not start a backend call.
+func TestUnsubscribeCanceledBeforeCall(t *testing.T) {
+	c, _, ctx := startWSClient(t)
+	s := newFakeWSSession(ctx, "peer:1")
+	for _, reqCtx := range []context.Context{context.Background(), s.callCtx(1)} {
+		reqCtx, cancel := context.WithCancel(reqCtx)
+		cancel()
+		_, err := c.UnsubscribeWS(reqCtx, queryNewBlock)
+		require.ErrorIs(t, err, context.Canceled)
+		_, err = c.UnsubscribeAllWS(reqCtx)
+		require.ErrorIs(t, err, context.Canceled)
 	}
 }
 

@@ -751,7 +751,8 @@ func (c *Client) SubscribeWS(ctx context.Context, query string) (*coretypes.Resu
 }
 
 // UnsubscribeWS calls original client's Unsubscribe using remote address as a
-// subscriber, waiting at most wsUnsubscribeTimeout (see unsubscribeWS). Once the
+// subscriber, waiting at most wsUnsubscribeTimeout once the client has started
+// (see unsubscribeWS). Once the
 // backend call starts, the caller's forwarder for query is retired even when an
 // error is returned.
 func (c *Client) UnsubscribeWS(ctx context.Context, query string) (*coretypes.ResultUnsubscribe, error) {
@@ -774,7 +775,8 @@ func (c *Client) UnsubscribeWS(ctx context.Context, query string) (*coretypes.Re
 }
 
 // UnsubscribeAllWS calls original client's UnsubscribeAll using remote address
-// as a subscriber, waiting at most wsUnsubscribeTimeout (see unsubscribeWS).
+// as a subscriber, waiting at most wsUnsubscribeTimeout once the client has
+// started (see unsubscribeWS).
 // Once the backend call starts, the caller's forwarders are retired even when an
 // error is returned.
 func (c *Client) UnsubscribeAllWS(ctx context.Context) (*coretypes.ResultUnsubscribe, error) {
@@ -814,6 +816,9 @@ func (c *Client) unsubscribeWS(
 			return false, errClientNotRunning
 		}
 		return true, call(ctx)
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
 	}
 	var done chan struct{}
 	if conn != nil {
