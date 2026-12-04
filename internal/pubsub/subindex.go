@@ -38,6 +38,17 @@ func (s subInfoSet) withQuery(qs string) subInfoSet {
 	return out
 }
 
+// withSubID returns the subset of s whose subscription ID is id.
+func (s subInfoSet) withSubID(id string) subInfoSet {
+	out := make(subInfoSet)
+	for si := range s {
+		if si.subID == id {
+			out.add(si)
+		}
+	}
+	return out
+}
+
 // A subIndex is an indexed collection of subscription info records.
 // The index is not safe for concurrent use without external synchronization.
 type subIndex struct {

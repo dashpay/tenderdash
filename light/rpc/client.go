@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/dashpay/dashd-go/btcjson"
+	sync "github.com/sasha-s/go-deadlock"
 
 	abci "github.com/dashpay/tenderdash/abci/types"
 	"github.com/dashpay/tenderdash/crypto"
@@ -23,6 +24,10 @@ import (
 	rpctypes "github.com/dashpay/tenderdash/rpc/jsonrpc/types"
 	"github.com/dashpay/tenderdash/types"
 )
+
+const wsUnsubscribeTimeout = time.Second
+
+var errClientNotRunning = errors.New("light client is not running")
 
 // KeyPathFunc builds a merkle path out of the given path and key.
 type KeyPathFunc func(path string, key []byte) (merkle.KeyPath, error)
@@ -57,7 +62,23 @@ type Client struct {
 	// callerOwnsNext records that next was already running when this client
 	// started. Lifecycle hooks never overlap, so OnStart's write precedes OnDrain.
 	callerOwnsNext bool
+
+	wsMtx sync.Mutex
+	// wsForwarders holds the forwarder of each WebSocket subscription; the
+	// backend never closes the channel of a subscriber it drops. Keys are per
+	// connection: connections sharing a remote address (as on a unix socket)
+	// share the backend subscriber, so one must not retire another's forwarder.
+	wsForwarders map[rpctypes.WSRPCConnection]map[string]*wsForwarder
+	// wsUnsubscribing holds, per connection, the end of its running unsubscribe.
+	wsUnsubscribing map[rpctypes.WSRPCConnection]chan struct{}
 }
+
+type wsKey struct {
+	conn  rpctypes.WSRPCConnection
+	query string
+}
+
+type wsForwarder struct{ cancel context.CancelFunc }
 
 var _ rpcclient.Client = (*Client)(nil)
 
@@ -100,6 +121,9 @@ func NewClient(logger log.Logger, next rpcclient.Client, lc LightClient, opts ..
 		next: next,
 		lc:   lc,
 		prt:  merkle.DefaultProofRuntime(),
+
+		wsForwarders:    make(map[rpctypes.WSRPCConnection]map[string]*wsForwarder),
+		wsUnsubscribing: make(map[rpctypes.WSRPCConnection]chan struct{}),
 	}
 	c.BaseService = *service.NewBaseService(logger, "Client", c)
 	for _, o := range opts {
@@ -664,6 +688,13 @@ func (c *Client) SubscribeWS(ctx context.Context, query string) (*coretypes.Resu
 	if !c.IsRunning() {
 		return nil, fmt.Errorf("light RPC client is not running")
 	}
+	// Join the entire transaction, including rollback after either admission fails.
+	transactionDone := make(chan struct{})
+	if !c.Go(c.serviceCtx, func(context.Context) { <-transactionDone }) {
+		return nil, fmt.Errorf("light RPC client is stopping")
+	}
+	defer close(transactionDone)
+
 	bctx, cancel := context.WithCancel(c.serviceCtx)
 
 	callInfo := rpctypes.GetCallInfo(ctx)
@@ -675,14 +706,17 @@ func (c *Client) SubscribeWS(ctx context.Context, query string) (*coretypes.Resu
 		return nil, err
 	}
 
+	key, fwd := wsKey{callInfo.WSConn, query}, &wsForwarder{cancel: cancel}
+	c.setWSForwarder(key, fwd)
 	unsubscribe := func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), wsUnsubscribeTimeout)
 		defer cancel()
 		_ = c.next.Unsubscribe(ctx, callInfo.RemoteAddr(), query) //nolint:staticcheck
 	}
 	done := make(chan struct{})
 	if !c.Go(bctx, func(bctx context.Context) {
 		defer close(done)
+		defer c.dropWSForwarder(key, fwd)
 		defer cancel()
 		defer stopCancel()
 		for {
@@ -699,6 +733,7 @@ func (c *Client) SubscribeWS(ctx context.Context, query string) (*coretypes.Resu
 			}
 		}
 	}) {
+		c.dropWSForwarder(key, fwd)
 		stopCancel()
 		cancel()
 		unsubscribe()
@@ -716,10 +751,23 @@ func (c *Client) SubscribeWS(ctx context.Context, query string) (*coretypes.Resu
 }
 
 // UnsubscribeWS calls original client's Unsubscribe using remote address as a
-// subscriber.
+// subscriber, waiting at most wsUnsubscribeTimeout once the client has started
+// (see unsubscribeWS). Once the
+// backend call starts, the caller's forwarder for query is retired even when an
+// error is returned.
 func (c *Client) UnsubscribeWS(ctx context.Context, query string) (*coretypes.ResultUnsubscribe, error) {
-	// ctx ends with the WebSocket session, which joins this call on shutdown.
-	err := c.next.Unsubscribe(ctx, rpctypes.GetCallInfo(ctx).RemoteAddr(), query) //nolint:staticcheck
+	callInfo := rpctypes.GetCallInfo(ctx)
+	var conn rpctypes.WSRPCConnection
+	if callInfo != nil {
+		conn = callInfo.WSConn
+	}
+	started, err := c.unsubscribeWS(ctx, conn, func(ctx context.Context) error {
+		return c.next.Unsubscribe(ctx, callInfo.RemoteAddr(), query) //nolint:staticcheck
+	})
+	// The backend forgets the subscription even on error.
+	if started && conn != nil {
+		c.retireWSForwarder(wsKey{conn, query})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -727,14 +775,157 @@ func (c *Client) UnsubscribeWS(ctx context.Context, query string) (*coretypes.Re
 }
 
 // UnsubscribeAllWS calls original client's UnsubscribeAll using remote address
-// as a subscriber.
+// as a subscriber, waiting at most wsUnsubscribeTimeout once the client has
+// started (see unsubscribeWS).
+// Once the backend call starts, the caller's forwarders are retired even when an
+// error is returned.
 func (c *Client) UnsubscribeAllWS(ctx context.Context) (*coretypes.ResultUnsubscribe, error) {
-	// ctx ends with the WebSocket session, which joins this call on shutdown.
-	err := c.next.UnsubscribeAll(ctx, rpctypes.GetCallInfo(ctx).RemoteAddr()) //nolint:staticcheck
+	callInfo := rpctypes.GetCallInfo(ctx)
+	var conn rpctypes.WSRPCConnection
+	if callInfo != nil {
+		conn = callInfo.WSConn
+	}
+	started, err := c.unsubscribeWS(ctx, conn, func(ctx context.Context) error {
+		return c.next.UnsubscribeAll(ctx, callInfo.RemoteAddr()) //nolint:staticcheck
+	})
+	if started && conn != nil {
+		c.retireWSForwarders(conn)
+	}
 	if err != nil {
 		return nil, err
 	}
 	return &coretypes.ResultUnsubscribe{}, nil
+}
+
+// unsubscribeWS runs call as a client worker and waits for it at most
+// wsUnsubscribeTimeout or until ctx ends; started reports whether call ran. The
+// backend forgets a subscription before sending its upstream removal, so a retry
+// cannot resend it: the call keeps running for the client's lifetime after the
+// caller stops waiting. A connection runs one such call at a time; a later one
+// waits for it within the same bound and otherwise does not start. Before Start
+// the call runs inline; once the client has stopped it fails.
+func (c *Client) unsubscribeWS(
+	ctx context.Context,
+	conn rpctypes.WSRPCConnection,
+	call func(context.Context) error,
+) (started bool, err error) {
+	ctx, cancel := context.WithTimeout(ctx, wsUnsubscribeTimeout)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	if !c.IsRunning() {
+		if c.Stopping() != nil {
+			return false, errClientNotRunning
+		}
+		return true, call(ctx)
+	}
+	var done chan struct{}
+	if conn != nil {
+		if done, err = c.claimWSUnsubscribe(ctx, conn); err != nil {
+			return false, err
+		}
+	}
+	release := func() {
+		if done != nil {
+			c.releaseWSUnsubscribe(conn, done)
+		}
+	}
+	result := make(chan error, 1)
+	if !c.Go(c.serviceCtx, func(ctx context.Context) {
+		defer release()
+		result <- call(ctx)
+	}) {
+		release()
+		return false, errClientNotRunning
+	}
+	select {
+	case err := <-result:
+		return true, err
+	case <-ctx.Done():
+		return true, ctx.Err()
+	}
+}
+
+// claimWSUnsubscribe waits until conn has no unsubscribe running, then records
+// one whose end closes the returned channel.
+func (c *Client) claimWSUnsubscribe(ctx context.Context, conn rpctypes.WSRPCConnection) (chan struct{}, error) {
+	for {
+		c.wsMtx.Lock()
+		if err := ctx.Err(); err != nil {
+			c.wsMtx.Unlock()
+			return nil, err
+		}
+		running := c.wsUnsubscribing[conn]
+		if running == nil {
+			done := make(chan struct{})
+			c.wsUnsubscribing[conn] = done
+			c.wsMtx.Unlock()
+			return done, nil
+		}
+		c.wsMtx.Unlock()
+		select {
+		case <-running:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+}
+
+func (c *Client) releaseWSUnsubscribe(conn rpctypes.WSRPCConnection, done chan struct{}) {
+	c.wsMtx.Lock()
+	if c.wsUnsubscribing[conn] == done {
+		delete(c.wsUnsubscribing, conn)
+	}
+	c.wsMtx.Unlock()
+	close(done)
+}
+
+// setWSForwarder records fwd as serving key, retiring the forwarder it replaces.
+func (c *Client) setWSForwarder(key wsKey, fwd *wsForwarder) {
+	c.wsMtx.Lock()
+	forwarders := c.wsForwarders[key.conn]
+	if forwarders == nil {
+		forwarders = make(map[string]*wsForwarder)
+		c.wsForwarders[key.conn] = forwarders
+	}
+	old := forwarders[key.query]
+	forwarders[key.query] = fwd
+	c.wsMtx.Unlock()
+	if old != nil {
+		old.cancel()
+	}
+}
+
+// dropWSForwarder forgets fwd unless a replacement already took its key.
+func (c *Client) dropWSForwarder(key wsKey, fwd *wsForwarder) {
+	c.wsMtx.Lock()
+	defer c.wsMtx.Unlock()
+	forwarders := c.wsForwarders[key.conn]
+	if forwarders[key.query] == fwd {
+		delete(forwarders, key.query)
+		if len(forwarders) == 0 {
+			delete(c.wsForwarders, key.conn)
+		}
+	}
+}
+
+// retireWSForwarder cancels key's forwarder, which then forgets itself.
+func (c *Client) retireWSForwarder(key wsKey) {
+	c.wsMtx.Lock()
+	defer c.wsMtx.Unlock()
+	if fwd := c.wsForwarders[key.conn][key.query]; fwd != nil {
+		fwd.cancel()
+	}
+}
+
+// retireWSForwarders cancels conn's forwarders; each then forgets itself.
+func (c *Client) retireWSForwarders(conn rpctypes.WSRPCConnection) {
+	c.wsMtx.Lock()
+	defer c.wsMtx.Unlock()
+	for _, fwd := range c.wsForwarders[conn] {
+		fwd.cancel()
+	}
 }
 
 // XXX: Copied from rpc/core/env.go
