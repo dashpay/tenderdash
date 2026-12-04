@@ -272,59 +272,94 @@ func TestUnsubscribeAfterStopRejected(t *testing.T) {
 	}
 }
 
-// While a connection's earlier removal is still running, a further unsubscribe
-// neither starts another backend call nor retires forwarders the backend still
-// feeds.
-func TestUnsubscribeWSWhileRemovalPending(t *testing.T) {
+// blockUntilResumed returns a backend call that waits for resume or its
+// context, closing finished on return.
+func blockUntilResumed(resume <-chan struct{}, finished chan<- struct{}) func(mock.Arguments) {
+	return func(args mock.Arguments) {
+		defer close(finished)
+		select {
+		case <-resume:
+		case <-args.Get(0).(context.Context).Done():
+		}
+	}
+}
+
+// A connection's removal still waiting for the upstream writer does not hold
+// up its unsubscribe from another query.
+func TestUnsubscribeWSBesidePendingRemoval(t *testing.T) {
+	c, next, ctx := startWSClient(t)
+	s := newFakeWSSession(ctx, "peer:1")
+	first := subscribeWS(t, c, next, s, 1, queryNewBlock)
+	second := subscribeWS(t, c, next, s, 2, queryTx)
+	resume, finished := make(chan struct{}), make(chan struct{})
+	t.Cleanup(func() { close(resume) }) // runs before the client is stopped
+	next.On("Unsubscribe", mock.Anything, s.remote, queryNewBlock).
+		Run(blockUntilResumed(resume, finished)).Return(nil).Once()
+	next.On("Unsubscribe", mock.Anything, s.remote, queryTx).Return(nil).Once()
+
+	_, err := c.UnsubscribeWS(s.callCtx(3), queryNewBlock)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	requireRetired(t, first)
+
+	_, err = c.UnsubscribeWS(s.callCtx(4), queryTx)
+	require.NoError(t, err)
+	requireRetired(t, second)
+	requireTracked(t, c, 0)
+	select {
+	case <-finished:
+		t.Fatal("the pending removal ended before it was resumed")
+	default:
+	}
+}
+
+// A connection's removals still running are bounded: beyond the bound a further
+// unsubscribe neither starts another backend call nor retires forwarders the
+// backend still feeds.
+func TestUnsubscribeWSPendingRemovalsBounded(t *testing.T) {
 	for _, method := range []string{"Unsubscribe", "UnsubscribeAll"} {
 		t.Run(method, func(t *testing.T) {
 			c, next, ctx := startWSClient(t)
 			s := newFakeWSSession(ctx, "peer:1")
-			first := subscribeWS(t, c, next, s, 1, queryNewBlock)
-			resume := make(chan struct{})
-			finished := make(chan struct{})
-			block := func(args mock.Arguments) {
-				defer close(finished)
-				select {
-				case <-resume:
-				case <-args.Get(0).(context.Context).Done():
-				}
-			}
-			call := func(id int, query string) error {
+			call := func(id int) error {
 				if method == "Unsubscribe" {
-					_, err := c.UnsubscribeWS(s.callCtx(id), query)
+					_, err := c.UnsubscribeWS(s.callCtx(id), queryNewBlock)
 					return err
 				}
 				_, err := c.UnsubscribeAllWS(s.callCtx(id))
 				return err
 			}
-			expect := func(query string) *mock.Call {
+			expect := func() *mock.Call {
 				if method == "Unsubscribe" {
-					return next.On(method, mock.Anything, s.remote, query)
+					return next.On(method, mock.Anything, s.remote, queryNewBlock)
 				}
 				return next.On(method, mock.Anything, s.remote)
 			}
-			expect(queryNewBlock).Run(block).Return(nil).Once()
-
-			require.ErrorIs(t, call(2, queryNewBlock), context.DeadlineExceeded)
-			requireRetired(t, first)
-			second := subscribeWS(t, c, next, s, 3, queryTx)
+			resume := make(chan struct{})
+			pending := make([]chan struct{}, wsConnUnsubscribes)
+			for i := range pending {
+				pending[i] = make(chan struct{})
+				expect().Run(blockUntilResumed(resume, pending[i])).Return(nil).Once()
+				require.ErrorIs(t, call(i+1), context.DeadlineExceeded)
+			}
+			sub := subscribeWS(t, c, next, s, 100, queryNewBlock)
 
 			started := time.Now()
-			require.ErrorIs(t, call(4, queryTx), context.DeadlineExceeded)
+			require.ErrorIs(t, call(101), context.DeadlineExceeded)
 			require.Less(t, time.Since(started), 2*time.Second)
-			requireForwards(t, s, second)
+			requireForwards(t, s, sub)
 			requireTracked(t, c, 1)
 
 			close(resume)
-			select {
-			case <-finished:
-			case <-time.After(5 * time.Second):
-				t.Fatal("pending removal did not finish")
+			for _, finished := range pending {
+				select {
+				case <-finished:
+				case <-time.After(5 * time.Second):
+					t.Fatal("pending removal did not finish")
+				}
 			}
-			expect(queryTx).Return(nil).Once()
-			require.NoError(t, call(5, queryTx))
-			requireRetired(t, second)
+			expect().Return(nil).Once()
+			require.NoError(t, call(102))
+			requireRetired(t, sub)
 			requireTracked(t, c, 0)
 		})
 	}

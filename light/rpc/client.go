@@ -27,6 +27,10 @@ import (
 
 const wsUnsubscribeTimeout = time.Second
 
+// wsConnUnsubscribes bounds the backend unsubscribes a connection runs at once,
+// and so the workers it can leave behind a stalled backend.
+const wsConnUnsubscribes = 4
+
 var errClientNotRunning = errors.New("light client is not running")
 
 // KeyPathFunc builds a merkle path out of the given path and key.
@@ -69,8 +73,15 @@ type Client struct {
 	// connection: connections sharing a remote address (as on a unix socket)
 	// share the backend subscriber, so one must not retire another's forwarder.
 	wsForwarders map[rpctypes.WSRPCConnection]map[string]*wsForwarder
-	// wsUnsubscribing holds, per connection, the end of its running unsubscribe.
-	wsUnsubscribing map[rpctypes.WSRPCConnection]chan struct{}
+	// wsUnsubscribing holds, per connection, its running unsubscribes.
+	wsUnsubscribing map[rpctypes.WSRPCConnection]*wsUnsubscribes
+}
+
+// wsUnsubscribes counts a connection's running unsubscribes; freed is closed
+// and replaced whenever one ends.
+type wsUnsubscribes struct {
+	running int
+	freed   chan struct{}
 }
 
 type wsKey struct {
@@ -123,7 +134,7 @@ func NewClient(logger log.Logger, next rpcclient.Client, lc LightClient, opts ..
 		prt:  merkle.DefaultProofRuntime(),
 
 		wsForwarders:    make(map[rpctypes.WSRPCConnection]map[string]*wsForwarder),
-		wsUnsubscribing: make(map[rpctypes.WSRPCConnection]chan struct{}),
+		wsUnsubscribing: make(map[rpctypes.WSRPCConnection]*wsUnsubscribes),
 	}
 	c.BaseService = *service.NewBaseService(logger, "Client", c)
 	for _, o := range opts {
@@ -801,9 +812,10 @@ func (c *Client) UnsubscribeAllWS(ctx context.Context) (*coretypes.ResultUnsubsc
 // wsUnsubscribeTimeout or until ctx ends; started reports whether call ran. The
 // backend forgets a subscription before sending its upstream removal, so a retry
 // cannot resend it: the call keeps running for the client's lifetime after the
-// caller stops waiting. A connection runs one such call at a time; a later one
-// waits for it within the same bound and otherwise does not start. Before Start
-// the call runs inline; once the client has stopped it fails.
+// caller stops waiting. A connection runs at most wsConnUnsubscribes such calls
+// at a time; a further one waits for one of them within the same bound and
+// otherwise does not start. Before Start the call runs inline; once the client
+// has stopped it fails.
 func (c *Client) unsubscribeWS(
 	ctx context.Context,
 	conn rpctypes.WSRPCConnection,
@@ -820,15 +832,14 @@ func (c *Client) unsubscribeWS(
 		}
 		return true, call(ctx)
 	}
-	var done chan struct{}
 	if conn != nil {
-		if done, err = c.claimWSUnsubscribe(ctx, conn); err != nil {
+		if err = c.claimWSUnsubscribe(ctx, conn); err != nil {
 			return false, err
 		}
 	}
 	release := func() {
-		if done != nil {
-			c.releaseWSUnsubscribe(conn, done)
+		if conn != nil {
+			c.releaseWSUnsubscribe(conn)
 		}
 	}
 	result := make(chan error, 1)
@@ -847,38 +858,45 @@ func (c *Client) unsubscribeWS(
 	}
 }
 
-// claimWSUnsubscribe waits until conn has no unsubscribe running, then records
-// one whose end closes the returned channel.
-func (c *Client) claimWSUnsubscribe(ctx context.Context, conn rpctypes.WSRPCConnection) (chan struct{}, error) {
+// claimWSUnsubscribe waits until conn runs fewer than wsConnUnsubscribes
+// unsubscribes, then records one; releaseWSUnsubscribe ends it.
+func (c *Client) claimWSUnsubscribe(ctx context.Context, conn rpctypes.WSRPCConnection) error {
 	for {
 		c.wsMtx.Lock()
 		if err := ctx.Err(); err != nil {
 			c.wsMtx.Unlock()
-			return nil, err
+			return err
 		}
-		running := c.wsUnsubscribing[conn]
-		if running == nil {
-			done := make(chan struct{})
-			c.wsUnsubscribing[conn] = done
+		u := c.wsUnsubscribing[conn]
+		if u == nil {
+			u = &wsUnsubscribes{freed: make(chan struct{})}
+			c.wsUnsubscribing[conn] = u
+		}
+		if u.running < wsConnUnsubscribes {
+			u.running++
 			c.wsMtx.Unlock()
-			return done, nil
+			return nil
 		}
+		freed := u.freed
 		c.wsMtx.Unlock()
 		select {
-		case <-running:
+		case <-freed:
 		case <-ctx.Done():
-			return nil, ctx.Err()
+			return ctx.Err()
 		}
 	}
 }
 
-func (c *Client) releaseWSUnsubscribe(conn rpctypes.WSRPCConnection, done chan struct{}) {
+func (c *Client) releaseWSUnsubscribe(conn rpctypes.WSRPCConnection) {
 	c.wsMtx.Lock()
-	if c.wsUnsubscribing[conn] == done {
+	defer c.wsMtx.Unlock()
+	u := c.wsUnsubscribing[conn]
+	u.running--
+	close(u.freed)
+	u.freed = make(chan struct{})
+	if u.running == 0 {
 		delete(c.wsUnsubscribing, conn)
 	}
-	c.wsMtx.Unlock()
-	close(done)
 }
 
 // setWSForwarder records fwd as serving key, retiring the forwarder it replaces.
