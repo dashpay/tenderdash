@@ -55,14 +55,16 @@ nodes keep witnesses. They are estimates, not measurements.
 * G3. A node can sync old blocks without downloading or verifying witnesses,
   when its operator chooses to.
 * G4. The identifier of a transaction does not depend on its witness.
-* G5. Chains and transactions that use no witnesses are not affected: same
-  bytes, same hashes.
+* G5. Chains and transactions that use no witnesses are not affected. A chain
+  that does not activate the new rules keeps the same bytes and hashes. After
+  activation, a block without witnesses is encoded and hashed as today, and a
+  chain with a zero witness limit keeps today's limits.
 * G6. Activation on a running chain, without a restart from genesis.
 
 ## Non-goals
 
-* Post-quantum signatures for consensus: votes, commits, vote extensions, core
-  chain locks, the P2P handshake. See [Limitations](#limitations).
+* Making consensus post-quantum. This design changes no signature that
+  consensus or the P2P layer relies on.
 * The signature schemes, the format and the versioning of witnesses. They
   belong to the application.
 * Fee policy for witness bytes.
@@ -76,25 +78,30 @@ Summary of the design. The specification has the exact rules.
   carries two byte strings.** A submitted transaction is a pair `(tx,
   witness)`. Tenderdash interprets neither. The transaction hash stays
   `SHA256(tx)`.
-* **D2. Witnesses travel in a sidecar next to the block.** The block keeps its
-  encoding, its part set and its `BlockID`. The sidecar has its own part set.
+* **D2. Witnesses travel in a sidecar next to the block.** The block is
+  encoded, cut into parts and identified as today, with one optional field
+  more (D3). The sidecar has its own part set.
 * **D3. The block commits to the sidecar with one field**, the sidecar's
-  part-set header. The header and its hash do not change. The encoding of the
-  sidecar is canonical, so the part-set header fixes its content.
+  part-set header. The header gets no new field and is hashed as today. The
+  encoding of the sidecar is canonical, so the part-set header fixes its
+  content.
 * **D4. The proposal carries and signs the same part-set header**, so witness
   parts download together with block parts and are checked on arrival.
 * **D5. Witnesses have their own size limit**, `Block.MaxWitnessBytes`,
-  outside `Block.MaxBytes`. The two together stay below the present maximum
-  block size.
+  outside `Block.MaxBytes`. While witnesses are allowed, the two together stay
+  below the present maximum block size.
 * **D6. Activation is `CONSENSUS_VERSION_3`**, set by the application through
   a consensus parameter update, like versions 1 and 2. The version never goes
   back.
 * **D7. In consensus, every block is processed with its witnesses.** A
   validator needs the valid sidecar to vote and to apply a commit.
 * **D8. Witnesses are omitted only by the operator's choice.** A syncing node
-  validates witnesses unless its operator configured a trust anchor (height
-  and block hash); it may execute proven ancestors of the anchor with
-  `witnesses_omitted`. Peers cannot cause omission.
+  validates witnesses unless its operator configured a trust anchor: a height
+  and the complete block ID of the block at that height, part-set header
+  included. Each ancestor's complete block ID is the `LastBlockID` of its
+  successor. The node may execute the anchor block and its ancestors with
+  `witnesses_omitted` when the block ID rebuilt from the served bytes equals
+  the one so established. Peers cannot cause omission.
 * **D9. The application guarantees that witnesses decide validity and nothing
   else**, and that a block containing an unauthorized transaction is rejected.
 * **D10. The mempool holds one pair per `TxID` and remembers rejected pairs by
@@ -103,7 +110,7 @@ Summary of the design. The specification has the exact rules.
   different witnesses from `PrepareProposal`. One entry may authorize several
   transactions of a block.
 * **D12. Pruning witnesses is a node's local choice**, reported to peers as a
-  witness base.
+  witness base. The witness base is an availability hint, not a promise.
 
 ## Alternatives considered
 
@@ -159,10 +166,9 @@ A node that holds a commit but not the sidecar executes the block without
 witnesses, also in consensus.
 
 Rejected. Whoever can produce a commit decides who receives the sidecar. A
-forged commit, which is exactly what a quantum attacker can produce while
-consensus signatures are classical, would then make honest nodes execute
-unauthorized transactions instead of rejecting the block. Omission is limited
-to history that the operator explicitly trusts (D8).
+forged commit would then make honest nodes execute unauthorized transactions
+instead of rejecting the block. Omission is limited to history that the
+operator explicitly trusts (D8).
 
 ### A6. Raise `Block.MaxBytes` and compress
 
@@ -185,8 +191,8 @@ That is the sidecar, built a second time.
 * Syncing below a trust anchor saves the same share of download and all the
   signature verification.
 * Transaction identifiers are stable.
-* Headers, light clients and state sync are untouched. Chains without
-  witnesses see no change.
+* The header layout, light clients and state sync are untouched. Chains that
+  do not activate the new rules see no change.
 * The signature scheme can change again later without touching Tenderdash.
 
 ### Negative
@@ -196,7 +202,8 @@ That is the sidecar, built a second time.
 * The proposal sign bytes gain an optional field.
 * The application has new obligations (D9). Breaking them makes nodes that
   omit witnesses stop, or diverge silently in results that are not hashed.
-* ABCI, P2P and RPC grow new fields and messages.
+* ABCI, P2P and RPC grow new fields and messages. ABCI messages grow by the
+  sidecar, and the ABCI transports have to carry them.
 * A sidecar can be authenticated only with the bytes of its block, and the
   block hash alone no longer identifies everything the application validated.
 * A node that validates witnesses and falls behind further than its peers
@@ -205,19 +212,12 @@ That is the sidecar, built a second time.
 
 ### Limitations
 
-* **Consensus stays classical.** Commits and vote extensions are BLS threshold
-  signatures produced with Dash Core quorums. Validator sets and core chain
-  locks come from Dash Core, and the P2P handshake is classical too. An
-  attacker able to forge BLS signatures can forge commits and impersonate
-  peers. Nodes that validate witnesses still reject forged transactions then;
-  light clients, state sync and nodes below their trust anchor rely on the
-  commit alone. Moving consensus signatures to a post-quantum scheme is a
-  separate, larger project that involves Dash Core. This design neither
-  blocks nor provides it.
-* **Pruning discards evidence.** A pruned sidecar is the only post-quantum
-  evidence that an old transaction was authorized. History can be re-validated
-  after a break of BLS only from nodes that kept the sidecars. The chain does
-  not guarantee that such nodes exist.
+* **Pruning discards evidence.** A pruned sidecar is the only evidence that an
+  old transaction was authorized. History can be re-validated only from nodes
+  that kept the sidecars. The chain does not guarantee that such nodes exist.
+* **Evidence of an invalid committed block is not guaranteed to survive.** A
+  node reports such a block and stops; keeping the offending bytes is
+  recommended, not required.
 
 ## Rollout
 
@@ -229,14 +229,21 @@ That is the sidecar, built a second time.
    explicitly, the tools that decode protocol messages (`abcidump`, the
    inspect command), separate metrics for sidecar size and witness-part
    latency, and node settings for witness retention and the trust anchor.
+   It also sizes the ABCI transports for the largest request and response
+   the parameters allow. The socket transport limits a whole message to
+   100 MiB (`abci/types/messages.go`). The gRPC server in `abci/server` and
+   the gRPC client set no message size, so grpc-go's 4 MiB default for
+   received messages applies. Tests cover both transports at the limits.
 3. **ABCI bindings** (`rs-tenderdash-abci`). Regenerate with the new fields.
 4. **Application** (Drive). Define the witness format, split state
    transitions, validate witnesses in `CheckTx` and `ProcessProposal`, honour
    `witnesses_omitted`, meet the application requirements.
 5. **Gateways and clients** (DAPI, SDKs). Submit `(tx, witness)`.
-6. **Activation.** After every node runs the new software, a protocol upgrade
-   of the application sets `consensus_version = 3` and a positive
-   `max_witness_bytes`. The application's own upgrade voting should gate it.
+6. **Activation.** After every node runs the new software, and the ABCI
+   transports of every node, the application's end included, carry the
+   messages the new limits allow, a protocol upgrade of the application sets
+   `consensus_version = 3` and a positive `max_witness_bytes`. The
+   application's own upgrade voting should gate it.
 
 Proposed order of implementation in Tenderdash: types, encoding and
 parameters; ABCI and mempool; consensus gossip, the processing rule and commit
