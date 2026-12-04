@@ -232,6 +232,9 @@ sidecars. They differ in `Block.WitnessPartSetHeader` and therefore in
 
 - a cached result of block validation says nothing about the sidecar; sidecar
   validity is established for the exact block each time it is needed;
+- a cached result of the checks on the block alone is reused only for a block
+  with the same `Block.WitnessPartSetHeader`; a key built from the header hash,
+  the header, the last commit and the core chain lock does not ensure this;
 - a `ProcessProposal` result is reused only for the same complete `BlockID`,
   never for the same header hash alone, in consensus and in block sync.
 
@@ -276,13 +279,19 @@ Changes to [Receiving the proposal and block](../consensus/consensus-happy-path.
    `Block.WitnessPartSetHeader` at the proposal's height ([Block](#block))
    before anything is allocated for it. A proposal that fails is invalid,
    like a proposal with an invalid `POLRound`. When a proposal with the field
-   is accepted, the node creates a witness part set from it, unless one for
-   the same header is under way.
-2. A node that holds an assembled block without a matching proposal, because
-   the block is the target of a commit or of a polka, creates the witness
-   part set from `Block.WitnessPartSetHeader`, unless one for the same header
-   is under way. `NewValidBlock` never creates a witness part set: it only
-   tells which witness parts a peer holds.
+   is accepted and the node has verified the proposer's signature on it, the
+   node creates a witness part set from the field, unless one for the same
+   header is under way. A node can also accept a proposal without verifying
+   its signature, when it lacks the proposer's public key and a commit
+   matches the proposal. The commit's `BlockID` does not cover the field, so
+   such a proposal MUST NOT create a witness part set.
+2. A node that holds an assembled block which is the target of a commit or of
+   a polka creates the witness part set from `Block.WitnessPartSetHeader`,
+   unless one for the same header is under way. This covers a node without a
+   matching proposal, and a node whose proposal did not create the set (step
+   1). It announces the new set with `NewValidBlock`, so that peers send,
+   also again, the witness parts it lacks. `NewValidBlock` never creates a
+   witness part set: it only tells which witness parts a peer holds.
 3. When the node holds both the proposal and the assembled block, whichever
    arrived last, the proposal's `witness_part_set_header` must equal
    `Block.WitnessPartSetHeader`, both absent included. If they differ, the
@@ -600,6 +609,19 @@ anchor is configured by default.
   `BlockID.Hash` established for its height. The header of the first block
   above the node's latest block must name that block, by its complete
   `BlockID`, in `LastBlockID`.
+- Headers are fetched with `LightBlockRequest` and `LightBlockResponse` on the
+  [light block channel](../p2p/messages/state-sync.md#channels) of state sync;
+  no message is added. The node uses only the header of a response, and trusts
+  it only through its hash. A peer can serve the light block of a height only
+  once it holds the commit for it in the following block, so a peer whose
+  latest block is at that height cannot, and the node asks another.
+- A node that has applied no block yet has no latest block to connect to. It
+  walks down to the chain's initial height, where the header's `LastBlockID`
+  must be empty.
+- A node whose latest block is at or above the anchor's height has nothing
+  left to omit. If it stores the block at the anchor's height, it compares
+  that block's complete `BlockID` with the anchor, and reports a difference to
+  the operator as an error. Otherwise it ignores the anchor.
 - The node MAY process a block with `witnesses_omitted`, without requesting
   the sidecar, only if the `BlockID` rebuilt from the served block bytes
   equals the one established for its height. Omission therefore applies only
