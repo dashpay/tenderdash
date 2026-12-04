@@ -9,6 +9,7 @@ import (
 
 	"github.com/dashpay/tenderdash/internal/eventbus"
 	"github.com/dashpay/tenderdash/internal/pubsub"
+	"github.com/dashpay/tenderdash/internal/pubsub/query"
 	"github.com/dashpay/tenderdash/libs/log"
 	"github.com/dashpay/tenderdash/types"
 )
@@ -50,4 +51,40 @@ func TestSubscriptionEndedByContextStaysRemoved(t *testing.T) {
 		500*time.Millisecond, 10*time.Millisecond, "the removed subscription came back")
 	_, err = c.Subscribe(context.Background(), subscriber, query)
 	require.NoError(t, err)
+}
+
+// A resubscription whose context ends while it waits for the event bus must
+// not stay on the bus: a removal that ran in the meantime would be undone.
+func TestResubscribeEndedWhileWaitingLeavesNoSubscription(t *testing.T) {
+	const subscriber = "peer:1"
+	bus := eventbus.NewDefault(log.NewNopLogger())
+	require.NoError(t, bus.Start(context.Background()))
+	t.Cleanup(func() { bus.Stop(); bus.Wait() })
+	c := &Local{EventBus: bus, Logger: log.NewNopLogger()}
+	q, err := query.New("tm.event = 'NewBlock'")
+	require.NoError(t, err)
+
+	// An observer still handling an event holds the bus, as indexing does.
+	observing := make(chan struct{})
+	release := make(chan struct{})
+	require.NoError(t, bus.Observe(context.Background(), func(pubsub.Message) error {
+		close(observing)
+		<-release
+		return nil
+	}))
+	require.NoError(t, bus.PublishEventNewBlock(types.EventDataNewBlock{}))
+	<-observing
+
+	subCtx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	result := make(chan eventbus.Subscription, 1)
+	go func() {
+		result <- c.resubscribe(subCtx, pubsub.SubscribeArgs{ClientID: subscriber, Query: q, Limit: 1})
+	}()
+	time.Sleep(100 * time.Millisecond) // let the resubscription queue for the bus
+	cancel()
+	close(release)
+
+	require.Nil(t, <-result)
+	require.Zero(t, bus.NumClientSubscriptions(subscriber))
 }

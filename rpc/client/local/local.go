@@ -296,7 +296,16 @@ func (c *Local) resubscribe(ctx context.Context, subArgs pubsub.SubscribeArgs) e
 		}
 
 		sub, err := c.EventBus.SubscribeWithArgs(ctx, subArgs)
-		if err == nil {
+		if err == nil && ctx.Err() != nil {
+			// Ended while waiting for the bus: a removal that ran meanwhile must hold.
+			if err := c.EventBus.Unsubscribe(context.Background(), pubsub.UnsubscribeArgs{
+				Subscriber: subArgs.ClientID, Query: subArgs.Query,
+			}); err != nil {
+				c.Logger.Debug("failed to remove a resubscription whose context ended",
+					"err", err, "query", subArgs.Query.String())
+			}
+			return nil
+		} else if err == nil {
 			return sub
 		}
 
