@@ -44,8 +44,15 @@ type Envelope struct {
 	// connection left buffered, which a reconnect under the same NodeID would
 	// otherwise let inherit the new connection's standing. Zero on outbound
 	// envelopes and on any path that does not pass through the router's receive.
-	ConnID   uint64
-	delivery *deliveryNotification
+	ConnID     uint64
+	delivery   *deliveryNotification
+	recvCharge *recvCharge // inbound bytes accounted until a reactor takes the envelope
+}
+
+// releaseRecvCharge returns the envelope's inbound byte charge, if any.
+func (e *Envelope) releaseRecvCharge() {
+	e.recvCharge.release()
+	e.recvCharge = nil
 }
 
 type deliveryNotification struct {
@@ -376,6 +383,7 @@ func (iter *channelIterator) Next(ctx context.Context) bool {
 			return false
 		}
 
+		envelope.releaseRecvCharge()
 		iter.current = &envelope
 
 		return true

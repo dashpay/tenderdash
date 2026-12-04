@@ -1032,6 +1032,17 @@ func TestGetRouterConfigWiresMaxIncomingConnectionAttempts(t *testing.T) {
 		"config max-incoming-connection-attempts must flow into RouterOptions")
 }
 
+func TestGetRouterConfigDisablesRecvQueueBytesWithRecvBudget(t *testing.T) {
+	for _, budget := range []int64{0, 1 << 20} {
+		cfg := config.TestConfig()
+		cfg.P2P.RecvBudgetBytes = budget
+		opts, err := getRouterConfig(cfg, nil)
+		require.NoError(t, err)
+		require.Equal(t, budget == 0, opts.RecvQueueBytesDisabled,
+			"recv-budget-bytes = 0 must also disable the per-channel inbound byte caps")
+	}
+}
+
 // TestInitDBsAppliesUnsafeNoFsyncOnlyWhenConfigured pins where the no-fsync
 // policy enters the node: the block store built for the live node follows
 // the config flag, and nothing else. Other tooling that opens the same
