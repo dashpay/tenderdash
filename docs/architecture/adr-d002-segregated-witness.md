@@ -84,7 +84,7 @@ Summary of the design. The specification has the exact rules.
 * **D4. The proposal carries and signs the same part-set header**, so witness
   parts download together with block parts and are checked on arrival.
 * **D5. Witnesses have their own size limit**, `Block.MaxWitnessBytes`,
-  outside `Block.MaxBytes`. The two together never exceed the present maximum
+  outside `Block.MaxBytes`. The two together stay below the present maximum
   block size.
 * **D6. Activation is `CONSENSUS_VERSION_3`**, set by the application through
   a consensus parameter update, like versions 1 and 2. The version never goes
@@ -93,7 +93,7 @@ Summary of the design. The specification has the exact rules.
   validator needs the valid sidecar to vote and to apply a commit.
 * **D8. Witnesses are omitted only by the operator's choice.** A syncing node
   validates witnesses unless its operator configured a trust anchor (height
-  and block hash); below the anchor it may execute committed blocks with
+  and block hash); it may execute proven ancestors of the anchor with
   `witnesses_omitted`. Peers cannot cause omission.
 * **D9. The application guarantees that witnesses decide validity and nothing
   else**, and that a block containing an unauthorized transaction is rejected.
@@ -194,10 +194,14 @@ That is the sidecar, built a second time.
 * Consensus gossip gets a second part set to track per proposal, and commit
   handling a second thing to wait for.
 * The proposal sign bytes gain an optional field.
-* The application has new obligations (D9). Breaking them forks nodes that
-  omit witnesses from nodes that validate them.
+* The application has new obligations (D9). Breaking them makes nodes that
+  omit witnesses stop, or diverge silently in results that are not hashed.
 * ABCI, P2P and RPC grow new fields and messages.
-* A sidecar can be authenticated only with the bytes of its block.
+* A sidecar can be authenticated only with the bytes of its block, and the
+  block hash alone no longer identifies everything the application validated.
+* A node that validates witnesses and falls behind further than its peers
+  keep sidecars needs state sync, an archive peer or a trust anchor to catch
+  up.
 
 ### Limitations
 
@@ -247,6 +251,7 @@ they reach a live network.
 
 * **Q1. Retention window.** How many recent blocks must keep their sidecars,
   and is that a node setting, a fixed protocol value or a consensus parameter?
+  This has to be settled before activation.
 * **Q2. Limits.** The value of `max_witness_bytes` for Dash Platform, and the
   resulting propose timeout.
 * **Q3. Version numbers.** Which of `P2PProtocol` and the ABCI version change
