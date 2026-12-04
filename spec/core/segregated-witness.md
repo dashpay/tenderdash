@@ -10,24 +10,27 @@
 ## Overview
 
 Today a transaction is one opaque byte string. Its signatures and proofs are
-part of that string, so they are hashed into `Header.DataHash`, stored with the
-block for as long as the block is stored, and sent to every node that syncs it.
+part of that string, so they count against the block size limit, are stored
+with the block for as long as the block is stored, and are sent to every node
+that syncs it.
 
 Segregated witness splits what a client submits into two byte strings:
 
-- the **transaction**, which says what to do and is still committed by
-  `Header.DataHash`;
+- the **transaction**, which says what to do and stays in the block;
 - the **witness**, which proves that the transaction is authorized
-  (signatures, public keys, proofs) and is committed by a new header field,
-  `Header.WitnessHash`.
+  (signatures, public keys, proofs).
 
 The witnesses of a block travel and are stored next to the block, in a
-**witness sidecar**, not inside it. A node needs the sidecar to validate a
-proposed block. Once the block is committed, the sidecar is no longer needed to
-follow the chain: a node may delete it, and a node that syncs may skip it.
+**witness sidecar**. The block commits to the sidecar, and validators need it
+to vote. Once the block is committed, a node may delete the sidecar, and a node
+that syncs old blocks may be configured to skip it.
 
 Tenderdash does not interpret either byte string. The application defines the
 split and validates witnesses.
+
+The header, the header hash, `DataHash`, the transaction hash, light blocks and
+state sync do not change. A block without witnesses has the same bytes and the
+same hashes as today.
 
 ## Terms and digests
 
@@ -35,21 +38,12 @@ split and validates witnesses.
 | --- | --- |
 | Transaction (`tx`) | An entry of [`Data.Txs`](./data_structures.md#data). Unchanged. |
 | Witness | Bytes attached to one transaction. May be empty. |
-| `TxID` | `SHA256(tx)`. This is the existing transaction hash (`Tx.Hash`). |
-| `WTxID` | `SHA256(TxID ‖ SHA256(witness))`, a hash of a fixed 64-byte input. |
-| Witness sidecar | The [`WitnessData`](#witnessdata) of one block: one witness per transaction. |
-| Witness root | [MerkleRoot](./encoding.md#merkleroot) of the block's `WTxID` values, in transaction order. |
-
-`TxID` does not depend on the witness. A transaction with an empty witness has
-the same `TxID`, and contributes the same leaf to `DataHash`, as it does today.
-
-`TxID` and `WTxID` identify different things. An implementation MUST NOT use one
-key space for both: a 64-byte transaction can be built so that its `TxID` equals
-the `WTxID` of another pair.
+| `TxID` | `SHA256(tx)`. This is the existing transaction hash (`Tx.Hash`). It does not depend on the witness. |
+| `WTxID` | `SHA256("tenderdash/wtxid" ‖ TxID ‖ SHA256(witness))`. Identifies a transaction together with one witness. Used by the [mempool](#mempool) only. |
+| Witness sidecar | The encoded [`WitnessData`](#witnessdata) of one block: one witness per transaction. |
 
 A block **has a sidecar** when at least one of its transactions has a non-empty
-witness. A block without a sidecar is encoded, hashed and validated exactly as
-before this change.
+witness.
 
 ## Data structures
 
@@ -59,90 +53,120 @@ before this change.
 | --- | --- | --- | --- |
 | witnesses | repeated bytes | Witness of each transaction of the block, in the order of `Data.Txs`. | 1 |
 
-Rules:
+Content rules:
 
-- `len(witnesses) == len(Data.Txs)`; entry `i` belongs to transaction `i`.
-- Entries may be empty, but at least one is not. A block whose witnesses are
-  all empty has no sidecar.
-- The protobuf encoding of `WitnessData` is at most
-  [`Block.MaxWitnessBytes`](#consensusparams) long.
+- `len(witnesses) == len(Data.Txs)`; entry `i` is at the position of
+  transaction `i`.
+- Entries may be empty, but at least one is not.
 
-The encoded sidecar is cut into [parts](./data_structures.md#part) the same
-way a block is ([MakeParts](./encoding.md#makeparts)). The cut is fixed: every
-part is `BlockPartSizeBytes` (64 kB) long except the last. A node rejects a
-witness part of any other size. The sidecar is stored and served as the bytes
-that were committed, not re-encoded.
+Encoding rules. The sidecar is the canonical protobuf encoding of
+`WitnessData`: for each entry in order, the byte `0x0a`, the entry's length as
+a minimal varint, and the entry's bytes, an empty entry included. Nothing else
+is allowed. A node accepts sidecar bytes only if they are identical to the
+canonical encoding of the value they decode to. This makes acceptance
+independent of how lenient a protobuf decoder is, and leaves no room for bytes
+the application never sees.
 
-### Header
+Part rules. Let `L` be the length of the sidecar; `0 < L <= Block.MaxWitnessBytes`.
+The sidecar is cut into [parts](./data_structures.md#part) like a block
+([MakeParts](./encoding.md#makeparts)), and the cut is fixed:
 
-One field is added to the [Header](./data_structures.md#header):
+- `Total = ceil(L / BlockPartSizeBytes)`;
+- every part except the last is exactly `BlockPartSizeBytes` (65,536 bytes)
+  long, and the last is between 1 and `BlockPartSizeBytes` bytes long;
+- for every part, `Proof.Index == Part.Index < Total` and
+  `Proof.Total == Total`.
 
-| Name | Type | Description | Validation | Field Number |
-| --- | --- | --- | --- | --- |
-| WitnessHash | slice of bytes (`[]byte`) | Witness root of the block. | Empty when the block has no sidecar, otherwise of length 32; must equal the witness root computed from the sidecar whenever the sidecar is held. | 18 |
-
-Header hash: when `WitnessHash` is not empty, `cdcEncode(WitnessHash)` is
-appended as the last leaf of the header Merkle tree, after
-`ProposedAppVersion`. When it is empty, no leaf is added. The hash of a header
-without a witness root is therefore unchanged, and the header hash stays a
-function of the header alone: a light client does not need to know the
-consensus version in force.
+A node rejects a witness part that breaks these rules. Consensus and block sync
+therefore derive the same part-set header from the same bytes. A node stores
+and serves the sidecar as the bytes that were committed.
 
 ### Block
 
-One field is added to the [Block](./data_structures.md#block):
+One optional field is added to the [Block](./data_structures.md#block):
 
 | Name | Type | Description | Validation | Field Number |
 | --- | --- | --- | --- | --- |
-| WitnessPartSetHeader | [PartSetHeader](./data_structures.md#partsetheader) | Part count and Merkle root of the parts of the encoded sidecar. | Zero (`Total == 0`, empty `Hash`) exactly when `Header.WitnessHash` is empty. Otherwise `Hash` is of length 32 and `0 < Total <= Block.MaxWitnessBytes / BlockPartSizeBytes + 1`. | 6 |
+| WitnessPartSetHeader | [PartSetHeader](./data_structures.md#partsetheader) | Part count and Merkle root of the parts of the sidecar. | Absent, and not encoded, when the block has no sidecar. Otherwise `Hash` is of length 32 and `0 < Total <= ceil(Block.MaxWitnessBytes / BlockPartSizeBytes)`. | 6 |
 
-`WitnessPartSetHeader` is inside the block, so the block's own part-set header,
-and through it the `BlockID` that validators sign, commits to it. It lets a
-node check each witness part as it arrives. `Header.WitnessHash` is the
-commitment that outlives the transport: it binds each witness to its
-transaction and does not depend on how the sidecar was cut.
+This field is the block's commitment to its witnesses. It is part of the
+encoded block, so the block's own part-set header covers it, and with it the
+`BlockID` that validators sign and the next header's `LastBlockID`.
 
-The sidecar is not part of the block. It is not counted in `Block.MaxBytes` and
-is not covered by `BlockID.PartSetHeader`.
+The sidecar itself is not part of the block. It is not counted in
+`Block.MaxBytes` and its bytes are not covered by `BlockID.PartSetHeader`.
+
+### Proposal
+
+One optional field is added to the
+[Proposal](./data_structures.md#proposal) and to its sign bytes:
+
+| Message | Name | Type | Description | Field Number |
+| --- | --- | --- | --- | --- |
+| `Proposal` | witness_part_set_header | [PartSetHeader](./data_structures.md#partsetheader) | Equal to `Block.WitnessPartSetHeader` of the proposed block. Absent when the block has no sidecar. | 10 |
+| `CanonicalProposal` | witness_part_set_header | `CanonicalPartSetHeader` | The same value, covered by the proposer's signature. Absent, and not encoded, when the block has no sidecar. | 8 |
+
+A proposal for a block without a sidecar has the same sign bytes as today. The
+field lets a node download witness parts and block parts at the same time, and
+check each witness part against a value the proposer signed.
 
 ### ConsensusParams
 
 | Message | Name | Type | Description | Field Number |
 | --- | --- | --- | --- | --- |
-| [BlockParams](./data_structures.md#blockparams) | max_witness_bytes | int64 | Maximum size of the encoded sidecar of one block. `0` forbids witnesses. | 4 |
+| [BlockParams](./data_structures.md#blockparams) | max_witness_bytes | int64 | Maximum length of the sidecar of one block. `0` forbids witnesses. | 4 |
 | [VersionParams](./data_structures.md#versionparams) | `CONSENSUS_VERSION_3` | enum value | Enables the rules on this page. | 3 |
 | `HashedParams` | block_max_witness_bytes | int64 | `Block.MaxWitnessBytes`, hashed into `Header.ConsensusHash`. | 6 |
 
-- `0 <= max_witness_bytes <= MaxBlockSizeBytes` (100 MB).
+- `max_witness_bytes >= 0`.
+- `max_bytes + max_witness_bytes <= MaxBlockSizeBytes` (104,857,600 bytes).
+  A block together with its sidecar is then never larger than a block alone
+  may be today. The limits that are sized for one block keep holding: the
+  ABCI message size, and the memory a node needs for one proposal.
 - `max_witness_bytes > 0` requires `consensus_version >= CONSENSUS_VERSION_3`.
-- A zero `block_max_witness_bytes` is not encoded, so `ConsensusHash` is
-  unchanged while witnesses are forbidden.
+- A zero `block_max_witness_bytes` is not encoded. With every other parameter
+  equal, `ConsensusHash` is the same as without the field.
 - Field number 3 of `BlockParams` is left unused: upstream Tendermint used it
   for `time_iota_ms`.
 
-`Block.MaxBytes` keeps its meaning. The space for transactions
-(`MaxDataBytes`) is reduced by the maximum encoded size of
-`Block.WitnessPartSetHeader`.
+`Block.MaxBytes` keeps its meaning. While `max_witness_bytes > 0`, the space
+for transactions (`MaxDataBytes`) is reduced by 42 bytes, the largest encoding
+of `Block.WitnessPartSetHeader`. While it is zero, `MaxDataBytes` is computed
+as today.
 
 ## Activation
 
-The rules on this page apply to a block at height `H` when the consensus
+The rules on this page apply to the block at height `H` when the consensus
 parameters in force at `H` have
 `Version.ConsensusVersion >= CONSENSUS_VERSION_3`. The application turns them on
-with a consensus parameter update, which takes effect at the next height like
-any other. Witnesses can be included once `Block.MaxWitnessBytes` is also
-positive.
+with a consensus parameter update.
 
-Below `CONSENSUS_VERSION_3`:
+| Height | Parameters in force | Effect |
+| --- | --- | --- |
+| `A` | old | The application returns the update. `Header(A).NextConsensusHash` commits to the new parameters. Block `A` follows the old rules and has no sidecar. |
+| `A + 1` and later | new | The rules on this page apply. Blocks may have sidecars once `Block.MaxWitnessBytes > 0`. |
 
-- a block with a non-empty `Header.WitnessHash` or a non-zero
-  `Block.WitnessPartSetHeader` is invalid;
+- Every validator must run software that implements `CONSENSUS_VERSION_3`
+  before height `A`: block `A` already commits to the new parameters.
+- A node MUST refuse a parameter update to a consensus version it does not
+  implement, and stop. Software released before this rule does not behave
+  that way, which is one more reason to upgrade every node first.
+- Once `CONSENSUS_VERSION_3` is in force, an update to a lower version is
+  invalid. `max_witness_bytes` may be set back to `0`; this forbids witnesses
+  in new blocks and changes nothing about stored ones.
+- A chain may start at `CONSENSUS_VERSION_3` from genesis.
+- Proposer selection and proposer liveness under version 3 are those of
+  version 2.
+- Replay and sync apply to each height the parameters that were in force at
+  that height.
+
+While witnesses are forbidden (`consensus_version < 3` or
+`max_witness_bytes == 0`):
+
+- a block with a `WitnessPartSetHeader`, or a proposal with a
+  `witness_part_set_header`, is invalid;
 - the mempool rejects a transaction that arrives with a non-empty witness;
-- no ABCI request carries a witness, and no node sends or accepts a witness
-  part.
-
-A node whose software does not know `CONSENSUS_VERSION_3` cannot follow the
-chain after activation. Every node must be upgraded first.
+- no ABCI request carries a witness, and no node accepts a witness part.
 
 ## Block validity
 
@@ -151,101 +175,158 @@ These checks are added to the
 
 On the block alone, wherever a block is validated:
 
-1. `Header.WitnessHash` is empty or 32 bytes long.
-2. `Block.WitnessPartSetHeader` is zero exactly when `Header.WitnessHash` is
-   empty, and otherwise is within its bounds.
+1. `Block.WitnessPartSetHeader` is absent, or witnesses are allowed at this
+   height and the field is within its bounds.
 
-On the sidecar, wherever a sidecar is held:
+On the sidecar, wherever a sidecar is validated:
 
-1. Every part passes its Merkle proof against `Block.WitnessPartSetHeader` and
-   has the fixed size.
-2. The assembled bytes are at most `Block.MaxWitnessBytes` long and decode to
-   a `WitnessData`.
+1. Every part passes the [part rules](#witnessdata) and its Merkle proof
+   against `Block.WitnessPartSetHeader`.
+2. The assembled bytes are at most `Block.MaxWitnessBytes` long and are the
+   canonical encoding of a `WitnessData`. The number of entries is checked
+   against `len(Data.Txs)` while decoding, before memory is allocated for
+   them.
 3. `len(witnesses) == len(Data.Txs)`, and at least one witness is not empty.
-4. The witness root equals `Header.WitnessHash`.
 
-A sidecar that passes check 1 and fails check 2, 3 or 4 was built by the
-proposer, so the block is invalid, whichever peer delivered it.
+A sidecar whose parts pass check 1 and which fails check 2 or 3 makes the block
+invalid. No peer is blamed for it: the bytes are the ones the block commits to.
 
-Whether a witness authorizes its transaction is decided by the application in
-[`ProcessProposal`](#processproposal).
+A cached result of block validation says nothing about the sidecar. Sidecar
+validity is established for the exact block, including its
+`WitnessPartSetHeader`, each time it is needed.
+
+Whether the witnesses authorize the transactions is decided by the application
+in [`ProcessProposal`](#processproposal).
 
 ## Consensus
 
-Changes to the [primary flow of a height](../consensus/consensus-happy-path.md).
+Changes to the [consensus protocol](../consensus/consensus.md).
 
 ### Creating the proposal
 
 Changes to [Creating the proposal](../consensus/consensus-happy-path.md#3a-creating-the-proposal-proposer-only):
 
 1. The mempool is reaped within the block's byte and gas budget, as today, and
-   also within `Block.MaxWitnessBytes` for the witnesses.
+   within `Block.MaxWitnessBytes` for the witnesses, counted as they will be
+   encoded in the sidecar.
 2. `PrepareProposal` receives the witnesses and the witness budget, and
    returns one witness with every transaction record
    ([PrepareProposal](#prepareproposal)).
-3. The proposer builds the sidecar from the returned records. If it is not
-   empty, the proposer sets `Header.WitnessHash`, cuts the sidecar into parts
-   and sets `Block.WitnessPartSetHeader`. The block is then cut into parts and
-   the proposal is signed as today; the signed fields do not change.
-4. The proposer sends the `Proposal`, the block parts and the
-   [witness parts](#consensus-channel).
+3. The proposer builds the sidecar from the included records, in their final
+   order. If at least one witness is not empty, it encodes the sidecar, cuts
+   it into parts and sets `Block.WitnessPartSetHeader`. The block is then cut
+   into parts as today.
+4. The proposal carries `witness_part_set_header` and is signed.
+5. The proposer sends the `Proposal`, the block parts and the
+   [witness parts](#consensus-channel). Its own witness parts go through the
+   write-ahead log like its own block parts.
+6. A recorded valid block is proposed again only if the proposer also holds
+   its sidecar (`checkValidBlock`). Otherwise the proposer builds a new block,
+   as it does today when the valid block is not timely.
 
 ### Receiving the proposal
 
 Changes to [Receiving the proposal and block](../consensus/consensus-happy-path.md#4-receiving-the-proposal-and-block):
 
-1. When the block is assembled and has a sidecar, the node creates a witness
-   part set from `Block.WitnessPartSetHeader`.
-2. A witness part is accepted only into that part set. Its Merkle proof is
-   checked on arrival, and an invalid proof is charged to the sender's
-   invalid-proof budget, as for block parts. A witness part that arrives before
-   the block is assembled cannot be checked; it is ignored and the sender is
-   not charged.
-3. When the last witness part arrives, the sidecar is validated
+1. When a proposal with a `witness_part_set_header` is accepted, the node
+   creates a witness part set from it, unless one for the same header is
+   under way.
+2. A witness part is accepted only into a witness part set that is under way.
+   Its Merkle proof and the part rules are checked on arrival. A failure is
+   charged to the sender's invalid-proof budget, as for block parts. A witness
+   part that arrives when no witness part set is under way is dropped, like a
+   block part in the same situation.
+3. When the block is assembled, the proposal's `witness_part_set_header` must
+   equal `Block.WitnessPartSetHeader`, both absent included. If they differ,
+   the proposal is dropped, as it is when the block hash differs. A node that
+   downloads a block for a commit, without a proposal, creates the witness
+   part set from the assembled block.
+4. When the last witness part arrives, the sidecar is validated
    ([Block validity](#block-validity)).
-4. The proposal is complete when, in addition to the present conditions, the
+5. The proposal is complete when, in addition to the present conditions, the
    block has no sidecar or its sidecar is held and valid:
 
    `complete() ≡ Proposal ≠ nil ∧ ProposalBlock ≠ nil ∧ (¬hasSidecar(ProposalBlock) ∨ ProposalWitness ≠ nil) ∧ (Proposal.POLRound < 0 ∨ Prevotes(POLRound).HasTwoThirdsMajority())`
 
-A validator never prevotes or precommits a block with a sidecar unless it holds
-the sidecar and the application accepted the block with its witnesses. A
-proposer that withholds the sidecar gets nil prevotes when the propose timeout
-expires, like a proposer that withholds block parts.
-
-The valid block and the locked block are kept together with their sidecars. A
-block proposed again in a later round is gossiped with its sidecar. As for
-block parts, the round of a witness part is not checked.
-
 `Block.MaxWitnessBytes` adds to the data that must reach validators within the
 propose timeout. The application has to account for it when it sets
 `TimeoutParams` and `SynchronyParams`.
+
+### Processing a block
+
+**Rule.** In consensus, a block that has a sidecar is passed to
+`ProcessProposal` only together with its valid sidecar. Consensus never sets
+[`witnesses_omitted`](#processproposal).
+
+The rule holds on every path that processes a block, not only when a proposal
+completes:
+
+- prevote, including the prevote sent when the propose timeout expires: a
+  block whose sidecar is not held and valid gets a nil prevote;
+- precommit and relock, including for a block that arrived after the node's
+  own prevote;
+- polka processing and vote-extension processing;
+- applying a commit.
+
+A validator therefore never signs a non-nil prevote, a precommit or a vote
+extension for a block with a sidecar unless the application accepted that
+block with its witnesses. A proposer that withholds the sidecar gets nil
+prevotes, like a proposer that withholds block parts.
+
+The arrival of the last valid witness part re-evaluates whatever was waiting
+for the block, exactly as the arrival of the last block part does today,
+including when the node has already prevoted nil.
+
+A sidecar belongs to one block, identified by its `BlockID`. It is kept for as
+long as that block's parts are kept: as the proposal block, the valid block,
+the locked block or the target of a commit. It is discarded with them and never
+attached to another block.
 
 ### Applying a commit
 
 Changes to [Commit handling](../consensus/consensus-commit.md).
 
 A commit is verified against the block as today; the sidecar plays no part in
-that. A node that holds a verified commit and the block, and has not processed
-the block with its witnesses, applies it as follows:
+that. A node applies a committed block that has a sidecar only when it holds
+the valid sidecar. Until then the commit stays parked, as it does today while
+the block is missing, and the node downloads witness parts for the commit's
+block like block parts.
 
-- if it holds the sidecar, it processes the block with the witnesses;
-- otherwise it MAY process the block with
-  [`witnesses_omitted`](#processproposal). It then stores no sidecar for that
-  height.
+A node whose peers cannot supply the sidecar cannot advance through consensus.
+It has to use [block sync](#block-sync).
 
-**Invariant.** Tenderdash sets `witnesses_omitted` only for a block for which it
-holds a verified commit. A block that is not committed is never processed
-without its witnesses.
+For a committed block, a sidecar that matches `Block.WitnessPartSetHeader` and
+is invalid, or a `ProcessProposal` rejection with the witnesses supplied, means
+that the signers committed an invalid block. The node reports it the way it
+reports a committed block that the application rejects today, and stops. It
+MUST NOT process that block with witnesses omitted.
 
-### Write-ahead log
+### Gossip
 
-Witness parts received from peers are logged and replayed like block parts.
+Witness parts are gossiped like block parts. For every peer, a node tracks the
+witness part-set header and the witness parts the peer holds for its current
+target, next to the block part-set header and block parts it tracks today. It
+learns them from the proposals it exchanges with the peer and from
+[`NewValidBlock`](#consensus-channel), refreshes them on the same occasions,
+and serves witness parts from the same sources: the current proposal, the valid
+or locked block, and, for a committed height, the store.
+
+### Write-ahead log and storage
+
+Witness parts, the node's own and those received from peers, are logged and
+replayed like block parts.
+
+When a block is saved, its sidecar and its [witness status](#storage-and-pruning)
+are saved in the same atomic write, before the end of the height is logged.
+After a crash a node can then tell a sidecar that was never stored from one
+that was lost.
 
 ## ABCI
 
 All additions are new protobuf fields, so an application built against the
 earlier ABCI version keeps working until activation, which it controls.
+`witnesses_omitted` is an assertion by Tenderdash on its own application
+connection; it is not a proof.
 
 ### CheckTx
 
@@ -261,85 +342,107 @@ both for `CheckTx_New` and for `CheckTx_Recheck`.
 | Message | Name | Type | Description | Field Number |
 | --- | --- | --- | --- | --- |
 | `RequestPrepareProposal` | witnesses | repeated bytes | Witnesses of `txs`. Either empty, when no transaction has a witness, or one entry per transaction. | 14 |
-| `RequestPrepareProposal` | max_witness_bytes | int64 | Budget for the encoded sidecar of this block. | 15 |
-| `TxRecord` | witness | bytes | Witness to include with this transaction. | 3 |
+| `RequestPrepareProposal` | max_witness_bytes | int64 | Budget for the sidecar of this block. | 15 |
+| `TxRecord` | witness | bytes | Witness to include at this transaction's position. | 3 |
 
 Changes to [`PrepareProposal`](../abci/methods.md#prepareproposal):
 
 - `max_tx_bytes` keeps its meaning and counts transactions only.
 - The sidecar built from the `UNMODIFIED` and `ADDED` records must fit in
-  `max_witness_bytes`. As for `max_tx_bytes`, the request may exceed the
-  budget and the response must not.
+  `max_witness_bytes`. Tenderdash validates this like the other response
+  limits.
 - A record is matched to a mempool transaction by its `tx` bytes alone. The
-  application MAY return a witness that differs from the one it received, for
-  example one proof that replaces many signatures. The mempool entry is not
+  application MAY return a witness that differs from the one it received
+  ([requirement 6](#application-requirements)). The mempool entry is not
   changed.
 - `witness` is ignored in `REMOVED` and `DELAYED` records.
-- The application MUST mark a transaction whose witness is invalid as
-  `REMOVED`.
+- The application MUST mark a transaction that the block's witnesses do not
+  authorize as `REMOVED`.
 
 ### ProcessProposal
 
 | Message | Name | Type | Description | Field Number |
 | --- | --- | --- | --- | --- |
 | `RequestProcessProposal` | witnesses | repeated bytes | Witnesses of `txs`. Either empty or one entry per transaction. | 15 |
-| `RequestProcessProposal` | witnesses_omitted | bool | The block is committed and Tenderdash does not supply its witnesses. | 16 |
+| `RequestProcessProposal` | witnesses_omitted | bool | The block has a sidecar and Tenderdash does not supply it. | 16 |
 
 Changes to [`ProcessProposal`](../abci/methods.md#processproposal):
 
-- With `witnesses_omitted = false`, the application validates every witness.
-  If any witness is invalid it MUST answer `REJECT`.
+- With `witnesses_omitted = false`, the application validates the witnesses.
+  If any transaction is not authorized it MUST answer `REJECT`.
 - With `witnesses_omitted = true`, `witnesses` is empty. The application MUST
   NOT validate witnesses and MUST NOT reject the block for lacking them. It
-  executes the block as if every witness were valid.
+  executes the block as if every transaction were authorized.
+
+Tenderdash sets `witnesses_omitted` only in the two cases defined under
+[Synchronization](#synchronization).
 
 ### FinalizeBlock
 
 `RequestFinalizeBlock.block` is the block without its sidecar. It carries
-`Header.WitnessHash` and `Block.WitnessPartSetHeader`. Witnesses are not sent
-to [`FinalizeBlock`](../abci/methods.md#finalizeblock).
+`Block.WitnessPartSetHeader`. Witnesses are not sent to
+[`FinalizeBlock`](../abci/methods.md#finalizeblock).
 
 ### Application requirements
 
 These are added to the [application requirements](../abci/app-requirements.md).
 
 1. **Witnesses decide validity and nothing else.** For a block the application
-   accepts, every field of `ResponseProcessProposal` is a function of the
-   request without its witnesses and of the last committed state. The app
-   hash, the transaction results, the events and the validator and parameter
-   updates are the same whether the witnesses were validated or omitted.
-2. **An invalid witness invalidates the block.** The application never accepts
-   a block that contains a transaction with an invalid witness, not even with
-   an error code for that transaction. Otherwise a node that executes the
-   block without witnesses could not reproduce the result.
+   accepts, execution is a function of the request without `witnesses` and
+   `witnesses_omitted`, and of the last committed state. This covers every
+   field of `ResponseProcessProposal`, the events included, and the execution
+   context that later calls for the same block rely on: `ExtendVote`,
+   `VerifyVoteExtension` and `FinalizeBlock`.
+2. **An unauthorized transaction invalidates the block.** The application never
+   accepts a block that contains a transaction its witnesses do not authorize,
+   not even with an error code for that transaction. Otherwise a node that
+   executes the block without witnesses could not reproduce the result.
 3. **Anything execution depends on is in the transaction.** If fees depend on
-   the size or kind of the witness, the transaction declares it and the
+   the size or kind of a witness, the transaction declares it and the
    application checks the declaration against the witness when the witness is
    present.
-4. **Witnesses are canonical.** The application SHOULD accept exactly one
-   encoding of a witness for a given transaction and reject padding and unused
-   bytes. Otherwise a relaying node can change a witness, and with it the
-   `WTxID` and the space it takes in a block, without invalidating it.
-5. **A witness is bound to its transaction.** What a witness signs or proves
-   MUST cover the transaction bytes, so that a witness cannot be moved to
-   another transaction.
+4. **Witnesses are not malleable.** The application MUST ensure that nobody
+   without the signing keys can turn a valid witness into a different valid
+   one for the same transaction. That takes strict parsing with no padding and
+   no ignored bytes, and signature checks that exclude equivalent encodings of
+   one signature. Otherwise a relaying node can change a witness, its `WTxID`
+   and the space it takes in a block.
+5. **A witness cannot be reused.** What the witnesses of a block prove MUST
+   cover the bytes of every transaction they authorize, so that a witness
+   cannot authorize any other transaction.
+6. **The meaning of a position belongs to the application.** Tenderdash only
+   requires one entry per transaction. The application decides what the entry
+   at a position authorizes. It MAY let one entry authorize several
+   transactions of the same block, the others having empty entries, as long
+   as requirements 1 to 5 hold for the block as a whole.
 
-A divergence between validated and omitted execution shows up as a different
-app hash on the node that omits witnesses, which stops that node. Applications
-should test both paths against each other.
+A divergence between validated and omitted execution in a hashed result (the
+app hash, the code, data and gas of a transaction result, the validator and
+parameter updates) stops the node that omits witnesses, because the header no
+longer matches. A divergence in events or in other fields that are not hashed
+goes unnoticed. Applications should test both paths against each other and
+compare the complete responses.
 
 ## Mempool
 
 - A mempool entry is a pair `(tx, witness)`. `mempool.max-tx-bytes` limits the
-  sum of their lengths.
-- Deduplication of received pairs is keyed by `WTxID`. A pair that fails
-  `CheckTx` MUST NOT prevent another pair with the same `TxID` and a different
-  witness from being checked. Otherwise anyone could block a transaction by
-  sending it first with a broken witness.
-- The mempool holds at most one entry for a `TxID`. A second pair with the
-  same `TxID` is dropped while the first is held.
+  sum of their lengths, and the pool's total size counts both. The capacity of
+  the mempool channel is computed for one pair of that size.
+- A pair whose witness cannot fit in `Block.MaxWitnessBytes` is not admitted,
+  and is evicted on recheck if the limit shrinks.
+- The mempool holds at most one pair for a `TxID`, and installs it atomically:
+  two pairs with the same `TxID` that are checked at the same time cannot both
+  be admitted.
+- A received pair whose `TxID` is already held is dropped before `CheckTx` is
+  called, and is not remembered.
+- A pair that fails `CheckTx` is remembered by its `WTxID`, in a bounded cache,
+  and only that exact pair is refused later. A pair with the same `TxID` and a
+  different witness is checked on its own. Otherwise anyone could block a
+  transaction by sending it first with a broken witness.
 - When a block is committed, its transactions are removed from the mempool by
-  `TxID`. An implementation MAY refuse to admit a committed `TxID` again.
+  `TxID`, whatever witness the block carried. A committed `TxID` SHOULD be
+  refused afterwards, with a cache keyed by `TxID` that is separate from the
+  `WTxID` cache.
 - Transactions are gossiped with their witnesses
   ([Mempool channel](#mempool-channel)).
 
@@ -347,56 +450,91 @@ should test both paths against each other.
 
 - A node stores the sidecar separately from the block, as the bytes that were
   committed.
-- A node MAY delete sidecars. Its **witness base** is the lowest height from
-  which it keeps them. Deleting a block deletes its sidecar, so the witness
-  base is never below the block store's base.
+- For every stored block that has a sidecar, the node records its **witness
+  status**: `validated`, when this node processed the block with its
+  witnesses, or `omitted`.
+- A node MAY delete sidecars. Deleting one does not change its block, the
+  block's hash or parts, the witness status, or anything a block proves.
+- The **witness base** of a node is the lowest height such that the node holds
+  the sidecar of every block that has one, from that height up to its latest
+  block. Deleting a block deletes its sidecar, so the witness base is never
+  below the block store's base.
 - A node SHOULD keep the sidecars of recent blocks, so that peers a few
-  heights behind can still complete proposals and catch up. The length of that
+  heights behind can still complete proposals and commits. The length of that
   window is an open parameter of this draft.
-- A sidecar above the witness base can be missing, when the node applied that
-  block with witnesses omitted.
-
-Deleting a sidecar does not change the block, its hash, its parts or anything
-a block proves.
 
 ## Synchronization
 
 ### Block sync
 
-A node that syncs chooses, per block, whether to ask for the sidecar
-([messages](#block-sync-channel)).
+By default a node that syncs validates witnesses. For every block that has a
+sidecar it [requests the sidecar](#block-sync-channel) and processes the block
+with its witnesses. If no peer supplies it, the node waits and tries other
+peers. It MUST NOT omit witnesses because peers lack them: peers are not
+trusted to decide what a node validates.
 
-- The block and its commit are verified exactly as today, including the
-  part-set header check on the served block bytes. This does not involve the
-  sidecar.
-- With a sidecar: the node cuts the served bytes into parts, checks the
-  resulting part-set header against `Block.WitnessPartSetHeader`, validates the
-  sidecar ([Block validity](#block-validity)) and processes the block with its
-  witnesses.
-- Without a sidecar: the node processes the block with `witnesses_omitted`.
-  The invariant holds, because block sync applies a block only with its
-  verified commit.
+A node omits witnesses only below a **witness trust anchor**, a height and
+block hash that its operator configured, like the trust height and hash of
+state sync. No anchor is configured by default.
 
-A node that wants to validate every witness syncs from peers whose witness
-base is low enough.
+- For a block at or below the anchor's height the node MAY process the block
+  with `witnesses_omitted`, without requesting the sidecar.
+- The block the node applies at the anchor's height must have the anchor's
+  hash. If it does not, the node stops: the history it applied is not the one
+  its operator trusts.
+- Above the anchor's height the node validates witnesses.
+
+The steps for one block:
+
+1. The block and its commit are verified exactly as today: the part-set
+   header is rebuilt from the served block bytes, and the commit for this
+   height is verified against the validator set of this height for the
+   resulting `BlockID`. This comes before `ProcessProposal` in both modes.
+2. With a sidecar: the node cuts the served sidecar bytes into parts and
+   compares the resulting part-set header with `Block.WitnessPartSetHeader`.
+   If they differ, the peer is faulty, as a peer that serves a wrong block is,
+   and the node asks another. If they match, the node validates the sidecar
+   ([Block validity](#block-validity)) and processes the block with its
+   witnesses. An invalid sidecar or a rejection by the application stops the
+   node, as in [Applying a commit](#applying-a-commit); it never falls back to
+   omitting.
+3. Without a sidecar, below the anchor: the node processes the block with
+   `witnesses_omitted`.
+4. The application's verdict on the commit's vote extensions follows
+   processing, as today.
+
+Sidecars count against block sync's limits for data in flight. A witness
+response that was not requested is refused.
+
+When block sync hands over to consensus, consensus validates every block with
+its witnesses, whatever the anchor.
 
 ### ABCI handshake
 
 When stored blocks are replayed into the application at start-up
 ([ABCI handshake](../consensus/consensus-recovery.md#start-up-abci-handshake)),
-each block is processed with its sidecar if the node holds it, and with
-`witnesses_omitted` otherwise. Every stored block has a commit.
+each block that has a sidecar is processed with the sidecar if the node holds
+it, and with `witnesses_omitted` otherwise. Replay relies on the node's own
+store, as it does today: these are blocks the node already applied, and their
+witness status says how.
+
+A block that was saved and not yet applied was saved together with its sidecar
+([Write-ahead log and storage](#write-ahead-log-and-storage)), so it is
+processed with its witnesses, unless its witness status is `omitted`.
 
 ### State sync
 
-State sync is unchanged. It transfers no blocks and no witnesses.
+State sync is unchanged. It transfers light blocks and application snapshots,
+no block bodies and no witnesses. Blocks below the snapshot are never executed,
+so they have no witness status.
 
 ## P2P messages
 
 ### Consensus channel
 
 A new message on the `DataChannel`, next to
-[BlockPart](../p2p/messages/consensus.md#blockpart):
+[BlockPart](../p2p/messages/consensus.md#blockpart). Its tag is 34 in the P2P
+`Envelope` and 15 in the consensus `Message` that the write-ahead log uses.
 
 **WitnessPart**
 
@@ -404,30 +542,40 @@ A new message on the `DataChannel`, next to
 | --- | --- | --- | --- |
 | height | int64 | Height of the corresponding block. | 1 |
 | round | int32 | Round of the corresponding proposal. | 2 |
-| part | [Part](./data_structures.md#part) | A part of the encoded sidecar. | 3 |
+| part | [Part](./data_structures.md#part) | A part of the sidecar. | 3 |
 
-One field is added to [NewValidBlock](../p2p/messages/consensus.md#newvalidblock):
+As for block parts, the round of a witness part is not checked.
+
+Two fields are added to [NewValidBlock](../p2p/messages/consensus.md#newvalidblock):
 
 | Name | Type | Description | Field Number |
 | --- | --- | --- | --- |
-| witness_parts | BitArray | Witness parts the node holds for this block. Empty when the block has no sidecar or the node does not know yet. | 6 |
-
-A node sends a witness part to a peer only when, as far as it knows, the peer
-holds every part of that block. Catch-up gossip for a committed height serves
-witness parts only at or above the sender's witness base.
+| witness_part_set_header | [PartSetHeader](./data_structures.md#partsetheader) | Witness part-set header of the announced block. Absent when the block has no sidecar or the node does not know it yet. | 6 |
+| witness_parts | BitArray | Witness parts the node holds for that header. Its length must equal `witness_part_set_header.Total`. | 7 |
 
 ### Block sync channel
 
-Fields added to the [block sync messages](../p2p/messages/block-sync.md):
+New messages, with the P2P `Envelope` tags 35, 36 and 37:
 
 | Message | Name | Type | Description | Field Number |
 | --- | --- | --- | --- | --- |
-| `BlockRequest` | with_witness | bool | Ask for the sidecar as well. | 2 |
-| `BlockResponse` | witness | bytes | Encoded sidecar of the block, as committed. Empty when the block has none, when it was not requested or when the peer does not hold it. | 3 |
-| `StatusResponse` | witness_base | int64 | Witness base of the peer. | 3 |
+| `WitnessRequest` | height | int64 | Height of the block whose sidecar is requested. | 1 |
+| `WitnessResponse` | height | int64 | Height of the block. | 1 |
+| `WitnessResponse` | witness | bytes | The sidecar of the block, as committed. Never empty. | 2 |
+| `NoWitnessResponse` | height | int64 | The peer does not hold a sidecar for this height. | 1 |
 
-A peer that does not hold a requested sidecar still answers with the block.
-The requester decides whether to ask another peer or to omit the witnesses.
+A `WitnessResponse` is at most `MaxBlockSizeBytes` long, like a
+`BlockResponse`. The requester knows from the block whether a sidecar exists,
+so it never asks for one that does not.
+
+One field is added to `StatusResponse`:
+
+| Name | Type | Description | Field Number |
+| --- | --- | --- | --- |
+| witness_base | int64 | [Witness base](#storage-and-pruning) of the peer. | 3 |
+
+A peer that advertises a witness base and then answers `NoWitnessResponse` at
+or above it is faulty.
 
 ### Mempool channel
 
@@ -440,51 +588,69 @@ One field is added to [Txs](../p2p/messages/mempool.md#txs):
 ## RPC
 
 Changes to the [RPC](../rpc/README.md). A transaction hash is the `TxID`
-everywhere, as today.
+everywhere, as today. Events and the transaction index are unchanged and do not
+contain witnesses.
 
 | Route | Change |
 | --- | --- |
-| `broadcast_tx_async`, `broadcast_tx_sync`, `broadcast_tx_commit`, `check_tx` | New optional parameter `witness`. |
-| `unconfirmed_txs` | The result lists the witness of each transaction. |
-| `tx` | The result includes the witness when the node holds it. |
-| `block`, `block_by_hash` | Unchanged. They return the block, which carries `witness_hash` and `witness_part_set_header`, without witnesses. |
+| `broadcast_tx` and its deprecated variants, `check_tx` | New optional parameter `witness`. |
+| `unconfirmed_txs`, `unconfirmed_tx` | The result includes the witness of each transaction. |
+| `tx`, `tx_search` | The result includes the witness the transaction was committed with, read from the stored sidecar by height and index. The result distinguishes an empty witness from a sidecar the node does not hold. |
+| `block`, `block_by_hash` | They return the block, which carries `witness_part_set_header`, without witnesses. |
 | `block_witness` (new) | Returns the sidecar of a height, or an error when the node does not hold it. |
-| `status` | The sync information reports the witness base. |
+| `status` | The sync information reports the witness base and the lowest height from which every block has the witness status `validated`. |
 
-Events and the transaction index are unchanged and do not contain witnesses.
+A witness returned over RPC is not authenticated: the proof returned by `tx`
+with `prove = true` covers the transaction only. See
+[Light clients](#light-clients).
 
 ## Light clients
 
-A light client hashes headers with the leaf rule in [Header](#header). Nothing
-else changes: it verifies commits and `DataHash` proofs as today and never
-needs a sidecar. A witness can be proven against `Header.WitnessHash` with a
-Merkle proof of its `WTxID`; this draft defines no RPC for that.
+Light clients are not affected. Headers and their hashes do not change, commits
+and `DataHash` proofs are verified as today, and no sidecar is needed.
+
+A sidecar can be authenticated only with the bytes of its block, through
+`Block.WitnessPartSetHeader`. The header does not commit to witnesses, so there
+is no compact proof that a transaction was committed with a given witness.
 
 ## Security considerations
 
 1. **Validation before voting.** Safety rests on validators validating
-   witnesses before they prevote. The proposal-completeness rule and the
-   invariant in [Applying a commit](#applying-a-commit) keep that unchanged.
-2. **Omitted witnesses trust the commit.** A node that processes a block
-   without witnesses relies on the validator set that signed its commit, as
-   state sync and light clients already do. It no longer detects a committed
-   block that contains an unauthorized transaction.
-3. **The commit is not post-quantum.** Commits are BLS threshold signatures.
-   Witnesses can carry post-quantum signatures, but an attacker who can forge
-   BLS signatures can forge a commit, and a node that omits witnesses then has
-   nothing else to check. Segregated witness makes large signatures affordable;
-   it does not make consensus post-quantum.
-4. **Mempool poisoning.** See the `WTxID` rule in [Mempool](#mempool).
-5. **Witness malleability.** Tenderdash cannot tell a canonical witness from a
+   witnesses before they sign. The rule in
+   [Processing a block](#processing-a-block) covers every path to a signature.
+2. **Consensus never omits.** A node that follows consensus validates every
+   witness, also when a commit arrives before the sidecar. An attacker who
+   withholds the sidecar can delay such a node; it cannot make it execute a
+   transaction without checking its authorization.
+3. **Omission is an operator's decision.** Witnesses are omitted only at or
+   below a trust anchor the operator configured, and on replay of blocks the
+   node itself stored. Peers cannot cause omission. Below the anchor the node
+   relies on the commits alone, as state sync and light clients do, and a
+   fabricated history is detected only at the anchor's height, where the node
+   stops.
+4. **Evidence of an invalid committed block is never discarded.** See
+   [Applying a commit](#applying-a-commit).
+5. **Consensus is not post-quantum.** Witnesses can carry post-quantum
+   signatures. Everything else a node relies on stays classical: commits and
+   vote extensions (BLS threshold signatures), the validator sets and core
+   chain locks that come from Dash Core, light blocks, and the P2P handshake.
+   An attacker who can forge BLS signatures can forge commits and can
+   impersonate peers. A node that validates witnesses still rejects forged
+   transactions in that case; a node below its trust anchor does not. After
+   sidecars are pruned, the post-quantum evidence that old transactions were
+   authorized is gone, and that history can be re-validated only from nodes
+   that kept the sidecars.
+6. **Mempool poisoning.** See the `WTxID` rules in [Mempool](#mempool).
+7. **Witness malleability.** Tenderdash cannot tell a canonical witness from a
    padded one. See application requirement 4.
-6. **Divergent execution.** An application that breaks requirement 1 or 2
+8. **Divergent execution.** An application that breaks requirement 1 or 2
    forks nodes that omit witnesses away from nodes that validate them.
-7. **Availability.** After pruning, a transaction's authorization can be
-   audited only on nodes that kept the sidecar. The chain does not guarantee
-   that such nodes exist.
-8. **Resource bounds.** Witness parts are accepted only for a block that
-   declares a sidecar, are checked against a root that validators sign through
-   the block, and are bounded by `Block.MaxWitnessBytes`.
+9. **Availability.** The chain does not guarantee that anyone keeps old
+   sidecars.
+10. **Resource bounds.** Witness parts are accepted only into a part set whose
+    header the proposer signed or the block commits to. The sidecar is bounded
+    by `Block.MaxWitnessBytes`, and a block with its sidecar by
+    `MaxBlockSizeBytes`.
 
 ## Out of scope
 
@@ -494,3 +660,12 @@ Merkle proof of its `WTxID`; this draft defines no RPC for that.
   belong to the application.
 - Fees and discounts for witness bytes.
 - Proofs that a sidecar is available, such as erasure coding or sampling.
+- A commitment to witnesses in the header, for compact witness proofs.
+
+## Test vectors
+
+To be added with the implementation: `WTxID`; canonical and non-canonical
+sidecar encodings with empty and non-empty entries; sidecars of one part, of
+exactly one full part and of several parts; proposal sign bytes with and
+without `witness_part_set_header`; `ConsensusHash` with a zero and a positive
+`max_witness_bytes`.
