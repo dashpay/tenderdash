@@ -71,6 +71,11 @@ The caps are fixed per channel and do not scale with `recv-budget-bytes`: one
 maximum-size response for block sync, 100 MiB for consensus block parts, 72 MiB
 for consensus votes, and room for two maximum-size messages (at least 16 MiB)
 on every other channel. The node logs each channel's cap when it opens.
+The vote cap is sized for votes carrying `THRESHOLD_RECOVER_RAW` (signature
+request) extensions, which Dash Platform uses. An application whose vote
+extensions are larger, such as `THRESHOLD_RECOVER`, can raise
+`RecvQueueBytes` in the vote channel's descriptor
+(`internal/p2p/channel_params.go`) in its build.
 `recv-budget-bytes = 0` disables the caps as well.
 
 ## v2.0.0
