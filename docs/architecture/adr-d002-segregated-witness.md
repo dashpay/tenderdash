@@ -191,8 +191,8 @@ That is the sidecar, built a second time.
 
 * A node that prunes witnesses stores a fraction of the block data: roughly a
   tenth for the transaction sizes above.
-* Syncing below a trust anchor saves the same share of download and all the
-  signature verification.
+* Syncing below a trust anchor saves the same share of download, less the
+  headers fetched for the anchor, and all the signature verification.
 * Transaction identifiers are stable.
 * The header layout, light clients and state sync are untouched. Chains that
   do not activate the new rules see no change.
@@ -207,6 +207,9 @@ That is the sidecar, built a second time.
   omit witnesses stop, or diverge silently in results that are not hashed.
 * ABCI, P2P and RPC grow new fields and messages. ABCI messages grow by the
   sidecar, and the ABCI transports have to carry them.
+* The headers for a trust anchor come from state sync's light block channel.
+  Each response also carries a commit and a validator set, which block sync
+  discards. This reduces the saving, most for blocks with few witness bytes.
 * A sidecar can be authenticated only with the bytes of its block, and the
   block hash alone no longer identifies everything the application validated.
 * A node that validates witnesses and falls behind further than its peers
@@ -232,6 +235,8 @@ That is the sidecar, built a second time.
    explicitly, the tools that decode protocol messages (`abcidump`, the
    inspect command), separate metrics for sidecar size and witness-part
    latency, and node settings for witness retention and the trust anchor.
+   Block sync obtains the anchor's headers through the state sync reactor,
+   which owns the light block channel.
    It also sizes the ABCI transports for the largest request the consensus
    parameters allow. The parameters do not bound responses; the application
    keeps them, the witness fields of `ResponsePrepareProposal` included,

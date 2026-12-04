@@ -235,6 +235,10 @@ sidecars. They differ in `Block.WitnessPartSetHeader` and therefore in
 - a cached result of the checks on the block alone is reused only for a block
   with the same `Block.WitnessPartSetHeader`; a key built from the header hash,
   the header, the last commit and the core chain lock does not ensure this;
+- the locked block stands in for a committed block only when their complete
+  `BlockID`s match. If header hashes alone were compared, the locked block
+  would replace the downloaded block each time it arrives, and the node could
+  never apply the commit;
 - a `ProcessProposal` result is reused only for the same complete `BlockID`,
   never for the same header hash alone, in consensus and in block sync.
 
