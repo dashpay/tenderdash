@@ -19,6 +19,7 @@ It shall be used to describe protocol semantics, namely the BFT consensus engine
 - [Encoding and Digests](./core/encoding.md)
 - [Core Data Structures](./core/data_structures.md)
 - [State](./core/state.md)
+- [Segregated Witness](./core/segregated-witness.md) (draft, not implemented)
 - [Consensus Protocol](./consensus/consensus.md) (source-derived; see the [consensus index](./consensus/readme.md))
 - [Proposer Selection](./consensus/proposer-selection.md)
 - [Time](./consensus/consensus-alternative-flows.md#proposal-timestamps-and-time-rules) (historical design: [Proposer-Based Timestamps](./consensus/proposer-based-timestamp/README.md))
