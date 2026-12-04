@@ -63,8 +63,8 @@ nodes keep witnesses. They are estimates, not measurements.
 
 ## Non-goals
 
-* Making consensus post-quantum. This design changes no signature that
-  consensus or the P2P layer relies on.
+* Making consensus post-quantum. No signature scheme of consensus or of the
+  P2P layer changes; the sign bytes of a proposal gain one field.
 * The signature schemes, the format and the versioning of witnesses. They
   belong to the application.
 * Fee policy for witness bytes.
@@ -104,6 +104,9 @@ Summary of the design. The specification has the exact rules.
   the one so established. Peers cannot cause omission.
 * **D9. The application guarantees that witnesses decide validity and nothing
   else**, and that a block containing an unauthorized transaction is rejected.
+  Neither the witnesses nor their part-set header affect results, the
+  execution context or vote extensions; the header is an input only to the
+  accept or reject verdict.
 * **D10. The mempool holds one pair per `TxID` and remembers rejected pairs by
   `WTxID`.**
 * **D11. The application assigns meaning to witness positions** and may return
@@ -250,9 +253,10 @@ parameters; ABCI and mempool; consensus gossip, the processing rule and commit
 handling; storage, witness status and pruning; block sync and handshake replay;
 RPC.
 
-A test mode that runs `ProcessProposal` with and without witnesses and
-compares the complete responses would catch applications that break D9 before
-they reach a live network.
+A test mode that runs `ProcessProposal` with and without witnesses, and with
+other valid witnesses for the same header, and compares the complete responses
+and the vote extensions would catch applications that break D9 before they
+reach a live network.
 
 ## Open questions
 
