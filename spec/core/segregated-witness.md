@@ -622,12 +622,13 @@ The steps for one block:
    - **No `Block.WitnessPartSetHeader`.** No sidecar is requested. The block
      is processed as today: `witnesses` is empty and `witnesses_omitted` is
      false.
-   - **A `Block.WitnessPartSetHeader`, and omission is not allowed.** The
-     node requests the sidecar and processes the block with its witnesses,
-     as described in step 3.
-   - **A `Block.WitnessPartSetHeader`, and omission is allowed** by the
-     anchor rule above. No sidecar is requested, and the block is processed
-     with `witnesses_omitted`.
+   - **A `Block.WitnessPartSetHeader`, and the node omits.** The block is the
+     anchor block or a proven ancestor, and the node chose to omit, as the
+     anchor rule above allows. No sidecar is requested, and the block is
+     processed with `witnesses_omitted`.
+   - **A `Block.WitnessPartSetHeader`, in every other case.** The node
+     requests the sidecar and processes the block with its witnesses, as
+     described in step 3. A node may do so below its anchor too.
 3. With a requested sidecar: the node cuts the served sidecar bytes into
    parts and compares the resulting part-set header with
    `Block.WitnessPartSetHeader`. If they differ, the peer is faulty, as a peer
@@ -752,7 +753,7 @@ prune sidecars between its status and a request. A `NoWitnessResponse` is not
 misbehaviour; the requester asks another peer. A witness base below the
 peer's `base` or above its `height` plus one is ignored. What remains
 misbehaviour is serving a sidecar that does not match the block's commitment
-([Block sync](#block-sync), step 2).
+([Block sync](#block-sync), step 3).
 
 ### Mempool channel
 
@@ -802,10 +803,11 @@ is no compact proof that a transaction was committed with a given witness.
    transaction without checking its authorization.
 3. **Omission is an operator's decision.** Witnesses are omitted only for the
    block of a trust anchor the operator configured and its proven ancestors,
-   and on replay of blocks the node itself stored. Peers cannot cause
-   omission, and cannot feed a node blocks outside the anchor's chain without
-   witnesses. For those blocks the node relies on the anchor and on the
-   commits, as state sync and light clients rely on their trusted block.
+   and on handshake replay of blocks the node itself applied before, by their
+   stored witness status. Peers cannot cause omission, and cannot feed a node
+   blocks outside the anchor's chain without witnesses. For the anchor's
+   blocks the node relies on the anchor and on the commits, as state sync and
+   light clients rely on their trusted block.
 4. **An invalid committed block is reported, not applied.** A node that finds
    a committed block invalid because of its witnesses reports it and stops;
    it never omits the witnesses instead. Keeping the offending bytes is a
@@ -813,12 +815,13 @@ is no compact proof that a transaction was committed with a given witness.
    [Applying a commit](#applying-a-commit).
 5. **This page does not make consensus post-quantum.** No signature scheme of
    consensus or of the P2P layer changes; the sign bytes of a proposal gain
-   one field. Light clients and state sync rely on commits. A node that omits
-   witnesses relies on two things: the operator's anchor, a complete
-   `BlockID` linked to its ancestors through `LastBlockID`, and the commits.
-   After sidecars are pruned, the evidence that old transactions were
-   authorized is gone, and that history can be re-validated only from nodes
-   that kept the sidecars.
+   one field. Light clients and state sync rely on commits. Witnesses are
+   omitted on two paths (item 3). In block sync, the node relies on the
+   operator's anchor, a complete `BlockID` linked to its ancestors through
+   `LastBlockID`, and on the commits. On handshake replay, it relies on the
+   witness status it stored for blocks it applied before. After sidecars are
+   pruned, the evidence that old transactions were authorized is gone, and
+   that history can be re-validated only from nodes that kept the sidecars.
 6. **Mempool poisoning.** See the `WTxID` rules in [Mempool](#mempool).
 7. **Witness malleability.** Tenderdash cannot tell a canonical witness from a
    padded one. See application requirement 4.

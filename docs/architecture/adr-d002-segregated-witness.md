@@ -232,11 +232,14 @@ That is the sidecar, built a second time.
    explicitly, the tools that decode protocol messages (`abcidump`, the
    inspect command), separate metrics for sidecar size and witness-part
    latency, and node settings for witness retention and the trust anchor.
-   It also sizes the ABCI transports for the largest request and response
-   the parameters allow. The socket transport limits a whole message to
-   100 MiB (`abci/types/messages.go`). The gRPC server in `abci/server` and
-   the gRPC client set no message size, so grpc-go's 4 MiB default for
-   received messages applies. Tests cover both transports at the limits.
+   It also sizes the ABCI transports for the largest request the consensus
+   parameters allow. The parameters do not bound responses; the application
+   keeps them, the witness fields of `ResponsePrepareProposal` included,
+   within the configured transport limit. The socket transport limits a
+   whole message to 100 MiB (`abci/types/messages.go`). The gRPC server in
+   `abci/server` and the gRPC client set no message size, so grpc-go's 4 MiB
+   default for received messages applies. Tests cover both transports at the
+   limits.
 3. **ABCI bindings** (`rs-tenderdash-abci`). Regenerate with the new fields.
 4. **Application** (Drive). Define the witness format, split state
    transitions, validate witnesses in `CheckTx` and `ProcessProposal`, honour
@@ -244,7 +247,7 @@ That is the sidecar, built a second time.
 5. **Gateways and clients** (DAPI, SDKs). Submit `(tx, witness)`.
 6. **Activation.** After every node runs the new software, and the ABCI
    transports of every node, the application's end included, carry the
-   messages the new limits allow, a protocol upgrade of the application sets
+   requests the new limits allow, a protocol upgrade of the application sets
    `consensus_version = 3` and a positive `max_witness_bytes`. The
    application's own upgrade voting should gate it.
 
