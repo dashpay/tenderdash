@@ -490,9 +490,10 @@ with its witnesses. If no peer supplies it, the node waits and tries other
 peers. It MUST NOT omit witnesses because peers lack them: peers are not
 trusted to decide what a node validates.
 
-A node omits witnesses only below a **witness trust anchor**, a height and
-block hash that its operator configured, like the trust height and hash of
-state sync. No anchor is configured by default.
+A node omits witnesses only for the block of its **witness trust anchor** and
+for that block's ancestors. The anchor is a height and block hash that the
+operator configured, like the trust height and hash of state sync. No anchor is
+configured by default.
 
 - Before it omits any witness, the node establishes the hash of every block
   from its current height up to the anchor. It fetches headers backwards from
@@ -521,7 +522,8 @@ The steps for one block:
    witnesses. An invalid sidecar or a rejection by the application stops the
    node, as in [Applying a commit](#applying-a-commit); it never falls back to
    omitting.
-3. Without a sidecar, below the anchor: the node processes the block with
+3. When the node did not request the sidecar, which it may do only for the
+   anchor block and its proven ancestors: it processes the block with
    `witnesses_omitted`.
 4. The application's verdict on the commit's vote extensions follows
    processing, as today.
@@ -659,10 +661,11 @@ is no compact proof that a transaction was committed with a given witness.
    and light clients rely on their trusted block.
 4. **Evidence of an invalid committed block is never discarded.** See
    [Applying a commit](#applying-a-commit).
-5. **Consensus is not post-quantum.** Witnesses can carry post-quantum
-   signatures. Everything else a node relies on stays classical: commits and
-   vote extensions (BLS threshold signatures), the validator sets and core
-   chain locks that come from Dash Core, light blocks, and the P2P handshake.
+5. **This page does not make consensus post-quantum.** Witnesses can carry
+   post-quantum signatures. Everything else a node relies on stays classical:
+   commits and vote extensions (BLS threshold signatures), the validator sets
+   and core chain locks that come from Dash Core, light blocks, and the P2P
+   handshake.
    An attacker who can forge BLS signatures can forge commits and can
    impersonate peers. A node that validates witnesses still rejects forged
    transactions in that case; a node below its trust anchor does not. After
