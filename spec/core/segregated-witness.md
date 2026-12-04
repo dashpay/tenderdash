@@ -803,8 +803,10 @@ is no compact proof that a transaction was committed with a given witness.
    transaction without checking its authorization.
 3. **Omission is an operator's decision.** Witnesses are omitted only for the
    block of a trust anchor the operator configured and its proven ancestors,
-   and on handshake replay of blocks the node itself applied before, by their
-   stored witness status. Peers cannot cause omission, and cannot feed a node
+   and on handshake replay of blocks from the node's own store, by their
+   stored witness status ([ABCI handshake](#abci-handshake)): blocks the node
+   applied before, and a block it saved with the status `omitted` and has not
+   applied yet. Peers cannot cause omission, and cannot feed a node
    blocks outside the anchor's chain without witnesses. For the anchor's
    blocks the node relies on the anchor and on the commits, as state sync and
    light clients rely on their trusted block.
@@ -819,7 +821,7 @@ is no compact proof that a transaction was committed with a given witness.
    omitted on two paths (item 3). In block sync, the node relies on the
    operator's anchor, a complete `BlockID` linked to its ancestors through
    `LastBlockID`, and on the commits. On handshake replay, it relies on the
-   witness status it stored for blocks it applied before. After sidecars are
+   witness status it stored for its own blocks. After sidecars are
    pruned, the evidence that old transactions were authorized is gone, and
    that history can be re-validated only from nodes that kept the sidecars.
 6. **Mempool poisoning.** See the `WTxID` rules in [Mempool](#mempool).
