@@ -232,17 +232,27 @@ func TestUnsubscribeWithoutConnectionBounded(t *testing.T) {
 	}
 }
 
-// A request already canceled does not start a backend call.
+// A request already canceled does not start a backend call, whether or not the
+// client has started.
 func TestUnsubscribeCanceledBeforeCall(t *testing.T) {
-	c, _, ctx := startWSClient(t)
-	s := newFakeWSSession(ctx, "peer:1")
-	for _, reqCtx := range []context.Context{context.Background(), s.callCtx(1)} {
-		reqCtx, cancel := context.WithCancel(reqCtx)
-		cancel()
-		_, err := c.UnsubscribeWS(reqCtx, queryNewBlock)
-		require.ErrorIs(t, err, context.Canceled)
-		_, err = c.UnsubscribeAllWS(reqCtx)
-		require.ErrorIs(t, err, context.Canceled)
+	for name, newClient := range map[string]func(*testing.T) *Client{
+		"started": func(t *testing.T) *Client { c, _, _ := startWSClient(t); return c },
+		"not started": func(t *testing.T) *Client {
+			return NewClient(log.NewNopLogger(), rpcmock.NewClient(t), nil)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newClient(t)
+			s := newFakeWSSession(context.Background(), "peer:1")
+			for _, reqCtx := range []context.Context{context.Background(), s.callCtx(1)} {
+				reqCtx, cancel := context.WithCancel(reqCtx)
+				cancel()
+				_, err := c.UnsubscribeWS(reqCtx, queryNewBlock)
+				require.ErrorIs(t, err, context.Canceled)
+				_, err = c.UnsubscribeAllWS(reqCtx)
+				require.ErrorIs(t, err, context.Canceled)
+			}
+		})
 	}
 }
 

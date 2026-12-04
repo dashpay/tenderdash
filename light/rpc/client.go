@@ -811,14 +811,14 @@ func (c *Client) unsubscribeWS(
 ) (started bool, err error) {
 	ctx, cancel := context.WithTimeout(ctx, wsUnsubscribeTimeout)
 	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
 	if !c.IsRunning() {
 		if c.Stopping() != nil {
 			return false, errClientNotRunning
 		}
 		return true, call(ctx)
-	}
-	if err := ctx.Err(); err != nil {
-		return false, err
 	}
 	var done chan struct{}
 	if conn != nil {
