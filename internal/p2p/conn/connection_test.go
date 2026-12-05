@@ -1,6 +1,7 @@
 package conn
 
 import (
+	"bytes"
 	"context"
 	"encoding/hex"
 	"errors"
@@ -213,13 +214,17 @@ func TestMConnectionStopsWhenThePeerStopsReading(t *testing.T) {
 		// largeMessage sends more than the write buffer holds, so the socket write
 		// happens inside the packet write rather than in a flush.
 		largeMessage bool
-		// peerPings keeps the last-message time fresh, so only a bounded write can
-		// detect the stalled connection; a silent peer may hit the pong timeout first.
-		peerPings bool
+		// smallMessage is flushed by the flush timer.
+		smallMessage bool
+		// peerPacket, sent repeatedly, keeps the last-message time fresh, so only a
+		// bounded write can detect the stalled connection; a silent peer may hit
+		// the pong timeout first. A ping also makes the connection write a pong.
+		peerPacket proto.Message
 	}{
 		{name: "silent peer"},
-		{name: "peer keeps pinging", peerPings: true},
-		{name: "message larger than the write buffer", largeMessage: true, peerPings: true},
+		{name: "peer keeps pinging", peerPacket: &tmp2p.PacketPing{}},
+		{name: "message larger than the write buffer", largeMessage: true, peerPacket: &tmp2p.PacketPong{}},
+		{name: "message flushed by the flush timer", smallMessage: true, peerPacket: &tmp2p.PacketPong{}},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -232,9 +237,12 @@ func TestMConnectionStopsWhenThePeerStopsReading(t *testing.T) {
 			cfg := DefaultMConnConfig()
 			cfg.PingInterval = 100 * time.Millisecond
 			cfg.PongTimeout = 300 * time.Millisecond
-			if tc.largeMessage {
-				// Neither a ping nor the flush timer may write before the packet does.
+			if tc.largeMessage || tc.smallMessage {
+				// A ping may not write before the packet does.
 				cfg.PingInterval = time.Minute
+			}
+			if tc.largeMessage {
+				// Neither may the flush timer.
 				cfg.FlushThrottle = time.Minute
 			}
 			errorsCh := make(chan interface{}, 1)
@@ -250,7 +258,7 @@ func TestMConnectionStopsWhenThePeerStopsReading(t *testing.T) {
 			require.NoError(t, mconn.Start(ctx))
 			t.Cleanup(waitAll(mconn))
 
-			if tc.peerPings {
+			if tc.peerPacket != nil {
 				go func() {
 					protoWriter := protoio.NewDelimitedWriter(server)
 					ticker := time.NewTicker(cfg.PongTimeout / 6)
@@ -260,7 +268,7 @@ func TestMConnectionStopsWhenThePeerStopsReading(t *testing.T) {
 						case <-ctx.Done():
 							return
 						case <-ticker.C:
-							if _, err := protoWriter.WriteMsg(mustWrapPacket(&tmp2p.PacketPing{})); err != nil {
+							if _, err := protoWriter.WriteMsg(mustWrapPacket(tc.peerPacket)); err != nil {
 								return
 							}
 						}
@@ -270,12 +278,15 @@ func TestMConnectionStopsWhenThePeerStopsReading(t *testing.T) {
 			if tc.largeMessage {
 				require.True(t, mconn.Send(0x01, make([]byte, minWriteBufferSize+4096)))
 			}
+			if tc.smallMessage {
+				require.True(t, mconn.Send(0x01, []byte("ping")))
+			}
 
 			select {
 			case r := <-errorsCh:
 				err, ok := r.(error)
 				require.True(t, ok, "onError got %v", r)
-				if tc.peerPings {
+				if tc.peerPacket != nil {
 					require.ErrorIs(t, err, os.ErrDeadlineExceeded)
 				}
 				require.False(t, mconn.IsRunning())
@@ -326,6 +337,74 @@ func TestMConnectionStopWhileSendingReportsNoError(t *testing.T) {
 
 		require.Nil(t, reported.Load(), "iteration %d", i)
 	}
+}
+
+func TestMConnectionStopDuringBlockedWriteReportsNoError(t *testing.T) {
+	server, client := net.Pipe()
+	t.Cleanup(closeAll(t, client, server))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var logs syncBuffer
+	logger, err := log.NewLogger(log.LogLevelError, &logs)
+	require.NoError(t, err)
+
+	cfg := DefaultMConnConfig()
+	cfg.PingInterval = time.Minute
+	cfg.FlushThrottle = time.Minute
+	var reported atomic.Value
+	chDescs := []*ChannelDescriptor{{ID: 0x01, Priority: 1, SendQueueCapacity: 1}}
+	writing := make(chan struct{})
+	conn := &notifyingWriteConn{Conn: client, writing: writing}
+	mconn := NewMConnection(logger, conn, chDescs,
+		func(context.Context, ChannelID, []byte) {},
+		func(_ context.Context, r interface{}) { reported.Store(r) }, cfg)
+	require.NoError(t, mconn.Start(ctx))
+
+	// The peer does not read, so the packet write blocks once the write buffer is full.
+	require.True(t, mconn.Send(0x01, make([]byte, minWriteBufferSize+4096)))
+	select {
+	case <-writing:
+	case <-time.After(time.Second):
+		t.Fatal("the packet was not written to the connection")
+	}
+
+	mconn.Stop()
+	mconn.Wait()
+
+	require.Nil(t, reported.Load())
+	require.Empty(t, logs.String())
+}
+
+// notifyingWriteConn closes writing on the first write to the connection.
+type notifyingWriteConn struct {
+	net.Conn
+	writing chan struct{}
+	once    sync.Once
+}
+
+func (c *notifyingWriteConn) Write(p []byte) (int, error) {
+	c.once.Do(func() { close(c.writing) })
+	return c.Conn.Write(p)
+}
+
+// syncBuffer is a bytes.Buffer safe for concurrent use by a logger.
+type syncBuffer struct {
+	mtx sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mtx.Lock()
+	defer b.mtx.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mtx.Lock()
+	defer b.mtx.Unlock()
+	return b.buf.String()
 }
 
 func TestMConnectionMultiplePongsInTheBeginning(t *testing.T) {

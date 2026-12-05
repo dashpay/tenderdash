@@ -335,7 +335,6 @@ FOR_LOOP:
 			}
 			_n, err = protoWriter.WriteMsg(mustWrapPacket(&tmp2p.PacketPing{}))
 			if err != nil {
-				c.logger.Error("Failed to send PacketPing", "err", err)
 				break SELECTION
 			}
 			c.sendMonitor.Update(_n)
@@ -346,7 +345,6 @@ FOR_LOOP:
 			}
 			_n, err = protoWriter.WriteMsg(mustWrapPacket(&tmp2p.PacketPong{}))
 			if err != nil {
-				c.logger.Error("Failed to send PacketPong", "err", err)
 				break SELECTION
 			}
 			c.sendMonitor.Update(_n)
@@ -445,8 +443,11 @@ func (c *MConnection) sendPacketMsg(ctx context.Context) bool {
 	// Make & send a PacketMsg from this channel
 	_n, err := leastChannel.writePacketMsgTo(c.bufConnWriter)
 	if err != nil {
-		c.logger.Error("Failed to write PacketMsg", "err", err)
-		c.stopForError(ctx, err)
+		// Stop may close the connection during the write.
+		if ctx.Err() == nil {
+			c.logger.Error("Failed to write PacketMsg", "err", err)
+			c.stopForError(ctx, err)
+		}
 		return true
 	}
 	c.sendMonitor.Update(_n)
