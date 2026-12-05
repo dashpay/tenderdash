@@ -143,9 +143,11 @@ func (o *RouterOptions) Validate() error {
 //
 // Messages on channels with DropOnFullPeerQueue are dropped when a peer queue
 // is full, so one slow peer cannot stall them for other peers. Other outbound
-// sends block.
-// Inbound sends block unless the channel specifies an enqueue timeout.
-// Queues may also prioritize and drop messages.
+// sends wait for room in the peer queue, and inbound sends for room in the
+// channel queue unless the channel specifies an enqueue timeout. The fifo
+// queue has room only while its consumer keeps up; the priority and
+// simple-priority queues keep taking messages and, past their bounds, drop
+// them by priority.
 type Router struct {
 	*service.BaseService
 	logger log.Logger
@@ -240,7 +242,7 @@ func (r *Router) createQueueFactory(ctx context.Context) (func(size int) queue, 
 			if size%2 != 0 {
 				size++
 			}
-			q := newPQScheduler(r.logger, r.metrics, r.lc, r.chDescs, uint(size)/2, uint(size)/2, defaultCapacity, maxLen)
+			q := newPQScheduler(r.metrics, r.lc, r.channelPriority, uint(size)/2, uint(size)/2, defaultCapacity, maxLen)
 			q.start(ctx)
 			return q
 		}, nil
