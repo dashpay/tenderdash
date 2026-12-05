@@ -6,6 +6,7 @@ import (
 	"errors"
 	"io"
 	"net"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -206,6 +207,85 @@ func TestMConnectionWillEventuallyTimeout(t *testing.T) {
 	}
 }
 
+func TestMConnectionStopsWhenThePeerStopsReading(t *testing.T) {
+	testCases := []struct {
+		name string
+		// largeMessage sends more than the write buffer holds, so the socket write
+		// happens inside the packet write rather than in a flush.
+		largeMessage bool
+		// peerPings keeps the last-message time fresh, so only a bounded write can
+		// detect the stalled connection; a silent peer may hit the pong timeout first.
+		peerPings bool
+	}{
+		{name: "silent peer"},
+		{name: "peer keeps pinging", peerPings: true},
+		{name: "message larger than the write buffer", largeMessage: true, peerPings: true},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			server, client := net.Pipe()
+			t.Cleanup(closeAll(t, client, server))
+
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			cfg := DefaultMConnConfig()
+			cfg.PingInterval = 100 * time.Millisecond
+			cfg.PongTimeout = 300 * time.Millisecond
+			if tc.largeMessage {
+				// Neither a ping nor the flush timer may write before the packet does.
+				cfg.PingInterval = time.Minute
+				cfg.FlushThrottle = time.Minute
+			}
+			errorsCh := make(chan interface{}, 1)
+			onError := func(_ context.Context, r interface{}) {
+				select {
+				case errorsCh <- r:
+				default:
+				}
+			}
+			chDescs := []*ChannelDescriptor{{ID: 0x01, Priority: 1, SendQueueCapacity: 1}}
+			mconn := NewMConnection(log.NewNopLogger(), client, chDescs,
+				func(context.Context, ChannelID, []byte) {}, onError, cfg)
+			require.NoError(t, mconn.Start(ctx))
+			t.Cleanup(waitAll(mconn))
+
+			if tc.peerPings {
+				go func() {
+					protoWriter := protoio.NewDelimitedWriter(server)
+					ticker := time.NewTicker(cfg.PongTimeout / 6)
+					defer ticker.Stop()
+					for {
+						select {
+						case <-ctx.Done():
+							return
+						case <-ticker.C:
+							if _, err := protoWriter.WriteMsg(mustWrapPacket(&tmp2p.PacketPing{})); err != nil {
+								return
+							}
+						}
+					}
+				}()
+			}
+			if tc.largeMessage {
+				require.True(t, mconn.Send(0x01, make([]byte, minWriteBufferSize+4096)))
+			}
+
+			select {
+			case r := <-errorsCh:
+				err, ok := r.(error)
+				require.True(t, ok, "onError got %v", r)
+				if tc.peerPings {
+					require.ErrorIs(t, err, os.ErrDeadlineExceeded)
+				}
+				require.False(t, mconn.IsRunning())
+			case <-time.After(4 * cfg.PongTimeout):
+				t.Fatal("connection to a peer that does not read was not stopped")
+			}
+		})
+	}
+}
+
 func TestMConnectionMultiplePongsInTheBeginning(t *testing.T) {
 	server, client := net.Pipe()
 	t.Cleanup(closeAll(t, client, server))
@@ -373,6 +453,18 @@ func TestMConnectionPingPongs(t *testing.T) {
 	// respond with pong
 	_, err = protoWriter.WriteMsg(mustWrapPacket(&tmp2p.PacketPong{}))
 	require.NoError(t, err)
+
+	// Keep answering pings: a peer that stops reading is disconnected.
+	go func() {
+		for {
+			if _, err := protoReader.ReadMsg(&pkt); err != nil {
+				return
+			}
+			if _, err := protoWriter.WriteMsg(mustWrapPacket(&tmp2p.PacketPong{})); err != nil {
+				return
+			}
+		}
+	}()
 
 	pongTimerExpired := (mconn.config.PongTimeout + 20*time.Millisecond) * 4
 	select {

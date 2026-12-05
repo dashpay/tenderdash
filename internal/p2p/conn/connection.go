@@ -240,12 +240,17 @@ func (c *MConnection) String() string {
 	return fmt.Sprintf("MConn{%v}", c.conn.RemoteAddr())
 }
 
-func (c *MConnection) flush() {
-	// c.logger.Trace("Flush", "conn", c)
-	err := c.bufConnWriter.Flush()
-	if err != nil {
-		c.logger.Debug("MConnection flush failed", "err", err)
+// setWriteDeadline bounds the socket writes that follow, so a peer that stops
+// reading cannot block sendRoutine past the pong timeout.
+func (c *MConnection) setWriteDeadline() error {
+	return c.conn.SetWriteDeadline(time.Now().Add(c.config.PongTimeout))
+}
+
+func (c *MConnection) flush() error {
+	if err := c.setWriteDeadline(); err != nil {
+		return err
 	}
+	return c.bufConnWriter.Flush()
 }
 
 // Catch panics, usually caused by remote disconnects.
@@ -319,27 +324,33 @@ FOR_LOOP:
 		case <-c.flushTimer.Ch:
 			// NOTE: flushTimer.Set() must be called every time
 			// something is written to .bufConnWriter.
-			c.flush()
+			err = c.flush()
 		case <-c.chStatsTimer.C:
 			for _, channel := range c.channels {
 				channel.updateStats()
 			}
 		case <-c.pingTimer.C:
+			if err = c.setWriteDeadline(); err != nil {
+				break SELECTION
+			}
 			_n, err = protoWriter.WriteMsg(mustWrapPacket(&tmp2p.PacketPing{}))
 			if err != nil {
 				c.logger.Error("Failed to send PacketPing", "err", err)
 				break SELECTION
 			}
 			c.sendMonitor.Update(_n)
-			c.flush()
+			err = c.flush()
 		case <-c.pong:
+			if err = c.setWriteDeadline(); err != nil {
+				break SELECTION
+			}
 			_n, err = protoWriter.WriteMsg(mustWrapPacket(&tmp2p.PacketPong{}))
 			if err != nil {
 				c.logger.Error("Failed to send PacketPong", "err", err)
 				break SELECTION
 			}
 			c.sendMonitor.Update(_n)
-			c.flush()
+			err = c.flush()
 		case <-ctx.Done():
 			break FOR_LOOP
 		case <-pongTimeout.C:
@@ -366,12 +377,14 @@ FOR_LOOP:
 			err = errors.New("pong timeout")
 		}
 
+		// Stop closes the connection after canceling ctx; the write errors that
+		// follow are not connection failures.
+		if ctx.Err() != nil {
+			break FOR_LOOP
+		}
 		if err != nil {
 			c.logger.Error("Connection failed @ sendRoutine", "conn", c, "err", err)
 			c.stopForError(ctx, err)
-			break FOR_LOOP
-		}
-		if ctx.Err() != nil {
 			break FOR_LOOP
 		}
 	}
@@ -384,6 +397,13 @@ func (c *MConnection) sendSomePacketMsgs(ctx context.Context) bool {
 	// Once we're ready we send more than we asked for,
 	// but amortized it should even out.
 	c.sendMonitor.Limit(c._maxPacketMsgSize, c.config.SendRate, true)
+
+	// Packet writes flush on their own once the write buffer is full.
+	if err := c.setWriteDeadline(); err != nil {
+		c.logger.Error("Failed to set write deadline", "err", err)
+		c.stopForError(ctx, err)
+		return true
+	}
 
 	// Now send some PacketMsgs.
 	for i := 0; i < numBatchPacketMsgs; i++ {
