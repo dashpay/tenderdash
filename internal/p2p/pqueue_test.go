@@ -229,7 +229,7 @@ func TestPQSchedulerUsesPriorityOfChannelOpenedLater(t *testing.T) {
 	for range buffered {
 		enqueuePQ(t, ctx, q, Envelope{ChannelID: 0x01, Message: &testMessage{Value: "buffered"}})
 	}
-	waitPQAdmitted(t, ctx, q)
+	waitPQOutputFull(t, ctx, q)
 	enqueuePQ(t, ctx, q, Envelope{ChannelID: 0x01, Message: &testMessage{Value: "lower priority, larger"}})
 	enqueuePQ(t, ctx, q, Envelope{ChannelID: 0x02, Message: &testMessage{Value: "higher"}})
 	waitPQAdmitted(t, ctx, q)
@@ -269,7 +269,8 @@ func TestPQSchedulerDoesNotDropWhileOutputHasRoom(t *testing.T) {
 	const offered = 15
 	value := strings.Repeat("x", 100)
 	msgSize := uint(proto.Size(&testMessage{Value: value}))
-	// Two envelopes exceed the capacity; the output buffer holds all of them.
+	// Two envelopes exceed the capacity; the output buffer holds all of them,
+	// so admit hands queued ones over instead of dropping.
 	q := newTestPQScheduler(ctx, NopMetrics(), offered+1, msgSize*3/2, 64)
 	defer q.close()
 
@@ -381,6 +382,18 @@ func waitPQAdmitted(t *testing.T, ctx context.Context, q *pqScheduler) {
 	case <-marker.accepted:
 	case <-ctx.Done():
 		t.Fatal("queue stopped admitting input while its consumer was idle")
+	}
+}
+
+// waitPQOutputFull returns once the scheduler has filled its output buffer.
+func waitPQOutputFull(t *testing.T, ctx context.Context, q *pqScheduler) {
+	t.Helper()
+	for len(q.dequeueCh) < cap(q.dequeueCh) {
+		select {
+		case <-ctx.Done():
+			t.Fatal("queue did not fill its output buffer")
+		case <-time.After(time.Millisecond):
+		}
 	}
 }
 

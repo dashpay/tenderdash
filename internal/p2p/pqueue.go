@@ -26,8 +26,7 @@ type pqEnvelope struct {
 // priorityQueue defines a type alias for a priority queue implementation.
 type priorityQueue []*pqEnvelope
 
-func (pq priorityQueue) get(i int) *pqEnvelope { return pq[i] }
-func (pq priorityQueue) Len() int              { return len(pq) }
+func (pq priorityQueue) Len() int { return len(pq) }
 
 func (pq priorityQueue) Less(i, j int) bool {
 	// if both elements have the same priority, prioritize based
@@ -133,10 +132,10 @@ func (s *pqScheduler) dequeue() <-chan Envelope  { return s.dequeueCh }
 func (s *pqScheduler) close()                    { s.closeFn() }
 func (s *pqScheduler) closed() <-chan struct{}   { return s.done }
 
-// process admits incoming Envelopes and hands queued ones to dequeueCh while
-// it has room, so a consumer that stops reading never blocks the producer. If
-// there is sufficient capacity, an incoming Envelope is enqueued; otherwise,
-// lower priority Envelopes are dropped to make room for it. If there isn't
+// process admits incoming Envelopes and hands queued ones to dequeueCh, so a
+// consumer that stops reading never blocks the producer. If there is
+// sufficient capacity, an incoming Envelope is enqueued; otherwise, lower
+// priority Envelopes are dropped to make room for it. If there isn't
 // sufficient capacity at lower priorities for the incoming Envelope, it is
 // dropped. Envelopes still held when the scheduler stops are released.
 func (s *pqScheduler) process(ctx context.Context) {
@@ -144,9 +143,6 @@ func (s *pqScheduler) process(ctx context.Context) {
 	defer s.release()
 
 	for {
-		for s.handoff() {
-		}
-
 		// Sending on a nil channel blocks forever, so the send case stays disabled
 		// while the queue is empty.
 		var out chan<- Envelope
@@ -191,8 +187,7 @@ func (s *pqScheduler) admit(e Envelope) {
 			}
 		}
 		if !s.fits(pqEnv.size, lowerSize, lowerLen) {
-			s.metrics.PeerQueueDroppedMsgs.With("ch_id", strconv.Itoa(int(e.ChannelID))).Add(1)
-			e.NotifyDelivery()
+			s.drop(pqEnv)
 			return
 		}
 		for i := len(s.priorities) - 1; i >= 0 && s.priorities[i] < pqEnv.priority; i-- {

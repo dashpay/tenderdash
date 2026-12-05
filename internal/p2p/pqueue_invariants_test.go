@@ -79,7 +79,7 @@ func TestPQSchedulerAdmitInvariants(t *testing.T) {
 				}
 				continue
 			}
-			needed := len(lost) == 0
+			var last *pqEnvelope
 			for _, l := range lost {
 				require.Less(t, l.priority, incoming, "seed %d: dropped an envelope of equal or higher priority", seed)
 				for _, held := range after {
@@ -89,11 +89,17 @@ func TestPQSchedulerAdmitInvariants(t *testing.T) {
 							"seed %d: dropped an envelope before a lower-priority or older one", seed)
 					}
 				}
-				if s.size+l.size > capacity || s.length+1 > maxLen {
-					needed = true
+				if last == nil || l.priority > last.priority ||
+					l.priority == last.priority && arrival[l.msg()] > arrival[last.msg()] {
+					last = l
 				}
 			}
-			require.True(t, needed, "seed %d: dropped more than needed", seed)
+			// Drops go lowest priority and oldest first, so the last one dropped
+			// must have been needed: keeping it would exceed a limit.
+			if last != nil {
+				require.True(t, s.size+last.size > capacity || s.length+1 > maxLen,
+					"seed %d: dropped more than needed", seed)
+			}
 		}
 	}
 }
