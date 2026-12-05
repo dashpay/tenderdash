@@ -235,10 +235,12 @@ func (r *Router) createQueueFactory(ctx context.Context) (func(size int) queue, 
 
 	case queueTypePriority:
 		return func(size int) queue {
+			// Holds no more envelopes than a simple priority queue of this size.
+			maxLen := size * simpleQueueCapacityMultiplier
 			if size%2 != 0 {
 				size++
 			}
-			q := newPQScheduler(r.logger, r.metrics, r.lc, r.chDescs, uint(size)/2, uint(size)/2, defaultCapacity)
+			q := newPQScheduler(r.logger, r.metrics, r.lc, r.chDescs, uint(size)/2, uint(size)/2, defaultCapacity, maxLen)
 			q.start(ctx)
 			return q
 		}, nil

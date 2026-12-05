@@ -156,3 +156,65 @@ func TestRouterOtherChannelsKeepPeerQueueBackpressure(t *testing.T) {
 		})
 	}
 }
+
+func TestRouterPriorityQueueBacklogDoesNotBlockOtherPeers(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	const slow, healthy types.NodeID = "slow", "healthy"
+	const chID = ConsensusDataChannel
+	chDesc := ConsensusChannelDescriptors()[chID]
+	require.False(t, chDesc.DropOnFullPeerQueue)
+	router := &Router{
+		logger:  log.NewNopLogger(),
+		metrics: NopMetrics(),
+		lc:      newMetricsLabelCache(),
+		options: RouterOptions{QueueType: queueTypePriority},
+		chDescs: map[ChannelID]*ChannelDescriptor{chID: chDesc},
+	}
+	require.NoError(t, router.setupQueueFactory(ctx))
+	slowQueue, healthyQueue := router.queueFactory(queueBufferDefault), router.queueFactory(queueBufferDefault)
+	defer slowQueue.close()
+	defer healthyQueue.close()
+	router.peerQueues = map[types.NodeID]queue{slow: slowQueue, healthy: healthyQueue}
+	router.peerChannels = map[types.NodeID]ChannelIDSet{slow: {chID: {}}, healthy: {chID: {}}}
+
+	// More than the peer queue's buffers hold, and fewer than it may retain.
+	const backlog = 4 * queueBufferDefault
+	out := make(chan Envelope, backlog+1)
+	for i := range backlog {
+		out <- Envelope{To: slow, Message: &tmcons.BlockPart{Height: int64(i)}}
+	}
+	out <- Envelope{To: healthy, Message: &tmcons.BlockPart{Height: backlog}}
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		router.routeChannel(ctx, chDesc, out, nil)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-stopped:
+		case <-time.After(time.Second):
+			t.Error("router did not stop")
+		}
+	})
+
+	select {
+	case envelope := <-healthyQueue.dequeue():
+		require.Equal(t, int64(backlog), envelope.Message.(*tmcons.BlockPart).Height)
+	case <-ctx.Done():
+		t.Fatal("a backlog for one peer blocked delivery to another peer")
+	}
+	// The backlog is retained for the peer that has yet to drain it.
+	want, got := make([]int64, 0, backlog), make([]int64, 0, backlog)
+	for i := range backlog {
+		want = append(want, int64(i))
+		select {
+		case envelope := <-slowQueue.dequeue():
+			got = append(got, envelope.Message.(*tmcons.BlockPart).Height)
+		case <-ctx.Done():
+			t.Fatalf("retained %d of %d backlog envelopes", i, backlog)
+		}
+	}
+	require.ElementsMatch(t, want, got)
+}
