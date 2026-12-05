@@ -400,8 +400,11 @@ func (c *MConnection) sendSomePacketMsgs(ctx context.Context) bool {
 
 	// Packet writes flush on their own once the write buffer is full.
 	if err := c.setWriteDeadline(); err != nil {
-		c.logger.Error("Failed to set write deadline", "err", err)
-		c.stopForError(ctx, err)
+		// Stop may close the connection while Limit waits.
+		if ctx.Err() == nil {
+			c.logger.Error("Failed to set write deadline", "err", err)
+			c.stopForError(ctx, err)
+		}
 		return true
 	}
 

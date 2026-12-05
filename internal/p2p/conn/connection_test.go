@@ -286,6 +286,48 @@ func TestMConnectionStopsWhenThePeerStopsReading(t *testing.T) {
 	}
 }
 
+func TestMConnectionStopWhileSendingReportsNoError(t *testing.T) {
+	// Stop lands at a different point of the send loop in each iteration,
+	// including while the send rate limit holds it.
+	for i := 0; i < 10; i++ {
+		server, client := net.Pipe()
+		go func() { _, _ = io.Copy(io.Discard, server) }()
+
+		ctx, cancel := context.WithCancel(context.Background())
+		cfg := DefaultMConnConfig()
+		cfg.SendRate = 2000
+		chDescs := []*ChannelDescriptor{{ID: 0x01, Priority: 1, SendQueueCapacity: 100}}
+		var reported atomic.Value
+		mconn := NewMConnection(log.NewNopLogger(), client, chDescs,
+			func(context.Context, ChannelID, []byte) {},
+			func(_ context.Context, r interface{}) { reported.Store(r) }, cfg)
+		require.NoError(t, mconn.Start(ctx))
+
+		stopSend := make(chan struct{})
+		sendDone := make(chan struct{})
+		go func() {
+			defer close(sendDone)
+			for {
+				select {
+				case <-stopSend:
+					return
+				default:
+					mconn.Send(0x01, make([]byte, 1000))
+				}
+			}
+		}()
+		time.Sleep(time.Duration(100+i*13) * time.Millisecond)
+		mconn.Stop()
+		mconn.Wait()
+		close(stopSend)
+		<-sendDone
+		cancel()
+		_ = server.Close()
+
+		require.Nil(t, reported.Load(), "iteration %d", i)
+	}
+}
+
 func TestMConnectionMultiplePongsInTheBeginning(t *testing.T) {
 	server, client := net.Pipe()
 	t.Cleanup(closeAll(t, client, server))
