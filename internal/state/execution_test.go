@@ -347,6 +347,7 @@ func TestProcessProposalMalformedResponse(t *testing.T) {
 		"app hash size":   func(r *abci.ResponseProcessProposal) { r.AppHash = r.AppHash[1:] },
 		"tx result count": func(r *abci.ResponseProcessProposal) { r.TxResults = r.TxResults[1:] },
 		"unknown status":  func(r *abci.ResponseProcessProposal) { r.Status = abci.ResponseProcessProposal_UNKNOWN },
+		"rejected":        func(r *abci.ResponseProcessProposal) { r.Status = abci.ResponseProcessProposal_REJECT },
 		"undefined status": func(r *abci.ResponseProcessProposal) {
 			r.Status = abci.ResponseProcessProposal_ProposalStatus(7)
 		},
@@ -359,6 +360,9 @@ func TestProcessProposalMalformedResponse(t *testing.T) {
 	}
 	// The error keeps the cause reported by the failed check.
 	causes := map[string]string{
+		"app hash size":           "has wrong size",
+		"tx result count":         "tx results when there are",
+		"unknown status":          "status UNKNOWN",
 		"undefined status":        "status 7",
 		"consensus params update": "block.MaxBytes must be greater than 0",
 		"validator set update":    "without a threshold public key",
@@ -392,10 +396,14 @@ func TestProcessProposalMalformedResponse(t *testing.T) {
 				require.NoError(t, err)
 				return
 			}
-			require.ErrorIs(t, err, sm.ErrMalformedResponse)
-			if cause, ok := causes[name]; ok {
-				require.ErrorContains(t, err, cause)
+			if name == "rejected" {
+				require.ErrorIs(t, err, sm.ErrBlockRejected)
+				require.NotErrorIs(t, err, sm.ErrMalformedResponse)
+				return
 			}
+			require.ErrorIs(t, err, sm.ErrMalformedResponse)
+			require.Contains(t, causes, name)
+			require.ErrorContains(t, err, causes[name])
 		})
 	}
 }
