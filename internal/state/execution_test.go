@@ -357,6 +357,12 @@ func TestProcessProposalMalformedResponse(t *testing.T) {
 			r.ValidatorSetUpdate = &abci.ValidatorSetUpdate{ValidatorUpdates: []abci.ValidatorUpdate{{Power: 100}}}
 		},
 	}
+	// The error keeps the cause reported by the failed check.
+	causes := map[string]string{
+		"undefined status":        "status 7",
+		"consensus params update": "block.MaxBytes must be greater than 0",
+		"validator set update":    "without a threshold public key",
+	}
 	for name, malform := range testCases {
 		t.Run(name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -387,6 +393,9 @@ func TestProcessProposalMalformedResponse(t *testing.T) {
 				return
 			}
 			require.ErrorIs(t, err, sm.ErrMalformedResponse)
+			if cause, ok := causes[name]; ok {
+				require.ErrorContains(t, err, cause)
+			}
 		})
 	}
 }
