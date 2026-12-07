@@ -29,6 +29,9 @@ message BlockParams {
   // Max gas per block.
   // Note: must be greater or equal to -1
   int64 max_gas = 2;
+  // Upstream Tendermint used field 3 for time_iota_ms.
+  reserved 3;
+  reserved "time_iota_ms";
   // Max length of the segregated witness sidecar of one block, in bytes.
   // 0 forbids witnesses. Draft, not implemented yet; see
   // spec/consensus/consensus-params-commitment.md.
