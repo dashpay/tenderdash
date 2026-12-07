@@ -424,8 +424,9 @@ connection; it is not a proof.
 | --- | --- | --- | --- | --- |
 | `RequestCheckTx` | witness | bytes | Witness of the transaction. Empty if it has none. | 3 |
 
-The application validates the witness in [`CheckTx`](../abci/methods.md#checktx),
-both for `CheckTx_New` and for `CheckTx_Recheck`.
+The application validates the witness in [`CheckTx`](../abci/methods.md#checktx)
+for `CheckTx_New`. Tenderdash passes the witness with `CheckTx_Recheck` too;
+whether the application verifies it again is the application's choice.
 
 ### PrepareProposal
 
