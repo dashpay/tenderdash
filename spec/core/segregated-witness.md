@@ -173,7 +173,9 @@ Responses are not bounded by `Block.MaxBytes` or `Block.MaxWitnessBytes`: data
 that only a response carries, such as events and transaction results, has no
 limit in the parameters. Witnesses appear in a response only in the records of
 `ResponsePrepareProposal`. The application keeps its responses within the
-limit of the transport, as it has to today.
+limit of the transport, as it has to today. A proposer's
+`ResponsePrepareProposal` carries every transaction and witness of the block,
+so the transport has to carry it at the parameters in force as well.
 
 ## Activation
 
@@ -1023,7 +1025,7 @@ sidecar encodings with empty and non-empty entries; sidecars of one part, of
 exactly one full part and of several parts; proposal sign bytes with and
 without `witness_part_set_header`; `HashedParamsV2` with a zero and a
 positive `max_witness_bytes` and `witness_retention`; a
-`RequestProcessProposal` at the size limits; a witness part whose proof holds
+`RequestProcessProposal` and a `ResponsePrepareProposal` at the size limits; a witness part whose proof holds
 and whose length breaks the cut; a witness part whose
 Merkle proof holds with a `Proof.Total` that differs from the header's
 `Total`; a trust anchor whose hash matches the served block and whose
