@@ -756,8 +756,9 @@ enum ProposalStatus {
 
 * **Usage**:
 * Used within the [ProcessProposal](#processproposal) response.
-    * If `Status` is `UNKNOWN`, a problem happened in the Application. Tenderdash will assume the application is faulty and crash.
-      A value not listed in the enum is treated the same way.
+    * If `Status` is `UNKNOWN`, or a value not listed in the enum, a problem happened in the Application.
+      On the prevote path, and where Tenderdash must process the block to commit it, Tenderdash assumes
+      the application is faulty and crashes. See [ProcessProposal](#processproposal) for each call path.
     * If `Status` is `ACCEPT`, the application finds the proposal valid. Tenderdash still validates
       the returned execution results. On the prevote path, results that disagree with the block give a
       nil prevote, and malformed results (wrong app hash size, transaction results not matching the
