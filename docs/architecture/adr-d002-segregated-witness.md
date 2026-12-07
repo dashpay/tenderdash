@@ -308,9 +308,10 @@ signature scheme that is not deterministic.
    transports of every node, the application's end included, carry the
    requests the new limits allow, a protocol upgrade of the application sets
    `consensus_version = 3`, a positive `max_witness_bytes` and a positive
-   `witness_retention`, in an update that supplies every parameter group as
-   the full commitment requires. The application's own upgrade voting should
-   gate it.
+   `witness_retention`, in an update that satisfies the activation rule of
+   the full commitment ([#1593](https://github.com/dashpay/tenderdash/pull/1593)): all seven parameter groups and every duration
+   field. Later updates may be partial. The application's own upgrade voting
+   should gate it.
 
 Proposed order of implementation in Tenderdash: types, encoding and
 parameters; ABCI and mempool; consensus gossip, the processing rule and commit

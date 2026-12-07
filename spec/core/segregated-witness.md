@@ -201,9 +201,14 @@ The specification of the full parameter commitment calls these two heights
   Same-block randomness
   ([#1583](https://github.com/dashpay/tenderdash/pull/1583)) is not part of
   it; it is planned for `CONSENSUS_VERSION_4`.
-  The update returned by block `A` follows the activation rules of the full
-  commitment: it supplies every parameter group, the block group with
-  `max_witness_bytes` and `witness_retention`.
+  The update returned by block `A` raises the consensus version to 3 and MUST
+  satisfy the activation rule of the full commitment ([#1593](https://github.com/dashpay/tenderdash/pull/1593), "Activation and
+  ordinary updates"): it supplies all seven parameter groups and every
+  duration field, and Tenderdash rejects an incomplete one. Its block group
+  carries `max_witness_bytes` and `witness_retention`. Later updates may be
+  partial: they are merged into the last complete parameters, and the
+  complete result is hashed. A block group present in any update still
+  replaces all four of its fields.
 - Every validator must run software that implements `CONSENSUS_VERSION_3`
   before height `A`: block `A` already commits to the new parameters.
 - A node MUST refuse a parameter update to a consensus version it does not
