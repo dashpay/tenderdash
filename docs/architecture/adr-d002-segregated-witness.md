@@ -94,9 +94,11 @@ Summary of the design. The specification has the exact rules.
 * **D6. Activation is `CONSENSUS_VERSION_3`**, set by the application through
   a consensus parameter update, like versions 1 and 2. The version never goes
   back. It is one hard fork with the full consensus parameter commitment
-  ([#1593](https://github.com/dashpay/tenderdash/pull/1593)) and same-block
-  randomness ([#1583](https://github.com/dashpay/tenderdash/pull/1583)), and
-  the new block parameters are fields of that commitment's `HashedParamsV2`.
+  ([#1593](https://github.com/dashpay/tenderdash/pull/1593)), and the new
+  block parameters are fields of that commitment's `HashedParamsV2`.
+  Same-block randomness
+  ([#1583](https://github.com/dashpay/tenderdash/pull/1583)) follows at
+  `CONSENSUS_VERSION_4`.
 * **D7. In consensus, every block is processed with its witnesses.** A
   validator needs the valid sidecar to vote and to apply a commit.
 * **D8. Witnesses are omitted only by the operator's choice.** A syncing node
@@ -267,8 +269,7 @@ signature scheme that is not deterministic.
 1. **Tenderdash, before activation is possible.** Release the rule that a node
    refuses a parameter update to a consensus version it does not implement.
 2. **Tenderdash.** Implement the specification behind `CONSENSUS_VERSION_3`,
-   together with the full parameter commitment and same-block randomness that
-   activate with it.
+   together with the full parameter commitment that activates with it.
    This includes the reference applications (kvstore, the end-to-end test
    application), which must either support witnesses or reject them
    explicitly, the tools that decode protocol messages (`abcidump`, the

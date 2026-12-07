@@ -3,9 +3,7 @@
 > **Status: draft, not implemented.** This page specifies protocol changes
 > proposed for `CONSENSUS_VERSION_3`, the hard fork that also activates the
 > full consensus parameter commitment
-> ([#1593](https://github.com/dashpay/tenderdash/pull/1593)) and
-> same-block randomness
-> ([#1583](https://github.com/dashpay/tenderdash/pull/1583)). No released
+> ([#1593](https://github.com/dashpay/tenderdash/pull/1593)). No released
 > version implements them. Until they are implemented, the other pages of
 > this specification describe the protocol in force and do not mention
 > witnesses. The rationale, the rejected
@@ -131,7 +129,7 @@ witness part against a value the proposer signed.
 | --- | --- | --- | --- | --- |
 | [BlockParams](./data_structures.md#blockparams) | max_witness_bytes | int64 | Maximum length of the sidecar of one block. `0` forbids witnesses. | 4 |
 | [BlockParams](./data_structures.md#blockparams) | witness_retention | int64 | Number of the latest blocks whose sidecars a node keeps: the [retention window](#storage-and-pruning). | 5 |
-| [VersionParams](./data_structures.md#versionparams) | `CONSENSUS_VERSION_3` | enum value | Enables the rules on this page, together with the full parameter commitment and same-block randomness. | 3 |
+| [VersionParams](./data_structures.md#versionparams) | `CONSENSUS_VERSION_3` | enum value | Enables the rules on this page, together with the full parameter commitment. | 3 |
 | `HashedParamsV2` | block_max_witness_bytes | int64 | `Block.MaxWitnessBytes`, hashed into `Header.ConsensusHash`. | 18 |
 | `HashedParamsV2` | block_witness_retention | int64 | `Block.WitnessRetention`, hashed into `Header.ConsensusHash`. | 19 |
 
@@ -189,11 +187,11 @@ with a consensus parameter update.
 | `A` | old | The application returns the update. `Header(A).NextConsensusHash` commits to the new parameters. Block `A` follows the old rules and has no sidecar. |
 | `A + 1` and later | new | The rules on this page apply. Blocks may have sidecars once `Block.MaxWitnessBytes > 0`. |
 
-- Version 3 activates the rules on this page, the full parameter commitment
-  ([#1593](https://github.com/dashpay/tenderdash/pull/1593)) and
-  same-block randomness
-  ([#1583](https://github.com/dashpay/tenderdash/pull/1583)) together, as
-  one hard fork.
+- Version 3 activates the rules on this page and the full parameter commitment
+  ([#1593](https://github.com/dashpay/tenderdash/pull/1593)) together, as one hard fork.
+  Same-block randomness
+  ([#1583](https://github.com/dashpay/tenderdash/pull/1583)) is not part of
+  it; it is planned for `CONSENSUS_VERSION_4`.
   The update returned by block `A` follows the activation rules of the full
   commitment: it supplies every parameter group, the block group with
   `max_witness_bytes` and `witness_retention`.
@@ -271,6 +269,11 @@ sidecars. They differ in `Block.WitnessPartSetHeader` and therefore in
   never apply the commit;
 - a `ProcessProposal` result is reused only for the same complete `BlockID`,
   never for the same header hash alone, in consensus and in block sync.
+
+A consensus version that changes `StateID` between the polka and the commit
+MUST define which complete `BlockID` the two comparisons above and the
+comparison with a [witness trust anchor](#block-sync) use, and how the
+`BlockID` of the anchor's block is rebuilt from the served block bytes.
 
 Whether the witnesses authorize the transactions is decided by the application
 in [`ProcessProposal`](#processproposal).
@@ -505,10 +508,7 @@ cases defined under [Synchronization](#synchronization), with
 `witnesses_omitted`. `FinalizeBlock` executes every transaction of the block
 as authorized, on every path: a commit in consensus, block sync, handshake
 replay, and an execution that the application repeats because its execution
-context belongs to another block. Under `CONSENSUS_VERSION_3` the randomness
-step of same-block randomness ([#1583](https://github.com/dashpay/tenderdash/pull/1583)) comes between
-`ProcessProposal` and `FinalizeBlock` on each of these paths; witnesses play
-no part in it.
+context belongs to another block.
 
 ### ExtendVote and VerifyVoteExtension
 
@@ -536,9 +536,7 @@ These are added to the [application requirements](../abci/app-requirements.md).
    events included, the execution context that later calls for the same block
    rely on (`ExtendVote`, `VerifyVoteExtension` and `FinalizeBlock`), and the
    vote extensions. `witness_part_set_header` is an input only to the verdict
-   of `ProcessProposal`, accept or reject. Under `CONSENSUS_VERSION_3` the
-   same holds for the state that the block's randomness
-   ([#1583](https://github.com/dashpay/tenderdash/pull/1583)) produces from it.
+   of `ProcessProposal`, accept or reject.
 2. **An unauthorized transaction invalidates the block.** The application never
    accepts a block that contains a transaction its witnesses do not authorize,
    not even with an error code for that transaction. Otherwise a node that
@@ -781,11 +779,7 @@ page apply:
 - before `FinalizeBlock`, the result of `ProcessProposal` is compared with the
   stored header, as consensus compares it with a block it validates: the app
   hash, the results hash, and the validator and parameter updates, with the
-  state of that height. A mismatch stops the node;
-- under `CONSENSUS_VERSION_3`, the app hash of the randomness step
-  ([#1583](https://github.com/dashpay/tenderdash/pull/1583)) for the commit round is compared with `Commit.app_hash`
-  before `FinalizeBlock`, also when the block is processed again; a mismatch
-  stops the node.
+  state of that height. A mismatch stops the node.
 
 A block that was saved and not yet applied was saved together with its sidecar
 ([Write-ahead log and storage](#write-ahead-log-and-storage)), and its sidecar
@@ -914,10 +908,9 @@ returns before the transaction is checked and does not report duplicates.
 
 Carrying witnesses does not affect light clients. Headers are laid out and
 hashed as today, commits and `DataHash` proofs are verified as today, and no
-sidecar is needed. The other changes of `CONSENSUS_VERSION_3`, the full
-parameter commitment ([#1593](https://github.com/dashpay/tenderdash/pull/1593)) and same-block randomness
-([#1583](https://github.com/dashpay/tenderdash/pull/1583)), have their own requirements for light clients
-and state sync.
+sidecar is needed. The other change of `CONSENSUS_VERSION_3`, the full
+parameter commitment ([#1593](https://github.com/dashpay/tenderdash/pull/1593)), has its own
+requirements for light clients and state sync.
 
 A sidecar can be authenticated only with the bytes of its block, through
 `Block.WitnessPartSetHeader`, or, before the block is assembled, by the
