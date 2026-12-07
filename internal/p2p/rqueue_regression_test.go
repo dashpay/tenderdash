@@ -1,10 +1,10 @@
 package p2p
 
 import (
-	"container/heap"
 	"context"
 	"net"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -129,14 +129,37 @@ func TestSimpleQueueTrimMetricAndDelivery(t *testing.T) {
 
 func TestSimpleQueueTrimClearsDiscardedSlot(t *testing.T) {
 	q := simpleQueue{maxSize: 1, metrics: NopMetrics()}
-	retained := &pqEnvelope{priority: 2}
-	discarded := &pqEnvelope{priority: 1}
-	pq := priorityQueue{retained}
-	heap.Push(&pq, discarded)
-	backing := pq
+	retained := Envelope{ChannelID: 2}
+	discarded := Envelope{ChannelID: 1, Message: &gogotypes.StringValue{Value: "discarded"}}
+	var buf sqBuffer
+	buf.push(discarded, 1)
+	buf.push(Envelope{ChannelID: 1}, 1)
+	buf.push(retained, 2)
+	low := buf.fifos[1]
+	backing := low.envelopes[:cap(low.envelopes)]
 
-	require.Equal(t, priorityQueue{retained}, q.trim(pq))
-	require.Nil(t, backing[1], "the heap backing array must release the discarded envelope")
+	q.trim(&buf)
+	require.Equal(t, 1, buf.len)
+	require.Equal(t, retained, buf.pop(buf.highest()))
+	require.Equal(t, make([]Envelope, len(backing)), backing, "the FIFO backing array must release the discarded envelopes")
+}
+
+func TestSimpleQueueFIFOReleasesConsumedSlots(t *testing.T) {
+	const n = 4 * sqFIFORetainedCap
+	var f sqFIFO
+	for i := range n {
+		f.envelopes = append(f.envelopes, Envelope{ChannelID: ChannelID(i)})
+	}
+	for i := range n/2 + 1 {
+		require.Equal(t, ChannelID(i), f.pop().ChannelID)
+	}
+	require.Zero(t, f.head, "the consumed front must be reclaimed")
+	spare := f.envelopes[len(f.envelopes):cap(f.envelopes)]
+	require.Equal(t, make([]Envelope, len(spare)), spare, "reclaiming must release the moved envelopes")
+	for i := n/2 + 1; i < n; i++ {
+		require.Equal(t, ChannelID(i), f.pop().ChannelID)
+	}
+	require.LessOrEqual(t, cap(f.envelopes), sqFIFORetainedCap, "a drained backlog must release its backing array")
 }
 
 func TestSimpleQueueTrimUsesChannelPriorities(t *testing.T) {
@@ -190,6 +213,103 @@ func TestSimpleQueueTrimUsesChannelPriorities(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSimpleQueueArrivalOrderWithinPriority(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	const low, high ChannelID = 1, 2
+	q := newSimplePriorityQueue(ctx, 8, NopMetrics(), func(id ChannelID) uint { return uint(id) })
+	fillSimpleQueueOutput(q)
+	const perChannel = 10
+	for i := range perChannel {
+		// Later envelopes are larger, and the second half arrives over 10 ms after the first.
+		if i == perChannel/2 {
+			time.Sleep(15 * time.Millisecond)
+		}
+		for _, id := range []ChannelID{low, high} {
+			enqueueSimpleQueue(t, ctx, q, simpleQueueOrdered(id, i))
+		}
+	}
+	waitSimpleQueueInput(t, ctx, q)
+	drainSimpleQueueOutput(t, q)
+	for _, id := range []ChannelID{high, low} {
+		for i := range perChannel {
+			require.Equal(t, simpleQueueOrdered(id, i), receiveSimpleQueue(t, q), "channel %d envelope %d", id, i)
+		}
+	}
+}
+
+func TestSimpleQueueOverflowDropsOldestOfLowestPriority(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	drops := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "test_queue_drops"}, []string{"ch_id"})
+	metrics := NopMetrics()
+	metrics.PeerQueueDroppedMsgs = kitprometheus.NewCounter(drops)
+	const low, middle, high ChannelID = 1, 5, 9
+	q := newSimplePriorityQueue(ctx, 1, metrics, func(id ChannelID) uint { return uint(id) })
+	fillSimpleQueueOutput(q)
+
+	// The lowest priority arrives neither first nor last.
+	arrival := []ChannelID{middle, low, high, low}
+	for len(arrival) < q.maxSize {
+		arrival = append(arrival, middle, high)
+	}
+	arrival = arrival[:q.maxSize]
+	done := make([]<-chan struct{}, len(arrival))
+	for i, id := range arrival {
+		e := simpleQueueOrdered(id, i)
+		done[i] = e.EnableDeliveryNotification()
+		enqueueSimpleQueue(t, ctx, q, e)
+	}
+	requireDropped := func(want int, allowed ...int) {
+		t.Helper()
+		select {
+		case <-done[want]:
+		case <-ctx.Done():
+			t.Fatalf("overflow did not drop envelope %d", want)
+		}
+		for i := range done {
+			select {
+			case <-done[i]:
+				require.Contains(t, allowed, i, "overflow dropped envelope %d of channel %d", i, arrival[i])
+			default:
+			}
+		}
+	}
+
+	enqueueSimpleQueue(t, ctx, q, simpleQueueOrdered(middle, len(arrival)))
+	requireDropped(1, 1)
+	enqueueSimpleQueue(t, ctx, q, simpleQueueOrdered(high, len(arrival)+1))
+	requireDropped(3, 1, 3)
+	requireQueueDrops(t, drops, map[string]float64{"1": 2, "5": 0, "9": 0})
+}
+
+func TestSimpleQueueOverflowCostAtShippedLimit(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	drops := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "test_queue_drops"}, []string{"ch_id"})
+	metrics := NopMetrics()
+	metrics.PeerQueueDroppedMsgs = kitprometheus.NewCounter(drops)
+	q := newSimplePriorityQueue(ctx, 4_096, metrics, func(ChannelID) uint { return 0 })
+	require.Equal(t, 131_072, q.maxSize)
+	fillSimpleQueueOutput(q)
+	for range q.maxSize {
+		enqueueSimpleQueue(t, ctx, q, Envelope{ChannelID: 1})
+	}
+
+	// Sorting the full backlog on each overflow takes minutes here; a constant-time drop, milliseconds.
+	const overflows = 1_000
+	deadline := time.Now().Add(5 * time.Second)
+	overflowCtx, overflowCancel := context.WithDeadline(ctx, deadline)
+	defer overflowCancel()
+	for range overflows {
+		enqueueSimpleQueue(t, overflowCtx, q, Envelope{ChannelID: 1})
+	}
+	require.Eventually(t, func() bool {
+		var metric metricsdto.Metric
+		return drops.WithLabelValues("1").Write(&metric) == nil && metric.GetCounter().GetValue() == overflows
+	}, time.Until(deadline), time.Millisecond, "the overflows were not dropped in time")
 }
 
 func TestSimpleQueueConcurrentChannelRegistration(t *testing.T) {
@@ -259,26 +379,18 @@ func enqueueSimpleQueue(t *testing.T, ctx context.Context, q *simpleQueue, e Env
 	}
 }
 
+// waitSimpleQueueInput returns once the worker has queued every envelope sent
+// before the call: it takes inputs in order, and once cap(input)+1 later sends
+// complete it has taken at least one of them.
 func waitSimpleQueueInput(t *testing.T, ctx context.Context, q *simpleQueue) {
 	t.Helper()
-	marker := &simpleQueueMarker{accepted: make(chan struct{})}
-	enqueueSimpleQueue(t, ctx, q, Envelope{Message: marker})
-	select {
-	case <-marker.accepted:
-	case <-ctx.Done():
-		t.Fatal("queue did not process the marker")
+	for range cap(q.input) + 1 {
+		enqueueSimpleQueue(t, ctx, q, Envelope{})
 	}
 }
 
-type simpleQueueMarker struct {
-	gogotypes.StringValue
-	accepted chan struct{}
-}
-
-// XXX_Size runs when the worker takes the marker, after all earlier inputs.
-func (m *simpleQueueMarker) XXX_Size() int {
-	close(m.accepted)
-	return 0
+func simpleQueueOrdered(id ChannelID, i int) Envelope {
+	return Envelope{ChannelID: id, Message: &gogotypes.StringValue{Value: strings.Repeat("x", i)}}
 }
 
 func requireQueueDrops(t *testing.T, drops *prometheus.CounterVec, expected map[string]float64) {

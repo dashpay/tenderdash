@@ -43,7 +43,7 @@ func TestSimpleQueue(t *testing.T) {
 		}
 	}
 	require.Positive(t, seen)
-	// The pending send is still in the heap. Any in-flight input is pushed
-	// and the heap is trimmed before the worker can send again.
+	// The pending send is still in the buffer. Any in-flight input is pushed
+	// and the buffer is trimmed before the worker can send again.
 	require.LessOrEqual(t, seen, maxDelivered, "retained envelopes exceed the heap, input and output bounds")
 }
