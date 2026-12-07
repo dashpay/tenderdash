@@ -51,7 +51,6 @@ header that covers that block's witness commitment.
 | Transaction (`tx`) | An entry of [`Data.Txs`](./data_structures.md#data). Unchanged. |
 | Witness | Bytes attached to one transaction. May be empty. |
 | `TxID` | `SHA256(tx)`. This is the existing transaction hash (`Tx.Hash`). The transaction commits to its witness ([requirement 6](#application-requirements)), so the `TxID` names the witness too. |
-| `WTxID` | `SHA256("tenderdash/wtxid" ‖ TxID ‖ SHA256(witness))`. Identifies a pair as received, whether or not its witness matches the transaction's commitment. Used only by the [mempool](#mempool)'s memory of refused pairs. |
 | Witness sidecar | The encoded [`WitnessData`](#witnessdata) of one block: one witness per transaction. |
 
 A block **has a sidecar** when at least one of its transactions has a non-empty
@@ -611,18 +610,20 @@ match is rejected, and compare the complete responses and the vote extensions.
 - The mempool holds at most one pair for a `TxID`, and installs it atomically:
   two pairs with the same `TxID` that are checked at the same time cannot both
   be admitted.
-- A received pair whose `TxID` is already held is dropped before `CheckTx` is
-  called, and is not remembered.
-- A pair that fails `CheckTx` is remembered by its `WTxID`, in a bounded cache,
-  and only that exact pair is refused later. A pair with the same `TxID` and a
-  different witness is checked on its own. Otherwise anyone could block a
-  transaction by sending it first with a witness that does not match its
-  commitment.
+- `TxID` is the only identifier of a pair. A received pair is dropped before
+  `CheckTx` only when a pair with its `TxID` is already admitted.
+- The mempool does not remember refusals. A pair that failed `CheckTx`, or
+  whose `CheckTx` is in flight, never blocks another pair with the same
+  `TxID`: no cache of refused pairs is kept, and `keep-invalid-txs-in-cache`
+  does not apply to pairs. Each such pair is checked on its own, and the
+  first valid pair admitted wins. Remembering refusals is unnecessary: the
+  only valid witness for a `TxID` is the one its transaction commits to
+  ([requirement 6](#application-requirements)), and the application refuses
+  any other after one hash.
 - When a block is committed, its transactions are removed from the mempool by
   `TxID`, whatever witness the block carried. Every transaction of the block,
   whatever its result code, enters a bounded cache of committed `TxID`s, each
-  with its commit height, separate from the
-  `WTxID` cache; its size is implementation-defined. A transaction whose
+  with its commit height; its size is implementation-defined. A transaction whose
   `TxID` is in that cache SHOULD be refused.
 - Transactions are gossiped with their witnesses
   ([Mempool channel](#mempool-channel)).
@@ -939,9 +940,7 @@ transaction they do not check again as follows:
   [cache of committed `TxID`s](#mempool). Its `data` is a JSON string
   holding the commit height in decimal, for example `"12345"`. A node with the transaction index enabled SHOULD also consult the
   index, which keeps the answer available after the cache entry is evicted.
-  Without either, no such answer is given;
-- the cached `CheckTx` response, as today, when that exact pair was refused
-  before.
+  Without either, no such answer is given.
 
 Neither answer is proof. A transaction held in the mempool may still be
 dropped, and a client learns that a transaction with that `TxID` was
@@ -999,7 +998,12 @@ format.
    witness status it stored for its own blocks. After sidecars are
    pruned, a transaction still commits to its witness, and its authorization
    can be re-validated by anyone who kept the witness bytes.
-6. **Mempool poisoning.** See the `WTxID` rules in [Mempool](#mempool).
+6. **Mempool poisoning.** A pair whose witness does not match its
+   transaction cannot block the matching pair: refusals are not remembered
+   ([Mempool](#mempool)). Such a pair costs a node one hash in the
+   application. A pair whose witness matches and is still invalid is checked
+   in full each time it is sent, as an invalid transaction is today with the
+   default `keep-invalid-txs-in-cache = false`.
 7. **Witness malleability.** Tenderdash cannot tell a canonical witness from a
    padded one. See application requirement 4.
 8. **Divergent execution.** An application that breaks requirement 1 or 2
@@ -1033,7 +1037,9 @@ format.
 
 ## Test vectors
 
-To be added with the implementation: `WTxID`; canonical and non-canonical
+To be added with the implementation: the matching pair delivered while a
+pair with the same `TxID` and a witness that does not match is in `CheckTx`,
+which is checked and admitted; canonical and non-canonical
 sidecar encodings with empty and non-empty entries; sidecars of one part, of
 exactly one full part and of several parts; proposal sign bytes with and
 without `witness_part_set_header`; `HashedParamsV2` with a zero and a

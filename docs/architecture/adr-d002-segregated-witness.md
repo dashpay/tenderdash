@@ -115,8 +115,10 @@ Summary of the design. The specification has the exact rules.
   accept or reject verdict. Witnesses are checked in `CheckTx`,
   `PrepareProposal` and `ProcessProposal`; `FinalizeBlock` relies on the
   verdict and executes every transaction as authorized.
-* **D10. The mempool holds one pair per `TxID` and remembers rejected pairs by
-  `WTxID`.**
+* **D10. The mempool holds one pair per `TxID` and remembers no refusal.**
+  `TxID` is the only identifier. A refused or in-flight pair never blocks
+  another with the same `TxID`; since the transaction commits to its witness,
+  any other witness is refused after one hash.
 * **D11. The entry at a position authorizes the transaction at that
   position**, and only the witness its transaction commits to is valid there.
   `PrepareProposal` returns the witnesses it received.
@@ -340,8 +342,6 @@ they reach a live network.
   specification
 * [BIP 141](https://github.com/bitcoin/bips/blob/master/bip-0141.mediawiki),
   Segregated Witness (consensus layer)
-* [BIP 339](https://github.com/bitcoin/bips/blob/master/bip-0339.mediawiki),
-  WTXID-based transaction relay
 * [EIP-4844](https://eips.ethereum.org/EIPS/eip-4844), blob sidecars
 * [FIPS 204](https://csrc.nist.gov/pubs/fips/204/final), ML-DSA
 * [FIPS 205](https://csrc.nist.gov/pubs/fips/205/final), SLH-DSA
