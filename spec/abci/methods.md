@@ -759,10 +759,11 @@ enum ProposalStatus {
     * If `Status` is `UNKNOWN`, a problem happened in the Application. Tenderdash will assume the application is faulty and crash.
       A value not listed in the enum is treated the same way.
     * If `Status` is `ACCEPT`, the application finds the proposal valid. Tenderdash still validates
-      the returned execution results: results that disagree with the block reject it, and malformed
-      results (wrong app hash size, transaction results not matching the transactions, an invalid
-      consensus-parameter or validator-set update) are fatal, as for `UNKNOWN`. On the prevote path,
-      the lock and POL rules then decide between a prevote for the block and a nil prevote.
+      the returned execution results. On the prevote path, results that disagree with the block give a
+      nil prevote, and malformed results (wrong app hash size, transaction results not matching the
+      transactions, an invalid consensus-parameter or validator-set update) are fatal, as for
+      `UNKNOWN`; otherwise the lock and POL rules decide between a prevote for the block and a nil
+      prevote. See [ProcessProposal](#processproposal) for the other call paths.
     * If `Status` is `REJECT`, the application finds the proposal invalid. On the prevote path,
       Tenderdash prevotes nil; during commit processing or replay, the call fails and the block
       is not applied. See [ProcessProposal](#processproposal) for each call path.
