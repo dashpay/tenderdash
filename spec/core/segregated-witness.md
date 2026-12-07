@@ -798,7 +798,11 @@ Two fields are added to [NewValidBlock](../p2p/messages/consensus.md#newvalidblo
 | Name | Type | Description | Field Number |
 | --- | --- | --- | --- |
 | witness_part_set_header | [PartSetHeader](./data_structures.md#partsetheader) | Witness part-set header of the announced block. Absent when the block has no sidecar or the node does not know it yet. | 6 |
-| witness_parts | BitArray | Witness parts the node holds for that header. Its length must equal `witness_part_set_header.Total`. | 7 |
+| witness_parts | BitArray | Witness parts the node holds for that header. Its length must equal `witness_part_set_header.Total`. Absent, and not encoded, when `witness_part_set_header` is absent. | 7 |
+
+The two fields extend the announcement that carries them. `is_commit` keeps
+its meaning for that announcement: `false` for a polka target and `true` for
+a commit target.
 
 ### Block sync channel
 
