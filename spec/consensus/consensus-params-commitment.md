@@ -122,10 +122,12 @@ contains it:
 
 `CONSENSUS_VERSION_3` keeps the version 2 behavior, including the version 1
 proposer selection (`NewHeightRoundProposerSelector`) and proposer liveness, and
-adds the full commitment. Same-block randomness
-([#1583](https://github.com/dashpay/tenderdash/pull/1583)) activates at the same
-version, so both changes share one hard fork; the full commitment can move to a
-later consensus version if their activations need to be separated.
+adds the full commitment. Segregated witness
+([#1673](https://github.com/dashpay/tenderdash/pull/1673)) activates at the same
+version, so both changes share one hard fork. Same-block randomness
+([#1582](https://github.com/dashpay/tenderdash/pull/1582),
+[#1583](https://github.com/dashpay/tenderdash/pull/1583)) is planned for
+`CONSENSUS_VERSION_4`.
 `NewProposerSelector`
 ([`internal/consensus/versioned/selectproposer/proposer_selector.go:59`](../../internal/consensus/versioned/selectproposer/proposer_selector.go))
 MUST map version 3 accordingly; today it rejects every value above 2.
@@ -147,7 +149,11 @@ Validation MUST add two checks that do not exist today:
    reject any candidate whose consensus version is lower than the current one.
    `ValidateConsensusParams` sees only the candidate, so this check compares the
    current and candidate parameters. This changes today's behavior, which
-   accepts any decrease, including 1 to 0.
+   accepts any decrease, including 1 to 0. The rule holds at every height,
+   before and after activation: no supported network has ever lowered its
+   consensus version (Dash Platform mainnet and testnet started at version 0
+   and have only raised it), so block sync and replay of their history never
+   meet a decrease.
 
 Activation uses the existing mechanism: the application returns
 `consensus_param_updates` with `version.consensus_version = 3`, as e2e testnets do
@@ -170,8 +176,9 @@ would split the network while nodes upgrade instead of switching at height H.
 
 `UpdateConsensusParams` replaces the whole version group
 ([`types/params.go:517`](../../types/params.go)). Before `app_version` was
-removed, a group sent only to set it also overwrote `consensus_version`,
-typically with 0. The group now carries only `consensus_version`, but an older
+removed, a group sent only to set it also overwrote `consensus_version` with 0;
+Dash Platform sets both fields in every version group it sends. The group now
+carries only `consensus_version`, but an older
 application that still sends a group with only `app_version` sends a present
 group whose `consensus_version` decodes as 0: today that resets the version, and
 under the never-decrease rule it is rejected. Protobuf cannot distinguish an omitted enum inside a present group from
@@ -193,7 +200,8 @@ The source of truth is
 [`proto/tendermint/types/params.proto`](../../proto/tendermint/types/params.proto).
 `HashedParamsV2` is a flat message; the following mapping is exhaustive for the
 seven parameter groups in this base, including the version 2 proposer liveness
-timeouts. Durations are signed 64-bit nanosecond counts.
+timeouts and the two segregated witness block limits. Durations are signed
+64-bit nanosecond counts.
 `Version.AppVersion` is deprecated and excluded rather than committed (see
 [application version](#application-version-is-not-a-consensus-parameter)).
 Tags are contiguous; the schema is not frozen yet.
@@ -217,6 +225,8 @@ Tags are contiguous; the schema is not frozen yet.
 | 15 | `abci_recheck_tx` | `bool` | `ABCI.RecheckTx` |
 | 16 | `timeout_proposer_heartbeat_ns` | `int64` | `Timeout.ProposerHeartbeat`, after applying its default |
 | 17 | `timeout_proposer_silence_ns` | `int64` | `Timeout.ProposerSilence`, after applying its default |
+| 18 | `block_max_witness_bytes` | `int64` | `Block.MaxWitnessBytes`; `0` forbids witnesses |
+| 19 | `block_witness_retention` | `int64` | `Block.WitnessRetention` |
 
 Tags 16 and 17 commit the proposer liveness pair in effect, as
 `TimeoutParams.TimeoutParamsOrDefaults`
@@ -225,6 +235,12 @@ version 2 legacy hash commits. An update naming only one of the two clears the
 other, which is then derived from the named one rather than retained
 ([`types/params.go:542`](../../types/params.go)). Conformance vectors MUST cover
 updates naming one, both and neither.
+
+Tags 18 and 19 commit `BlockParams` fields 4 and 5, which segregated witness
+([#1673](https://github.com/dashpay/tenderdash/pull/1673)) defines; its
+specification sets their validation rules, including that a non-zero value
+requires consensus version 3. Until segregated witness is implemented, both
+are zero, which forbids witnesses, and the snapshot omits them as zero scalars.
 
 Do not sort or deduplicate public-key types during hashing. Their order is part of
 the committed value even if current validation treats the list as a membership
@@ -289,12 +305,15 @@ commitment.
 
 The parameter update returned for H-1 that raises the consensus version to 3 MUST
 explicitly supply all seven parameter-group messages: block, evidence, validator,
-version, synchrony, timeout and ABCI. Every duration field MUST be supplied. Each supplied group is
+version, synchrony, timeout and ABCI. Every duration field MUST be supplied;
+`evidence.max_age_duration` is not nullable, so it counts as supplied only when
+it is valid (positive). Each supplied group is
 the complete intended replacement under the normal update semantics; zero scalar
 values are intentional values where valid.
 
-The voting threshold follows the other optional parameter fields (such as the
-synchrony and timeout durations), at activation and after it. A present
+The voting threshold is merged by presence, like the synchrony and timeout
+durations after activation; unlike them, it may also be absent in the
+activating update (see below). A present
 validator group replaces `pub_key_types`, while its optional
 `voting_power_threshold` is applied by presence: absent keeps the previous
 value, `0` clears the override so the live threshold follows the quorum type
@@ -321,8 +340,9 @@ consensus version 3 MUST likewise supply a complete validated genesis/InitChain 
 
 After activation, ordinary partial updates are allowed: merge into the last
 authenticated full state, retain the consensus version when the version group is
-omitted, reject any decrease, validate the result and hash the complete
-effective value. Unchanged updates produce unchanged hashes.
+omitted, validate the result, including the never-decrease rule that holds at
+every height, and hash the complete effective value. Unchanged updates produce
+unchanged hashes.
 Persist the selected current and next states atomically with their normal block
 application state; restart and replay MUST recover the original transition.
 
@@ -432,18 +452,23 @@ The following remain for the implementation:
 
 1. Keep the version assignment consistent. `CONSENSUS_VERSION_2` is proposer
    liveness, which hashes its two timeouts in the legacy `HashedParams`; this
-   snapshot covers them as tags 16 and 17. This document and same-block randomness
-   ([#1583](https://github.com/dashpay/tenderdash/pull/1583)) both activate at
-   `CONSENSUS_VERSION_3`, one hard fork; whichever merges second extends the
-   other's enum and specification text. Version 3 MUST NOT activate until the
-   runtime of both is implemented, including the full hash and the
-   never-decrease check; otherwise one of them moves to a later version. Any
+   snapshot covers them as tags 16 and 17. This document and segregated witness
+   ([#1673](https://github.com/dashpay/tenderdash/pull/1673)) both activate at
+   `CONSENSUS_VERSION_3`, one hard fork; the segregated witness parameters are
+   tags 18 and 19 of this snapshot, and whichever merges second updates the
+   other's specification text. Same-block randomness
+   ([#1582](https://github.com/dashpay/tenderdash/pull/1582),
+   [#1583](https://github.com/dashpay/tenderdash/pull/1583)) is planned for
+   `CONSENSUS_VERSION_4`. Version 3 MUST NOT activate until the runtime of both
+   is implemented, including the full hash and the never-decrease check. Any
    parameter merged before activation MUST be added to the mapping, schema and
    vectors before freezing them, and every merged legacy hash variant MUST be
    preserved for replay.
 2. Implement the version range check, the never-decrease check, conversions,
    defaults and equality in `types/params.go` and ABCI/state messages, and map
-   version 3 in `NewProposerSelector`. `Equals` currently omits voting-threshold
+   version 3 in `NewProposerSelector`. Carry `BlockParams` fields 4 and 5 in
+   `types.BlockParams` and its conversions, rejecting non-zero values until
+   segregated witness is implemented. `Equals` currently omits voting-threshold
    presence/value; include it to avoid incorrect empty/no-op shortcuts.
 3. Implement the canonical snapshot encoder and dispatch `HashConsensusParams` by
    consensus version; retain the existing legacy encoder. Wire current/next hashes

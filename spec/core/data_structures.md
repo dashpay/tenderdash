@@ -355,6 +355,8 @@ Address is a type alias of a slice of bytes, calculated by hashing the public ke
 | --- | --- | --- | --- |
 | max_bytes | int64 | Max size of a block, in bytes. | 1 |
 | max_gas | int64 | Max sum of `GasWanted` in a proposed block. NOTE: blocks that violate this may be committed if there are Byzantine proposers. It's the application's responsibility to handle this when processing a block! | 2 |
+| max_witness_bytes | int64 | Draft, for [segregated witness](https://github.com/dashpay/tenderdash/pull/1673): maximum length of the witness sidecar of one block; `0` forbids witnesses. Not implemented yet, so witnesses stay forbidden. | 4 |
+| witness_retention | int64 | Draft, for segregated witness: number of the latest blocks whose witness sidecars a node keeps. Not implemented yet. | 5 |
 
 ### EvidenceParams
 

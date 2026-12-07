@@ -29,6 +29,13 @@ message BlockParams {
   // Max gas per block.
   // Note: must be greater or equal to -1
   int64 max_gas = 2;
+  // Max length of the segregated witness sidecar of one block, in bytes.
+  // 0 forbids witnesses. Draft, not implemented yet; see
+  // spec/consensus/consensus-params-commitment.md.
+  int64 max_witness_bytes = 4;
+  // Number of the latest blocks whose witness sidecars a node keeps.
+  // Draft, not implemented yet.
+  int64 witness_retention = 5;
 }
 
 // EvidenceParams determine how we handle evidence of malfeasance.
@@ -97,7 +104,7 @@ message VersionParams {
     // sends heartbeats, so validators can tell a live proposer from a silent one.
     CONSENSUS_VERSION_2 = 2;
     // CONSENSUS_VERSION_3 keeps CONSENSUS_VERSION_2 and commits the complete HashedParamsV2 snapshot (draft;
-    // runtime support is deferred, see spec/consensus/consensus-params-commitment.md). Same-block randomness
+    // runtime support is deferred, see spec/consensus/consensus-params-commitment.md). Segregated witness
     // activates at the same version. Proposer selection is the same as in CONSENSUS_VERSION_1.
     CONSENSUS_VERSION_3 = 3;
   }
@@ -139,6 +146,8 @@ message HashedParamsV2 {
   bool            abci_recheck_tx                  = 15;
   int64           timeout_proposer_heartbeat_ns    = 16;
   int64           timeout_proposer_silence_ns      = 17;
+  int64           block_max_witness_bytes          = 18;
+  int64           block_witness_retention          = 19;
 }
 
 // SynchronyParams configure the bounds under which a proposed block's timestamp is considered valid.
