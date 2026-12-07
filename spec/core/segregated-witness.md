@@ -189,6 +189,9 @@ with a consensus parameter update.
 | `A` | old | The application returns the update. `Header(A).NextConsensusHash` commits to the new parameters. Block `A` follows the old rules and has no sidecar. |
 | `A + 1` and later | new | The rules on this page apply. Blocks may have sidecars once `Block.MaxWitnessBytes > 0`. |
 
+The specification of the full parameter commitment calls these two heights
+`H-1` and `H`.
+
 - Version 3 activates the rules on this page and the full parameter commitment
   ([#1593](https://github.com/dashpay/tenderdash/pull/1593)) together, as one hard fork.
   Same-block randomness
