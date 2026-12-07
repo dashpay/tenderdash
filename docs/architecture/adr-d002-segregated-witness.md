@@ -112,8 +112,12 @@ Summary of the design. The specification has the exact rules.
 * **D11. The application assigns meaning to witness positions** and may return
   different witnesses from `PrepareProposal`. One entry may authorize several
   transactions of a block.
-* **D12. Pruning witnesses is a node's local choice**, reported to peers as a
-  witness base. The witness base is an availability hint, not a promise.
+* **D12. Every node keeps the sidecars of the latest blocks; pruning older
+  ones is its local choice.** The number of blocks is a consensus parameter,
+  `Block.WitnessRetention`, hashed like the other block parameters and set by
+  each network. A node setting would promise peers nothing, and a protocol
+  constant could change only with a release. What a node holds is reported to
+  peers as a witness base, an availability hint, not a promise.
 
 ## Alternatives considered
 
@@ -212,9 +216,11 @@ That is the sidecar, built a second time.
   discards. This reduces the saving, most for blocks with few witness bytes.
 * A sidecar can be authenticated only with the bytes of its block, and the
   block hash alone no longer identifies everything the application validated.
-* A node that validates witnesses and falls behind further than its peers
-  keep sidecars needs state sync, an archive peer or a trust anchor to catch
-  up.
+* A node that validates witnesses and falls behind further than the
+  retention window needs state sync, an archive peer or a trust anchor to
+  catch up.
+* Every node stores the sidecars of the retention window, up to
+  `Block.WitnessRetention` times `Block.MaxWitnessBytes`.
 
 ### Limitations
 
@@ -234,7 +240,8 @@ That is the sidecar, built a second time.
    application), which must either support witnesses or reject them
    explicitly, the tools that decode protocol messages (`abcidump`, the
    inspect command), separate metrics for sidecar size and witness-part
-   latency, and node settings for witness retention and the trust anchor.
+   latency, and node settings for the trust anchor and for keeping sidecars
+   longer than the retention window.
    Block sync obtains the anchor's headers through the state sync reactor,
    which owns the light block channel.
    It also sizes the ABCI transports for the largest request the consensus
@@ -253,8 +260,8 @@ That is the sidecar, built a second time.
 6. **Activation.** After every node runs the new software, and the ABCI
    transports of every node, the application's end included, carry the
    requests the new limits allow, a protocol upgrade of the application sets
-   `consensus_version = 3` and a positive `max_witness_bytes`. The
-   application's own upgrade voting should gate it.
+   `consensus_version = 3`, a positive `max_witness_bytes` and a positive
+   `witness_retention`. The application's own upgrade voting should gate it.
 
 Proposed order of implementation in Tenderdash: types, encoding and
 parameters; ABCI and mempool; consensus gossip, the processing rule and commit
@@ -268,9 +275,10 @@ reach a live network.
 
 ## Open questions
 
-* **Q1. Retention window.** How many recent blocks must keep their sidecars,
-  and is that a node setting, a fixed protocol value or a consensus parameter?
-  This has to be settled before activation.
+* **Q1. Retention window.** The value of `witness_retention` for Dash
+  Platform: at least as many blocks as a validator may be offline and still
+  catch up through block sync. That it is a consensus parameter is decided
+  (D12).
 * **Q2. Limits.** The value of `max_witness_bytes` for Dash Platform, and the
   resulting propose timeout.
 * **Q3. Version numbers.** Which of `P2PProtocol` and the ABCI version change

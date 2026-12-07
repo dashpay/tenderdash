@@ -121,8 +121,10 @@ witness part against a value the proposer signed.
 | Message | Name | Type | Description | Field Number |
 | --- | --- | --- | --- | --- |
 | [BlockParams](./data_structures.md#blockparams) | max_witness_bytes | int64 | Maximum length of the sidecar of one block. `0` forbids witnesses. | 4 |
+| [BlockParams](./data_structures.md#blockparams) | witness_retention | int64 | Number of the latest blocks whose sidecars a node keeps: the [retention window](#storage-and-pruning). | 5 |
 | [VersionParams](./data_structures.md#versionparams) | `CONSENSUS_VERSION_3` | enum value | Enables the rules on this page. | 3 |
 | `HashedParams` | block_max_witness_bytes | int64 | `Block.MaxWitnessBytes`, hashed into `Header.ConsensusHash`. | 6 |
+| `HashedParams` | block_witness_retention | int64 | `Block.WitnessRetention`, hashed into `Header.ConsensusHash`. | 7 |
 
 - `max_witness_bytes >= 0`.
 - While `max_witness_bytes > 0`,
@@ -133,8 +135,12 @@ witness part against a value the proposer signed.
   A parameter set with `max_witness_bytes == 0` keeps today's limits, at
   every consensus version.
 - `max_witness_bytes > 0` requires `consensus_version >= CONSENSUS_VERSION_3`.
-- A zero `block_max_witness_bytes` is not encoded. With every other parameter
-  equal, `ConsensusHash` is the same as without the field.
+- `witness_retention >= 0`, and `witness_retention > 0` while
+  `max_witness_bytes > 0`. Each network chooses its value; Tenderdash has no
+  default.
+- A zero `block_max_witness_bytes` or `block_witness_retention` is not
+  encoded. With every other parameter equal, `ConsensusHash` is the same as
+  without the fields.
 - Field number 3 of `BlockParams` is left unused: upstream Tendermint used it
   for `time_iota_ms`.
 
@@ -570,8 +576,9 @@ compare the complete responses and the vote extensions.
   status**: `validated`, when this node processed the block with its
   witnesses, or `omitted`.
 - A node MAY delete sidecars, except the sidecar of a block that is saved and
-  not yet applied. Deleting one does not change its block, the block's hash
-  or parts, the witness status, or anything a block proves.
+  not yet applied and the sidecars in its retention window. Deleting one does
+  not change its block, the block's hash or parts, the witness status, or
+  anything a block proves.
 - The **witness base** of a node is one above the highest stored block that
   has a sidecar the node does not hold, or the block store's base if there is
   none. From its witness base up to its latest block, the node holds the
@@ -582,12 +589,19 @@ compare the complete responses and the vote extensions.
   that has a `Block.WitnessPartSetHeader` and whose witness status is not
   `validated`, because it is `omitted` or missing, or the block store's base
   if there is none. Blocks without a sidecar do not affect it.
-- A node SHOULD keep the sidecars of recent blocks, so that peers a few
-  heights behind can still complete proposals and commits. The length of that
-  window is an open parameter of this draft. It has to be settled before
-  activation: a node that validates witnesses and falls behind further than
-  its peers' windows can catch up only through state sync, an archive peer or
-  a trust anchor.
+- The **retention window** of a node whose latest stored block is at height
+  `H` holds the heights above `H - Block.WitnessRetention`, taken from the
+  consensus parameters in force at `H + 1`. A node MUST NOT delete a sidecar
+  it holds for a block in its retention window. Peers a few heights behind
+  can then complete proposals and commits, and catch up through block sync.
+  The rule does not oblige a node to obtain sidecars it does not hold, such
+  as those below its trust anchor or its state sync snapshot, or those it
+  deleted before the window grew. Deleting blocks below the retain height
+  works as today and deletes their sidecars.
+- The window takes at most `Block.WitnessRetention` times
+  `Block.MaxWitnessBytes` of storage. A node MAY keep sidecars longer. A node
+  that validates witnesses and falls behind further than its peers' windows
+  can catch up only through state sync, an archive peer or a trust anchor.
 
 ## Synchronization
 
@@ -775,7 +789,7 @@ One field is added to `StatusResponse`:
 | witness_base | int64 | [Witness base](#storage-and-pruning) of the peer. `0` when the peer does not report one. | 3 |
 
 The witness base is a hint for choosing whom to ask, not a promise: a peer may
-prune sidecars between its status and a request. A `NoWitnessResponse` is not
+prune sidecars below its retention window between its status and a request. A `NoWitnessResponse` is not
 misbehaviour; the requester asks another peer. A witness base below the
 peer's `base` or above its `height` plus one is ignored. What remains
 misbehaviour is serving a sidecar that does not match the block's commitment
@@ -856,8 +870,8 @@ is no compact proof that a transaction was committed with a given witness.
 8. **Divergent execution.** An application that breaks requirement 1 or 2
    makes nodes that omit witnesses stop, or diverge silently in results that
    are not hashed.
-9. **Availability.** The chain does not guarantee that anyone keeps old
-   sidecars.
+9. **Availability.** The chain does not guarantee that anyone keeps sidecars
+   older than the retention window.
 10. **Resource bounds.** Witness parts are accepted only into a part set whose
     header the proposer signed or the block commits to, and which is within
     the bounds of its height. The sidecar is bounded by
@@ -878,7 +892,7 @@ To be added with the implementation: `WTxID`; canonical and non-canonical
 sidecar encodings with empty and non-empty entries; sidecars of one part, of
 exactly one full part and of several parts; proposal sign bytes with and
 without `witness_part_set_header`; `ConsensusHash` with a zero and a positive
-`max_witness_bytes`; a `RequestProcessProposal` at the size limits; a witness
+`max_witness_bytes` and `witness_retention`; a `RequestProcessProposal` at the size limits; a witness
 part whose proof holds and whose length breaks the cut; a witness part whose
 Merkle proof holds with a `Proof.Total` that differs from the header's
 `Total`; a trust anchor whose hash matches the served block and whose
