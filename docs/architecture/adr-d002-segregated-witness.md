@@ -306,7 +306,8 @@ signature scheme that is not deterministic.
 5. **Gateways and clients** (DAPI, SDKs). Submit `(tx, witness)`.
 6. **Activation.** After every node runs the new software, and the ABCI
    transports of every node, the application's end included, carry the
-   requests the new limits allow, a protocol upgrade of the application sets
+   requests the new limits allow and a proposer's `ResponsePrepareProposal`
+   at those limits, a protocol upgrade of the application sets
    `consensus_version = 3`, a positive `max_witness_bytes` and a positive
    `witness_retention`, in an update that satisfies the activation rule of
    the full commitment ([#1593](https://github.com/dashpay/tenderdash/pull/1593)): all seven parameter groups and every duration
