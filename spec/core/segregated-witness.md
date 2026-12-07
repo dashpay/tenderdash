@@ -158,7 +158,9 @@ witness part against a value the proposer signed.
   its fields, `max_bytes`, `max_gas`, `max_witness_bytes` and
   `witness_retention`, as a present group replaces the whole group today. An
   application that changes one of them resends the others. A field it leaves
-  out is zero, which forbids witnesses and sets the retention to zero.
+  out is zero. Leaving out both witness fields forbids witnesses and sets the
+  retention to zero; leaving out only `witness_retention` while
+  `max_witness_bytes` is positive makes the update invalid.
 
 `Block.MaxBytes` keeps its meaning. While `max_witness_bytes > 0`, the space
 for transactions (`MaxDataBytes`) is reduced by 42 bytes, the largest encoding
@@ -171,7 +173,8 @@ included: for example a `RequestProcessProposal` for a block of `max_bytes`
 with a sidecar of `max_witness_bytes`. This concerns both ends of the
 connection, Tenderdash's and the application's. These rules MUST NOT be
 activated, and neither limit raised, while the ABCI connections of the
-network's nodes cannot carry the resulting requests.
+network's nodes cannot carry the resulting requests and a proposer's
+`ResponsePrepareProposal` at those limits.
 
 Responses are not bounded by `Block.MaxBytes` or `Block.MaxWitnessBytes`: data
 that only a response carries, such as events and transaction results, has no
@@ -219,7 +222,10 @@ The specification of the full parameter commitment calls these two heights
   in new blocks and changes nothing about stored ones.
 - A chain may start at `CONSENSUS_VERSION_3` from genesis. The rules on this
   page then apply from its initial height, and its first block may have a
-  sidecar.
+  sidecar. Its genesis or `InitChain` parameters MUST then be the complete,
+  validated snapshot that the full commitment requires of such a chain
+  ([#1593](https://github.com/dashpay/tenderdash/pull/1593)); there is no
+  activating update to check completeness later.
 - Proposer selection and proposer liveness under version 3 are those of
   version 2.
 - Replay and sync apply to each height the parameters that were in force at
@@ -281,8 +287,11 @@ sidecars. They differ in `Block.WitnessPartSetHeader` and therefore in
   `BlockID`s match. If header hashes alone were compared, the locked block
   would replace the downloaded block each time it arrives, and the node could
   never apply the commit;
-- a `ProcessProposal` result is reused only for the same complete `BlockID`,
-  never for the same header hash alone, in consensus and in block sync.
+- a `ProcessProposal` result is reused only for the same complete `BlockID`
+  and the same witness mode, witnesses supplied or `witnesses_omitted`, never
+  for the same header hash alone, in consensus and in block sync. A result
+  reached with `witnesses_omitted` is never reused when a retry supplies the
+  witnesses.
 
 A consensus version that changes `StateID` between the polka and the commit
 MUST define which complete `BlockID` the two comparisons above and the
@@ -616,7 +625,8 @@ match is rejected, and compare the complete responses and the vote extensions.
   two pairs with the same `TxID` that are checked at the same time cannot both
   be admitted.
 - `TxID` is the only identifier of a pair. A received pair is dropped before
-  `CheckTx` only when a pair with its `TxID` is already admitted.
+  `CheckTx` only when a pair with its `TxID` is already admitted, or when its
+  `TxID` is in the cache of committed `TxID`s below.
 - The mempool does not remember refusals. A pair that failed `CheckTx`, or
   whose `CheckTx` is in flight, never blocks another pair with the same
   `TxID`: no cache of refused pairs is kept, and `keep-invalid-txs-in-cache`
@@ -644,19 +654,24 @@ match is rejected, and compare the complete responses and the vote extensions.
   not yet applied and the sidecars in its retention window. Deleting one does
   not change its block, the block's hash or parts, the witness status, or
   anything a block proves.
+- The witness base and the validated base count only heights whose full
+  block the node stores. A height for which the node holds only a signed
+  header, as state sync saves below its snapshot, counts as a block whose
+  sidecar the node does not hold and whose witnesses it has not validated.
+  A store that holds no full block reports neither base.
 - The **witness base** of a node is one above the highest stored block that
-  has a sidecar the node does not hold, or the block store's base if there is
-  none. From its witness base up to its latest block, the node holds the
+  has a sidecar the node does not hold, or the lowest full block it stores
+  if there is none. From its witness base up to its latest block, the node holds the
   sidecar of every block that has one. Deleting a block deletes its sidecar,
   so the witness base is never below the block store's base. It is at most
   the latest height plus one.
 - The **validated base** of a node is one above the highest stored block
   that has a `Block.WitnessPartSetHeader` and whose witness status is not
-  `validated`, because it is `omitted` or missing, or the block store's base
-  if there is none. Blocks without a sidecar do not affect it.
+  `validated`, because it is `omitted` or missing, or the lowest full block
+  it stores if there is none. Blocks without a sidecar do not affect it.
 - The **retention window** of a node whose latest stored block is at height
   `H` holds every height `h <= H` for which `H - h` is less than the largest
-  `Block.WitnessRetention` in force at any height from `h + 1` to `H + 1`.
+  `Block.WitnessRetention` in force at any height from `h` to `H + 1`.
   With a constant value these are the heights above
   `H - Block.WitnessRetention`. A decrease, to zero included, releases no
   block early: a block stays in the window as long as any value in force
@@ -677,7 +692,10 @@ match is rejected, and compare the complete responses and the vote extensions.
   mode is a node setting, off by default. A node in archive mode syncs
   without a trust anchor and without state sync, and deletes no block and no
   sidecar, so its witness base is the chain's initial height. It advertises
-  the mode to its peers ([P2P handshake](#p2p-handshake)).
+  the mode to its peers ([P2P handshake](#p2p-handshake)). A node whose
+  store lacks a block or a sidecar of the chain, because it pruned or state
+  synced, MUST NOT advertise archive mode; switching it on requires a sync
+  from the initial height with an empty store.
 - The network relies on archive nodes for history: a node that syncs blocks
   older than its peers' retention windows, in block sync without an anchor or
   after a state sync snapshot older than the window, obtains their sidecars
@@ -729,10 +747,11 @@ anchor is configured by default.
   connect to. It walks down to the initial height, where the header's
   `LastBlockID` must be empty.
 - A node whose last applied or state-synced height is at or above the
-  anchor's height has nothing left to omit. If it stores the block at the
-  anchor's height, it compares
-  that block's complete `BlockID` with the anchor, and reports a difference to
-  the operator as an error. Otherwise it ignores the anchor.
+  anchor's height has nothing left to omit. It compares the anchor with the
+  complete `BlockID` it holds for the anchor's height: its state's
+  `LastBlockID` when the anchor is at `L`, otherwise the stored block at that
+  height. It reports a difference to the operator as an error. If it holds
+  neither, it ignores the anchor.
 - The node MAY process a block with `witnesses_omitted`, without requesting
   the sidecar, only if the `BlockID` rebuilt from the served block bytes
   equals the one established for its height. Omission therefore applies only
@@ -785,12 +804,9 @@ allowed, so that later blocks waiting to be applied cannot hold back the block
 that would let them drain. A witness response is accepted only from the peer
 it was requested from, for a request still outstanding; any other is refused.
 
-A height whose sidecar no peer serves counts, in the decision to end block
-sync, as a height whose block no peer serves. Where block sync may hand over,
-it then hands over to consensus as it does today, and consensus waits for the
-sidecar ([Applying a commit](#applying-a-commit)). Below the anchor's height,
-where it may not, the node keeps trying and reports the missing sidecar to
-the operator.
+A height whose sidecar no peer serves does not end block sync. The node
+stays in block sync, reports `sidecar unavailable: no archive peer` to the
+operator and keeps asking new peers, as [Block sync](#block-sync) requires.
 
 When block sync hands over to consensus, consensus validates every block with
 its witnesses, whatever the anchor.
@@ -927,10 +943,11 @@ contain witnesses.
 | --- | --- |
 | `broadcast_tx` and its deprecated variants, `check_tx` | New optional parameter `witness`. |
 | `unconfirmed_txs`, `unconfirmed_tx` | The result includes the witness of each transaction. |
-| `tx`, `tx_search` | The result includes the witness the transaction was committed with, read from the stored sidecar by height and index. The result distinguishes an empty witness from a sidecar the node does not hold. |
+| `tx` | The result includes the witness the transaction was committed with, read from the stored sidecar by height and index. The result distinguishes an empty witness from a sidecar the node does not hold. |
+| `tx_search` | Unchanged: it returns no witnesses, so a page of results is not enlarged by witness bytes. A client reads the witness of a result with `tx`. |
 | `block`, `block_by_hash` | They return the block, which carries `witness_part_set_header`, without witnesses. |
 | `block_witness` (new) | Returns the sidecar of a height, or an error when the node does not hold it. |
-| `status` | The sync information reports the [witness base and the validated base](#storage-and-pruning). Both are absent when the block store is empty. |
+| `status` | The sync information reports the [witness base and the validated base](#storage-and-pruning). Both are absent when the node stores no full block. |
 
 A witness returned over RPC is not authenticated by Tenderdash: the proof
 returned by `tx` with `prove = true` covers the transaction, which commits to
@@ -1022,8 +1039,8 @@ format.
    than the retention window, for history and for new nodes that sync
    blocks. Running them is an operational requirement of the network;
    Tenderdash cannot enforce how many exist. Without any, a node that syncs
-   such blocks stops with an explicit error unless its operator configures a
-   trust anchor.
+   such blocks reports an explicit error and keeps looking for a peer that
+   holds them, unless its operator configures a trust anchor.
 10. **Resource bounds.** Witness parts are accepted only into a part set whose
     header the proposer signed or the block commits to, and which is within
     the bounds of its height. The sidecar is bounded by
@@ -1055,7 +1072,8 @@ without `witness_part_set_header`; `HashedParamsV2` with a zero and a
 positive `max_witness_bytes` and `witness_retention`; a block-group update that
 changes only `max_bytes` and resends both witness parameters, and one that
 leaves them out and so sets both to zero; the retention window after a decrease
-of `witness_retention`, to zero included; a
+of `witness_retention`, to zero included, with the last block that carries a
+sidecar; a
 `RequestProcessProposal` and a `ResponsePrepareProposal` at the size limits; a
 duplicate broadcast of a transaction committed with an error result, answered
 `TxAlreadyCommitted`; a witness part whose proof holds
