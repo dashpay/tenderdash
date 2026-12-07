@@ -1667,6 +1667,10 @@ components:
         latest_block_time:
           type: string
           example: "2019-08-01T11:52:22.818762194Z"
+        latest_app_version:
+          type: string
+          description: Application version of the latest stored block header; "0" before the first block.
+          example: "11"
         earliest_block_hash:
           type: string
           example: "790BA84C3545FCCC49A5C629CEE6EA58A6E875C3862175BDC11EE7AF54703501"
