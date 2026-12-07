@@ -118,8 +118,8 @@ Summary of the design. The specification has the exact rules.
 * **D11. The entry at a position authorizes the transaction at that
   position**, and only the witness its transaction commits to is valid there.
   `PrepareProposal` returns the witnesses it received.
-* **D12. Every node keeps the sidecars of the latest blocks; pruning older
-  ones is its local choice.** The number of blocks is a consensus parameter,
+* **D12. Every node keeps the sidecars it holds of the latest blocks;
+  pruning older ones is its local choice.** The number of blocks is a consensus parameter,
   `Block.WitnessRetention`, hashed like the other block parameters and set by
   each network. A node setting would promise peers nothing, and a protocol
   constant could change only with a release. What a node holds is reported to
@@ -247,8 +247,10 @@ signature scheme that is not deterministic.
 * A node that validates witnesses and falls behind further than the
   retention window needs state sync, an archive peer or a trust anchor to
   catch up.
-* Every node stores the sidecars of the retention window, up to
-  `Block.WitnessRetention` times `Block.MaxWitnessBytes`.
+* Every node stores the sidecars it holds of the retention window. With
+  constant limits that is up to `Block.WitnessRetention` times
+  `Block.MaxWitnessBytes`; after a limit decreases, the sum of the limits in
+  force at each height of the window.
 
 ### Limitations
 

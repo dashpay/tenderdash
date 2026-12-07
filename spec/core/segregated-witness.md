@@ -548,8 +548,8 @@ These are added to the [application requirements](../abci/app-requirements.md).
    application checks the declaration against the witness when the witness is
    present.
 4. **Witnesses are not malleable.** The application MUST ensure that nobody
-   without the signing keys can turn a valid witness into a different valid
-   one for the same transaction. That takes strict parsing with no padding and
+   without the signing keys can turn one valid witness, by itself, into a
+   different valid one for the same transaction. That takes strict parsing with no padding and
    no ignored bytes, and signature checks that exclude equivalent encodings of
    one signature. Otherwise a relaying node could replace a witness with
    another valid one and the commitment with that witness's hash, and so give
@@ -568,8 +568,9 @@ These are added to the [application requirements](../abci/app-requirements.md).
 7. **A verdict belongs to a block and its witnesses.** `hash` does not
    identify the sidecar a proposal carries: a proposal with the same header
    can carry a sidecar whose witnesses do not match. An application that keeps the verdict of
-   `ProcessProposal` for a block keys it on `hash` together with
-   `witness_part_set_header` and on whether the witnesses were supplied: a
+   `ProcessProposal` for a block keys it on `hash` and the round, as today,
+   together with `witness_part_set_header` and whether the witnesses were
+   supplied: a
    verdict reached with `witnesses_omitted` is never reused for a request that
    supplies them. The execution context of an accepted block does
    not depend on the witnesses or their header (requirement 1), so it may
@@ -644,14 +645,14 @@ match is rejected, and compare the complete responses and the vote extensions.
   can then complete proposals and commits, and catch up through block sync.
   The rule does not oblige a node to obtain sidecars it does not hold, such
   as those below its trust anchor or its state sync snapshot, or those it
-  deleted before the window grew. Block pruning does not delete a block in
-  the retention window either: blocks are pruned below the lower of the
-  retain height and the lowest height of the window, and deleting a block
-  deletes its sidecar.
+  deleted before the window grew. While `Block.WitnessRetention` is positive,
+  block pruning does not delete a block in the retention window either:
+  blocks are pruned below the lower of the retain height and the lowest
+  height of the window. Deleting a block deletes its sidecar.
 - With constant limits the window takes at most `Block.WitnessRetention`
   times `Block.MaxWitnessBytes` of sidecar bytes; after a limit decreases,
-  the bound is the sum of the limits in force at each height of the window. A node MAY keep sidecars longer. A node
-  that validates witnesses and falls behind further than its peers' windows
+  the bound is the sum of the limits in force at each height of the window.
+  A node MAY keep sidecars longer. A node that validates witnesses and falls behind further than its peers' windows
   can catch up only through state sync, an archive peer or a trust anchor.
 
 ## Synchronization
@@ -780,7 +781,11 @@ page apply:
 - before `FinalizeBlock`, the result of `ProcessProposal` is compared with the
   stored header, as consensus compares it with a block it validates: the app
   hash, the results hash, and the validator and parameter updates, with the
-  state of that height. A mismatch stops the node.
+  state of that height. A mismatch stops the node;
+- under `CONSENSUS_VERSION_3`, the app hash of the randomness step
+  ([#1583](https://github.com/dashpay/tenderdash/pull/1583)) for the commit round is compared with `Commit.app_hash`
+  before `FinalizeBlock`, also when the block is processed again; a mismatch
+  stops the node.
 
 A block that was saved and not yet applied was saved together with its sidecar
 ([Write-ahead log and storage](#write-ahead-log-and-storage)), and its sidecar
@@ -891,16 +896,16 @@ transaction they do not check again as follows:
 - the existing `TxAlreadyExists` error (code -32000) only when a transaction
   with the same `TxID` is held in the mempool;
 - a new error, `TxAlreadyCommitted` (code -32006), when the `TxID` is in the
-  [cache of committed `TxID`s](#mempool). Its `data` is the commit height in
-  decimal. A node with the transaction index enabled SHOULD also consult the
+  [cache of committed `TxID`s](#mempool). Its `data` is a JSON string
+  holding the commit height in decimal, for example `"12345"`. A node with the transaction index enabled SHOULD also consult the
   index, which keeps the answer available after the cache entry is evicted.
   Without either, no such answer is given;
 - the cached `CheckTx` response, as today, when that exact pair was refused
   before.
 
 Neither answer is proof. A transaction held in the mempool may still be
-dropped, and a client learns that a transaction was committed only from a
-proof of its inclusion or of its effects. The absence of both answers says
+dropped, and a client learns that a transaction with that `TxID` was
+committed only from a proof of its inclusion in an authenticated block. The absence of both answers says
 nothing about the transaction. Only RPC callers receive these answers; a
 peer that relays a duplicate learns only that it is one. `broadcast_tx_async`
 returns before the transaction is checked and does not report duplicates.
