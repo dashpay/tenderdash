@@ -259,13 +259,12 @@ func (p *Proposaler) verifyProposal(ctx context.Context, proposal *types.Proposa
 		return err
 	}
 
-	if proposer.PubKey == nil {
+	if !rs.Validators.HasPublicKeys || proposer.PubKey == nil {
 		return p.verifyProposalForNonValidatorSet(proposal, rs)
 	}
 
-	// We are part of the validator set, so the signature is checked here — one
-	// signature verification on the consensus goroutine, plus deriving the
-	// digest it runs over. Nothing de-duplicates a proposal that fails that
+	// Signature verification and digest derivation run on the consensus
+	// goroutine. Nothing de-duplicates a proposal that fails that
 	// check: rs.Proposal is set only by one that passes, so every further copy
 	// is verified again. The permit is what bounds the work a sender can force
 	// that way, and it is taken before the digest so the derivation is inside
@@ -349,12 +348,9 @@ func roundStateRefusal(proposal *types.Proposal, rs *cstypes.RoundState) error {
 	return nil
 }
 
-// verifyProposalForNonValidatorSet attests a proposal this node cannot check by
-// signature. Outside the validator set there is no proposer public key, so a
-// commit for the same height and round is the whole attestation. The comparison
-// against that commit is repeated here rather than inherited from the caller:
-// there is no signature check on this path to fall back on, so the acceptance
-// must not rest on a precondition established somewhere else.
+// verifyProposalForNonValidatorSet attests to the proposal's block when the
+// validator set is unready or the proposer key is missing. It independently
+// checks that the parked commit matches the proposal's height, round, and block ID.
 func (p *Proposaler) verifyProposalForNonValidatorSet(proposal *types.Proposal, rs *cstypes.RoundState) error {
 	commit := rs.Commit
 	if commit == nil || commit.Height != proposal.Height || commit.Round != proposal.Round {

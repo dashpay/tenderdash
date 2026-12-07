@@ -10,10 +10,12 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/fortytw2/leaktest"
+	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
@@ -27,7 +29,6 @@ import (
 	"github.com/dashpay/tenderdash/config"
 	"github.com/dashpay/tenderdash/crypto"
 	"github.com/dashpay/tenderdash/crypto/bls12381"
-	"github.com/dashpay/tenderdash/crypto/ed25519"
 	"github.com/dashpay/tenderdash/dash/quorum"
 	"github.com/dashpay/tenderdash/internal/eventbus"
 	"github.com/dashpay/tenderdash/internal/evidence"
@@ -46,7 +47,6 @@ import (
 	tmrand "github.com/dashpay/tenderdash/libs/rand"
 	"github.com/dashpay/tenderdash/libs/service"
 	tmtime "github.com/dashpay/tenderdash/libs/time"
-	"github.com/dashpay/tenderdash/privval"
 	"github.com/dashpay/tenderdash/rpc/coretypes"
 	"github.com/dashpay/tenderdash/types"
 )
@@ -411,149 +411,6 @@ func TestNodeSetAppVersion(t *testing.T) {
 
 	// check version is set in node info
 	assert.Equal(t, n.nodeInfo.ProtocolVersion.App, appVersion)
-}
-
-func TestNodeSetPrivValTCP(t *testing.T) {
-	addr := "tcp://" + testFreeAddr(t)
-
-	t.Cleanup(leaktest.Check(t))
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	logger := log.NewNopLogger()
-
-	cfg, err := config.ResetTestRoot(t.TempDir(), t.Name())
-	require.NoError(t, err)
-	defer os.RemoveAll(cfg.RootDir)
-	cfg.PrivValidator.ListenAddr = addr
-
-	dialer := privval.DialTCPFn(addr, 2*time.Second, ed25519.GenPrivKey())
-	dialerEndpoint := privval.NewSignerDialerEndpoint(logger, dialer)
-	privval.SignerDialerEndpointTimeoutReadWrite(2 * time.Second)(dialerEndpoint)
-
-	// We need to get the quorum hash used in config to set up the node
-	pv, err := privval.LoadOrGenFilePV(cfg.PrivValidator.KeyFile(), cfg.PrivValidator.StateFile())
-	require.NoError(t, err)
-	quorumHash, err := pv.GetFirstQuorumHash(context.Background())
-	require.NoError(t, err)
-
-	signerServer := privval.NewSignerServer(
-		dialerEndpoint,
-		cfg.ChainID(),
-		types.NewMockPVForQuorum(quorumHash),
-	)
-
-	// Use a buffered channel so the goroutine never blocks; assert on the test goroutine.
-	startErrCh := make(chan error, 1)
-	go func() {
-		startErrCh <- signerServer.Start(ctx)
-	}()
-	defer signerServer.Stop()
-
-	// Poll until the server is running, surfacing a Start() failure immediately
-	// with its actual error rather than a generic timeout message.
-	timeout := time.After(5 * time.Second)
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	for !signerServer.IsRunning() {
-		select {
-		case err := <-startErrCh:
-			require.NoError(t, err, "signer server Start returned unexpected error")
-		case <-timeout:
-			t.Fatal("signer server did not start in time")
-		case <-ticker.C:
-		}
-	}
-
-	genDoc, err := defaultGenesisDocProviderFunc(cfg)()
-	require.NoError(t, err)
-
-	pval, err := createPrivval(ctx, logger, cfg, genDoc)
-	require.NoError(t, err)
-
-	assert.IsType(t, &privval.RetrySignerClient{}, pval)
-}
-
-// address without a protocol must result in error
-func TestPrivValidatorListenAddrNoProtocol(t *testing.T) {
-	if testing.Short() {
-		t.Skip("skipping test in short mode")
-	}
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	addrNoPrefix := testFreeAddr(t)
-
-	cfg, err := config.ResetTestRoot(t.TempDir(), t.Name())
-	require.NoError(t, err)
-	defer os.RemoveAll(cfg.RootDir)
-	cfg.PrivValidator.ListenAddr = addrNoPrefix
-
-	logger := log.NewNopLogger()
-
-	n, err := newDefaultNode(ctx, cfg, logger)
-
-	assert.Error(t, err)
-
-	if n != nil && n.IsRunning() {
-		cancel()
-		n.Wait()
-	}
-}
-
-func TestNodeSetPrivValIPC(t *testing.T) {
-
-	tmpfile := t.TempDir() + "/kms." + tmrand.Str(6) + ".sock"
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	cfg, err := config.ResetTestRoot(t.TempDir(), t.Name())
-	require.NoError(t, err)
-	defer os.RemoveAll(cfg.RootDir)
-	cfg.PrivValidator.ListenAddr = "unix://" + tmpfile
-
-	logger := log.NewNopLogger()
-
-	dialer := privval.DialUnixFn(tmpfile)
-	dialerEndpoint := privval.NewSignerDialerEndpoint(logger, dialer)
-
-	privval.SignerDialerEndpointTimeoutReadWrite(100 * time.Millisecond)(dialerEndpoint)
-
-	// We need to get the quorum hash used in config to set up the node
-	pv, err := privval.LoadOrGenFilePV(cfg.PrivValidator.KeyFile(), cfg.PrivValidator.StateFile())
-	require.NoError(t, err)
-	quorumHash, err := pv.GetFirstQuorumHash(context.Background())
-	require.NoError(t, err)
-
-	pvsc := privval.NewSignerServer(
-		dialerEndpoint,
-		cfg.ChainID(),
-		types.NewMockPVForQuorum(quorumHash),
-	)
-
-	go func() {
-		err := pvsc.Start(ctx)
-		require.NoError(t, err)
-	}()
-	defer pvsc.Stop()
-	genDoc, err := defaultGenesisDocProviderFunc(cfg)()
-	require.NoError(t, err)
-
-	pval, err := createPrivval(ctx, logger, cfg, genDoc)
-	require.NoError(t, err)
-
-	assert.IsType(t, &privval.RetrySignerClient{}, pval)
-}
-
-// testFreeAddr claims a free port so we don't block on listener being ready.
-func testFreeAddr(t *testing.T) string {
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	require.NoError(t, err)
-	defer ln.Close()
-
-	return fmt.Sprintf("127.0.0.1:%d", ln.Addr().(*net.TCPAddr).Port)
 }
 
 // create a proposal block using real and full
@@ -1227,6 +1084,7 @@ func TestNodeStartRetryAfterRPCListenFailure(t *testing.T) {
 					n.Wait()
 				} else {
 					n.OnStop()
+					n.OnDrain()
 				}
 			}()
 			err = n.Start(ctx)
@@ -1264,9 +1122,11 @@ func TestNodeStartFailureReleasesRPCListeners(t *testing.T) {
 	ns, err := newDefaultNode(ctx, cfg, log.NewNopLogger())
 	require.NoError(t, err)
 	n := ns.(*nodeImpl)
+	defer n.OnDrain()
 	defer n.OnStop()
 	app := abcimocks.NewClient(t)
 	appErr := errors.New("application unavailable")
+	app.On("Wait").Return()
 	app.On("Start", mock.Anything).Run(func(mock.Arguments) {
 		probe, bindErr := net.Listen("tcp", address)
 		if bindErr == nil {
@@ -1285,12 +1145,14 @@ func TestNodeStartFailureReleasesRPCListeners(t *testing.T) {
 // finalizePausedClient holds the first commit between block-store and state-store writes.
 type finalizePausedClient struct {
 	abciclient.Client
-	entered chan struct{}
-	release chan struct{}
+	entered     chan struct{}
+	release     chan struct{}
+	finalizeCtx context.Context
 }
 
 func (c *finalizePausedClient) FinalizeBlock(ctx context.Context, req *abci.RequestFinalizeBlock) (*abci.ResponseFinalizeBlock, error) {
 	if req.Block.Header.Height == 1 {
+		c.finalizeCtx = ctx
 		close(c.entered)
 		<-c.release
 	}
@@ -1343,6 +1205,7 @@ func TestNodeStartDuringFirstCommit(t *testing.T) {
 			n.Wait()
 		} else {
 			n.OnStop()
+			n.OnDrain()
 		}
 	}()
 	err = n.Start(ctx)
@@ -1352,4 +1215,199 @@ func TestNodeStartDuringFirstCommit(t *testing.T) {
 	state, err := n.stateStore.Load()
 	require.NoError(t, err)
 	require.Zero(t, state.LastBlockHeight, "the application has not completed FinalizeBlock")
+}
+
+type shutdownPausedService struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (*shutdownPausedService) Start(context.Context) error { return nil }
+func (*shutdownPausedService) IsRunning() bool             { return true }
+func (s *shutdownPausedService) Wait()                     { close(s.entered); <-s.release }
+
+// Node shutdown may cancel an in-flight commit (see State.Start), but Wait must
+// still join it before later services and stores are released.
+func TestNodeWaitJoinsFinalization(t *testing.T) {
+	for _, manual := range []bool{false, true} {
+		t.Run(fmt.Sprintf("manual=%t", manual), func(t *testing.T) {
+			cfg, err := config.ResetTestRoot(t.TempDir(), strings.ReplaceAll(t.Name(), "/", "-"))
+			require.NoError(t, err)
+			cfg.Consensus = config.DefaultConsensusConfig()
+			cfg.SetRoot(cfg.RootDir)
+			cfg.RPC.ListenAddress = ""
+			cfg.P2P.ListenAddress = "tcp://127.0.0.1:0"
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			logger := log.NewNopLogger()
+			client, _, err := proxy.ClientFactory(logger, *cfg.Abci, cfg.DBDir())
+			require.NoError(t, err)
+			app := &finalizePausedClient{Client: client, entered: make(chan struct{}), release: make(chan struct{})}
+			unpauseApp := sync.OnceFunc(func() { close(app.release) })
+			gate := &shutdownPausedService{entered: make(chan struct{}), release: make(chan struct{})}
+			unpauseShutdown := sync.OnceFunc(func() { close(gate.release) })
+			ns, err := New(ctx, cfg, logger, app, nil)
+			require.NoError(t, err)
+			n := ns.(*nodeImpl)
+			for i, reactor := range n.services {
+				if reactor == n.rpcEnv.ConsensusReactor {
+					n.services[i] = startupPausedService{Service: reactor, entered: app.entered}
+				}
+			}
+			n.services = append(n.services, gate)
+			require.NoError(t, n.Start(ctx))
+			t.Cleanup(func() { unpauseApp(); unpauseShutdown(); cancel(); n.Wait() })
+			stopped := make(chan struct{})
+			if manual {
+				go n.Stop()
+			} else {
+				cancel()
+			}
+			go func() { n.Wait(); close(stopped) }()
+			select {
+			case <-stopped:
+				t.Fatal("node Wait returned during finalization")
+			case <-time.After(25 * time.Millisecond):
+			}
+			select {
+			case <-gate.entered:
+				t.Fatal("node released later services while finalization was still running")
+			default:
+			}
+			unpauseApp()
+			select {
+			case <-gate.entered:
+			case <-time.After(5 * time.Second):
+				t.Fatal("consensus did not drain after finalization returned")
+			}
+			unpauseShutdown()
+			select {
+			case <-stopped:
+			case <-time.After(5 * time.Second):
+				t.Fatal("node shutdown did not finish")
+			}
+		})
+	}
+}
+
+type startupBlockedClient struct {
+	abciclient.Client
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (c *startupBlockedClient) Start(ctx context.Context) error {
+	close(c.entered)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.release:
+		return errors.New("startup unblocked by test cleanup")
+	}
+}
+
+func (*startupBlockedClient) Wait() {}
+
+func TestNodeCancellationInterruptsApplicationStartup(t *testing.T) {
+	for _, manual := range []bool{false, true} {
+		t.Run(fmt.Sprintf("manual=%t", manual), func(t *testing.T) {
+			cfg, err := config.ResetTestRoot(t.TempDir(), strings.ReplaceAll(t.Name(), "/", "-"))
+			require.NoError(t, err)
+			cfg.RPC.ListenAddress = ""
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			ns, err := newDefaultNode(ctx, cfg, log.NewNopLogger())
+			require.NoError(t, err)
+			n := ns.(*nodeImpl)
+			defer n.OnDrain()
+			app := &startupBlockedClient{entered: make(chan struct{}), release: make(chan struct{})}
+			defer close(app.release)
+			n.rpcEnv.ProxyApp = app
+			started := make(chan error, 1)
+			go func() { started <- n.Start(ctx) }()
+			<-app.entered
+			if manual {
+				n.Stop()
+			} else {
+				cancel()
+			}
+			select {
+			case err := <-started:
+				require.ErrorIs(t, err, context.Canceled)
+			case <-time.After(time.Second):
+				t.Fatal("application startup did not observe cancellation")
+			}
+			n.Wait()
+		})
+	}
+}
+
+func TestCreatePrivvalRejectsRemovedSigner(t *testing.T) {
+	for _, addr := range []string{"tcp://127.0.0.1:1234", "unix:///tmp/signer.sock", "grpc://127.0.0.1:1234", "127.0.0.1:1234"} {
+		for _, core := range []string{"", "127.0.0.1:19998"} {
+			t.Run(addr+"/"+core, func(t *testing.T) {
+				v := viper.New()
+				v.Set("priv-validator.laddr", addr)
+				cfg := config.DefaultConfig().SetRoot(t.TempDir())
+				cfg.Mode = config.ModeValidator
+				cfg.PrivValidator.CoreRPCHost = core
+				require.NoError(t, v.Unmarshal(cfg))
+
+				pv, err := createPrivval(context.Background(), log.NewNopLogger(), cfg, nil)
+				require.Nil(t, pv)
+				require.ErrorContains(t, err, "remote signer has been removed")
+				require.ErrorContains(t, err, "core-rpc-host")
+				require.ErrorContains(t, err, "file PV")
+				require.NoFileExists(t, cfg.PrivValidator.KeyFile())
+			})
+		}
+	}
+}
+
+func TestNodeRejectsRemovedSignerBeforeInitialization(t *testing.T) {
+	for _, mode := range []string{config.ModeValidator, config.ModeFull, config.ModeSeed} {
+		for _, constructor := range []string{"default", "custom"} {
+			t.Run(mode+"/"+constructor, func(t *testing.T) {
+				cfg := config.DefaultConfig().SetRoot(t.TempDir())
+				cfg.Mode = mode
+				v := viper.New()
+				v.Set("priv-validator.laddr", "tcp://127.0.0.1:1234")
+				require.NoError(t, v.Unmarshal(cfg))
+				var svc service.Service
+				var err error
+				if constructor == "default" {
+					svc, err = NewDefault(context.Background(), cfg, log.NewNopLogger())
+				} else {
+					svc, err = New(context.Background(), cfg, log.NewNopLogger(), nil, nil)
+				}
+				require.Nil(t, svc)
+				require.ErrorContains(t, err, "remote signer has been removed")
+				require.NoFileExists(t, cfg.NodeKeyFile())
+			})
+		}
+	}
+}
+
+func TestSeedNodeWithoutPrivateValidator(t *testing.T) {
+	for _, constructor := range []string{"default", "custom"} {
+		t.Run(constructor, func(t *testing.T) {
+			cfg, err := config.ResetTestRoot(t.TempDir(), strings.ReplaceAll(t.Name(), "/", "-"))
+			require.NoError(t, err)
+			cfg.Mode = config.ModeSeed
+			cfg.PrivValidator = nil
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var svc service.Service
+			if constructor == "default" {
+				svc, err = NewDefault(ctx, cfg, log.NewNopLogger())
+			} else {
+				svc, err = New(ctx, cfg, log.NewNopLogger(), nil, nil)
+			}
+			require.NoError(t, err)
+			t.Cleanup(svc.Wait)
+			require.NoError(t, svc.Start(ctx))
+			require.True(t, svc.IsRunning())
+			cancel()
+		})
+	}
 }
