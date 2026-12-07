@@ -945,6 +945,10 @@ is no compact proof that a transaction was committed with a given witness.
 - Fees and discounts for witness bytes.
 - Proofs that a sidecar is available, such as erasure coding or sampling.
 - A commitment to witnesses in the header, for compact witness proofs.
+- Peer penalties and per-peer rate limits for pairs whose witness fails
+  `CheckTx`. The Core witness DIP
+  ([dashpay/dips#203](https://github.com/dashpay/dips/pull/203)) scores a
+  peer 100 for a malformed copy; this page specifies nothing comparable.
 
 ## Test vectors
 
