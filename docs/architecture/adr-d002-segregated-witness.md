@@ -106,7 +106,9 @@ Summary of the design. The specification has the exact rules.
   else**, and that a block containing an unauthorized transaction is rejected.
   Neither the witnesses nor their part-set header affect results, the
   execution context or vote extensions; the header is an input only to the
-  accept or reject verdict.
+  accept or reject verdict. Witnesses are checked in `CheckTx`,
+  `PrepareProposal` and `ProcessProposal`; `FinalizeBlock` relies on the
+  verdict and executes every transaction as authorized.
 * **D10. The mempool holds one pair per `TxID` and remembers rejected pairs by
   `WTxID`.**
 * **D11. The application assigns meaning to witness positions** and may return

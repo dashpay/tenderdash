@@ -474,6 +474,15 @@ Tenderdash sets `witnesses_omitted` only in the two cases defined under
 `Block.WitnessPartSetHeader`. Witnesses are not sent to
 [`FinalizeBlock`](../abci/methods.md#finalizeblock).
 
+Witnesses are checked in `CheckTx`, `PrepareProposal` and `ProcessProposal`,
+never in `FinalizeBlock`. Tenderdash finalizes a block only after the
+application accepted it in `ProcessProposal`, with its witnesses or, in the
+cases defined under [Synchronization](#synchronization), with
+`witnesses_omitted`. `FinalizeBlock` executes every transaction of the block
+as authorized, on every path: a commit in consensus, block sync, handshake
+replay, and an execution that the application repeats because its execution
+context belongs to another block.
+
 ### ExtendVote and VerifyVoteExtension
 
 No field is added. These requests identify a block by `hash`, which blocks
@@ -528,7 +537,7 @@ These are added to the [application requirements](../abci/app-requirements.md).
    `witness_part_set_header`. The execution context of an accepted block does
    not depend on the witnesses or their header (requirement 1), so it may
    stay keyed as today; `ExtendVote` and `VerifyVoteExtension` are answered
-   from it.
+   from it. `FinalizeBlock` relies on the verdict and checks no witness.
 
 A divergence between validated and omitted execution in a hashed result (the
 app hash, the code, data and gas of a transaction result, the validator and
