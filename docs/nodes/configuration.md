@@ -536,7 +536,7 @@ We will cover the new and deprecated parameters below.
 
 ### New Parameters
 
-There are three new parameters, which are enabled if use-legacy is set to false.
+There are three new parameters.
 
 - `queue-type` = sets the type of queue the p2p layer uses: `fifo`, `priority` or `simple-priority`. The default is `simple-priority`.
 - `bootstrap-peers` = is a list of comma seperated peers which will be used to bootstrap the address book.
