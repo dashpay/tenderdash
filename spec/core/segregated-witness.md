@@ -1,9 +1,14 @@
 # Segregated Witness
 
 > **Status: draft, not implemented.** This page specifies protocol changes
-> proposed for `CONSENSUS_VERSION_3`. No released version implements them. Until
-> they are implemented, the other pages of this specification describe the
-> protocol in force and do not mention witnesses. The rationale, the rejected
+> proposed for `CONSENSUS_VERSION_3`, the hard fork that also activates the
+> full consensus parameter commitment
+> ([#1593](https://github.com/dashpay/tenderdash/pull/1593)) and
+> same-block randomness
+> ([#1583](https://github.com/dashpay/tenderdash/pull/1583)). No released
+> version implements them. Until they are implemented, the other pages of
+> this specification describe the protocol in force and do not mention
+> witnesses. The rationale, the rejected
 > alternatives and the open questions are in
 > [ADR D002](../../docs/architecture/adr-d002-segregated-witness.md).
 
@@ -122,9 +127,9 @@ witness part against a value the proposer signed.
 | --- | --- | --- | --- | --- |
 | [BlockParams](./data_structures.md#blockparams) | max_witness_bytes | int64 | Maximum length of the sidecar of one block. `0` forbids witnesses. | 4 |
 | [BlockParams](./data_structures.md#blockparams) | witness_retention | int64 | Number of the latest blocks whose sidecars a node keeps: the [retention window](#storage-and-pruning). | 5 |
-| [VersionParams](./data_structures.md#versionparams) | `CONSENSUS_VERSION_3` | enum value | Enables the rules on this page. | 3 |
-| `HashedParams` | block_max_witness_bytes | int64 | `Block.MaxWitnessBytes`, hashed into `Header.ConsensusHash`. | 6 |
-| `HashedParams` | block_witness_retention | int64 | `Block.WitnessRetention`, hashed into `Header.ConsensusHash`. | 7 |
+| [VersionParams](./data_structures.md#versionparams) | `CONSENSUS_VERSION_3` | enum value | Enables the rules on this page, together with the full parameter commitment and same-block randomness. | 3 |
+| `HashedParamsV2` | block_max_witness_bytes | int64 | `Block.MaxWitnessBytes`, hashed into `Header.ConsensusHash`. | 18 |
+| `HashedParamsV2` | block_witness_retention | int64 | `Block.WitnessRetention`, hashed into `Header.ConsensusHash`. | 19 |
 
 - `max_witness_bytes >= 0`.
 - While `max_witness_bytes > 0`,
@@ -134,13 +139,18 @@ witness part against a value the proposer signed.
   one block keep holding, such as the memory a node needs for one proposal.
   A parameter set with `max_witness_bytes == 0` keeps today's limits, at
   every consensus version.
-- `max_witness_bytes > 0` requires `consensus_version >= CONSENSUS_VERSION_3`.
+- `max_witness_bytes > 0` and `witness_retention > 0` each require
+  `consensus_version >= CONSENSUS_VERSION_3`.
 - `witness_retention >= 0`, and `witness_retention > 0` while
   `max_witness_bytes > 0`. Each network chooses its value; Tenderdash has no
   default.
-- A zero `block_max_witness_bytes` or `block_witness_retention` is not
-  encoded. With every other parameter equal, `ConsensusHash` is the same as
-  without the fields.
+- Under `CONSENSUS_VERSION_3`, `ConsensusHash` is the hash of the complete
+  `HashedParamsV2` snapshot of the full parameter commitment
+  ([#1593](https://github.com/dashpay/tenderdash/pull/1593)). The two
+  parameters are its tags 18 and 19, after the 17 tags of that
+  specification, which has to list them before its schema is frozen. A zero
+  value is omitted, as for every scalar of the snapshot. The legacy
+  `HashedParams` gains no field: below version 3 both parameters are zero.
 - Field number 3 of `BlockParams` is left unused: upstream Tendermint used it
   for `time_iota_ms`.
 
@@ -175,6 +185,14 @@ with a consensus parameter update.
 | `A` | old | The application returns the update. `Header(A).NextConsensusHash` commits to the new parameters. Block `A` follows the old rules and has no sidecar. |
 | `A + 1` and later | new | The rules on this page apply. Blocks may have sidecars once `Block.MaxWitnessBytes > 0`. |
 
+- Version 3 activates the rules on this page, the full parameter commitment
+  ([#1593](https://github.com/dashpay/tenderdash/pull/1593)) and
+  same-block randomness
+  ([#1583](https://github.com/dashpay/tenderdash/pull/1583)) together, as
+  one hard fork.
+  The update returned by block `A` follows the activation rules of the full
+  commitment: it supplies every parameter group, the block group with
+  `max_witness_bytes` and `witness_retention`.
 - Every validator must run software that implements `CONSENSUS_VERSION_3`
   before height `A`: block `A` already commits to the new parameters.
 - A node MUST refuse a parameter update to a consensus version it does not
@@ -903,9 +921,10 @@ is no compact proof that a transaction was committed with a given witness.
 To be added with the implementation: `WTxID`; canonical and non-canonical
 sidecar encodings with empty and non-empty entries; sidecars of one part, of
 exactly one full part and of several parts; proposal sign bytes with and
-without `witness_part_set_header`; `ConsensusHash` with a zero and a positive
-`max_witness_bytes` and `witness_retention`; a `RequestProcessProposal` at the size limits; a witness
-part whose proof holds and whose length breaks the cut; a witness part whose
+without `witness_part_set_header`; `HashedParamsV2` with a zero and a
+positive `max_witness_bytes` and `witness_retention`; a
+`RequestProcessProposal` at the size limits; a witness part whose proof holds
+and whose length breaks the cut; a witness part whose
 Merkle proof holds with a `Proof.Total` that differs from the header's
 `Total`; a trust anchor whose hash matches the served block and whose
 part-set header does not.
