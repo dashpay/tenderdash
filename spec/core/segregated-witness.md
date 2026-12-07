@@ -155,6 +155,11 @@ witness part against a value the proposer signed.
   `HashedParams` gains no field: below version 3 both parameters are zero.
 - Field number 3 of `BlockParams` is left unused: upstream Tendermint used it
   for `time_iota_ms`.
+- A `BlockParams` group in a consensus parameter update replaces all four of
+  its fields, `max_bytes`, `max_gas`, `max_witness_bytes` and
+  `witness_retention`, as a present group replaces the whole group today. An
+  application that changes one of them resends the others. A field it leaves
+  out is zero, which forbids witnesses and sets the retention to zero.
 
 `Block.MaxBytes` keeps its meaning. While `max_witness_bytes > 0`, the space
 for transactions (`MaxDataBytes`) is reduced by 42 bytes, the largest encoding
@@ -644,14 +649,18 @@ match is rejected, and compare the complete responses and the vote extensions.
   `validated`, because it is `omitted` or missing, or the block store's base
   if there is none. Blocks without a sidecar do not affect it.
 - The **retention window** of a node whose latest stored block is at height
-  `H` holds the heights above `H - Block.WitnessRetention`, taken from the
-  consensus parameters in force at `H + 1`. A node MUST NOT delete a sidecar
+  `H` holds every height `h <= H` for which `H - h` is less than the largest
+  `Block.WitnessRetention` in force at any height from `h + 1` to `H + 1`.
+  With a constant value these are the heights above
+  `H - Block.WitnessRetention`. A decrease, to zero included, releases no
+  block early: a block stays in the window as long as any value in force
+  since the block would keep it. A node MUST NOT delete a sidecar
   it holds for a block in its retention window. Peers a few heights behind
   can then complete proposals and commits, and catch up through block sync.
   The rule does not oblige a node to obtain sidecars it does not hold, such
   as those below its trust anchor or its state sync snapshot, or those it
-  deleted before the window grew. While `Block.WitnessRetention` is positive,
-  block pruning does not delete a block in the retention window either:
+  deleted before the window grew. While the window is not empty, block
+  pruning does not delete a block in the retention window either:
   blocks are pruned below the lower of the retain height and the lowest
   height of the window. Deleting a block deletes its sidecar.
 - With constant limits the window takes at most `Block.WitnessRetention`
@@ -1028,7 +1037,10 @@ To be added with the implementation: `WTxID`; canonical and non-canonical
 sidecar encodings with empty and non-empty entries; sidecars of one part, of
 exactly one full part and of several parts; proposal sign bytes with and
 without `witness_part_set_header`; `HashedParamsV2` with a zero and a
-positive `max_witness_bytes` and `witness_retention`; a
+positive `max_witness_bytes` and `witness_retention`; a block-group update that
+changes only `max_bytes` and resends both witness parameters, and one that
+leaves them out and so sets both to zero; the retention window after a decrease
+of `witness_retention`, to zero included; a
 `RequestProcessProposal` and a `ResponsePrepareProposal` at the size limits; a
 duplicate broadcast of a transaction committed with an error result, answered
 `TxAlreadyCommitted`; a witness part whose proof holds

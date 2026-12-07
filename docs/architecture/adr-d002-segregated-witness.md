@@ -123,7 +123,9 @@ Summary of the design. The specification has the exact rules.
 * **D12. Every node keeps the sidecars it holds of the latest blocks;
   pruning older ones is its local choice.** The number of blocks is a consensus parameter,
   `Block.WitnessRetention`, hashed like the other block parameters and set by
-  each network. A node setting would promise peers nothing, and a protocol
+  each network. A block stays in the window under the largest value in force
+  since it, so lowering the parameter releases no sidecar early, and a block
+  group update resends all four block parameters. A node setting would promise peers nothing, and a protocol
   constant could change only with a release. What a node holds is reported to
   peers as a witness base, an availability hint, not a promise.
 * **D13. Archive nodes keep every sidecar, and the network relies on them.**
