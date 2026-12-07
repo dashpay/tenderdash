@@ -115,8 +115,9 @@ succeeds (`blockExecutor.ensureProcess`). Any **other** error **panics**
 the node: transport failure, `UNKNOWN` status, or a malformed response — an
 `AppHash` of the wrong size fails `ResponseProcessProposal.Validate` and
 `tx_results` not matching the transactions fails `validateExecTxResults`,
-both returned by `BlockExecutor.ProcessProposal` as plain errors, not as
-`ErrInvalidBlock`. The same block
+and an invalid consensus-parameter or validator-set update fails the state
+changeset, all returned by `BlockExecutor.ProcessProposal` wrapping
+`ErrMalformedResponse`, not `ErrInvalidBlock`. The same block
 reaching `EnterPrecommit` via a polka would call `mustEnsureProcess`, which
 panics on failure — a node that could not process a block cannot have a
 polka-matching proposal block for it unless the application is
