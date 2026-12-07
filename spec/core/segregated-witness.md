@@ -699,8 +699,11 @@ The steps for one block:
    - **A `Block.WitnessPartSetHeader`, in every other case.** The node
      requests the sidecar and processes the block with its witnesses, as
      described in step 3. A node may do so below its anchor too.
-3. With a requested sidecar: the node cuts the served sidecar bytes into
-   parts and compares the resulting part-set header with
+3. With a requested sidecar: if the served sidecar is longer than
+   `Block.MaxWitnessBytes` of this height, the node refuses it before cutting
+   it into parts. The peer is then faulty, as for any malformed response, and
+   the node asks another. Otherwise the node cuts the served sidecar bytes
+   into parts and compares the resulting part-set header with
    `Block.WitnessPartSetHeader`. If they differ, the peer is faulty, as a peer
    that serves a wrong block is, and the node asks another. An honest peer
    serves the bytes it validated, whose canonical cut matches. If no peer
@@ -809,7 +812,8 @@ New messages, with the P2P `Envelope` tags 35, 36 and 37:
 | `NoWitnessResponse` | height | int64 | The peer does not hold a sidecar for this height. | 1 |
 
 A `WitnessResponse` is at most `MaxBlockSizeBytes` long, like a
-`BlockResponse`. The requester knows from the block whether a sidecar exists,
+`BlockResponse`. A sidecar longer than `Block.MaxWitnessBytes` of its height
+is refused before it is cut into parts ([Block sync](#block-sync), step 3). The requester knows from the block whether a sidecar exists,
 so it never asks for one that does not.
 
 One field is added to `StatusResponse`:
