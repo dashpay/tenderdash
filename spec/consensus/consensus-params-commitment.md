@@ -202,7 +202,7 @@ The source of truth is
 seven parameter groups in this base, including the version 2 proposer liveness
 timeouts and the two segregated witness block limits. Durations are signed
 64-bit nanosecond counts.
-`Version.AppVersion` is deprecated and excluded rather than committed (see
+`Version.AppVersion` is removed and therefore not committed (see
 [application version](#application-version-is-not-a-consensus-parameter)).
 Tags are contiguous; the schema is not frozen yet.
 

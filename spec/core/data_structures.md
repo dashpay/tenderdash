@@ -344,7 +344,7 @@ Address is a type alias of a slice of bytes, calculated by hashing the public ke
 | block     | [BlockParams](#blockparams)         | Parameters limiting the size and gas of a block.                             | 1            |
 | evidence  | [EvidenceParams](#evidenceparams)   | Parameters limiting the validity of evidence of byzantine behaviour.         | 2            |
 | validator | [ValidatorParams](#validatorparams) | Parameters limiting the types of public keys validators can use.             | 3            |
-| version   | [VersionParams](#versionparams)     | The ABCI application and consensus versions.                                 | 4            |
+| version   | [VersionParams](#versionparams)     | The consensus protocol version.                                              | 4            |
 | synchrony | [SynchronyParams](#synchronyparams) | Bounds under which a proposal timestamp is considered timely.                | 5            |
 | timeout   | [TimeoutParams](#timeoutparams)     | Timeouts of the consensus steps.                                             | 6            |
 | abci      | [ABCIParams](#abciparams)           | Application Blockchain Interface options.                                    | 7            |

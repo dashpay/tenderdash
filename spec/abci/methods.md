@@ -651,7 +651,7 @@ See the generated [Misbehavior schema](api.md#tendermint-abci-Misbehavior).
     | block     | [BlockParams](../core/data_structures.md#blockparams)         | Parameters limiting the size of a block and time between consecutive blocks. | 1            |
     | evidence  | [EvidenceParams](../core/data_structures.md#evidenceparams)   | Parameters limiting the validity of evidence of byzantine behaviour.         | 2            |
     | validator | [ValidatorParams](../core/data_structures.md#validatorparams) | Parameters limiting the types of public keys validators can use.             | 3            |
-    | version   | [VersionsParams](../core/data_structures.md#versionparams)    | The ABCI application version.                                                | 4            |
+    | version   | [VersionParams](../core/data_structures.md#versionparams)     | The consensus protocol version.                                              | 4            |
 
 ### ProofOps
 
