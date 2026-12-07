@@ -31,7 +31,11 @@ to vote. Once the block is committed, a node may delete the sidecar, and a node
 that syncs old blocks may be configured to skip it.
 
 Tenderdash does not interpret either byte string. The application defines the
-split and validates witnesses.
+split and validates witnesses. A transaction commits to its witness by a hash
+that the application defines, as a Dash Core transaction does, so the
+transaction hash names the witness too
+([requirement 6](#application-requirements)). The witness itself is stored,
+served and deleted apart from the block.
 
 The layout of the header, the way headers, `DataHash` and transactions are
 hashed, light blocks and state sync do not change. A chain that does not
@@ -48,8 +52,8 @@ header that covers that block's witness commitment.
 | --- | --- |
 | Transaction (`tx`) | An entry of [`Data.Txs`](./data_structures.md#data). Unchanged. |
 | Witness | Bytes attached to one transaction. May be empty. |
-| `TxID` | `SHA256(tx)`. This is the existing transaction hash (`Tx.Hash`). It does not depend on the witness. |
-| `WTxID` | `SHA256("tenderdash/wtxid" ‖ TxID ‖ SHA256(witness))`. Identifies a transaction together with one witness. Used by the [mempool](#mempool) only. |
+| `TxID` | `SHA256(tx)`. This is the existing transaction hash (`Tx.Hash`). The transaction commits to its witness ([requirement 6](#application-requirements)), so the `TxID` names the witness too. |
+| `WTxID` | `SHA256("tenderdash/wtxid" ‖ TxID ‖ SHA256(witness))`. Identifies a pair as received, whether or not its witness matches the transaction's commitment. Used only by the [mempool](#mempool)'s memory of refused pairs. |
 | Witness sidecar | The encoded [`WitnessData`](#witnessdata) of one block: one witness per transaction. |
 
 A block **has a sidecar** when at least one of its transactions has a non-empty
@@ -463,9 +467,8 @@ Changes to [`PrepareProposal`](../abci/methods.md#prepareproposal):
   `max_witness_bytes`. Tenderdash validates this like the other response
   limits.
 - A record is matched to a mempool transaction by its `tx` bytes alone. The
-  application MAY return a witness that differs from the one it received
-  ([requirement 6](#application-requirements)). The mempool entry is not
-  changed.
+  application returns the witness the transaction commits to
+  ([requirement 6](#application-requirements)).
 - `witness` is ignored in `REMOVED` and `DELAYED` records.
 - The application MUST mark a transaction that the block's witnesses do not
   authorize as `REMOVED`.
@@ -507,7 +510,8 @@ context belongs to another block.
 ### ExtendVote and VerifyVoteExtension
 
 No field is added. These requests identify a block by `hash`, which blocks
-that differ only in their witnesses share. For a block the application
+that differ only in their sidecars share; at most one of them has witnesses
+that match the commitments of its transactions. For a block the application
 accepts, the execution context they are answered from and the vote extensions
 do not depend on the witnesses or on `witness_part_set_header`
 ([requirement 1](#application-requirements)).
@@ -542,18 +546,22 @@ These are added to the [application requirements](../abci/app-requirements.md).
    without the signing keys can turn a valid witness into a different valid
    one for the same transaction. That takes strict parsing with no padding and
    no ignored bytes, and signature checks that exclude equivalent encodings of
-   one signature. Otherwise a relaying node can change a witness, its `WTxID`
-   and the space it takes in a block.
+   one signature. Otherwise a relaying node could replace a witness with
+   another valid one and the commitment with that witness's hash, and so give
+   the same authorization another `TxID` and size.
 5. **A witness cannot be reused.** What the witnesses of a block prove MUST
    cover the bytes of every transaction they authorize, so that a witness
    cannot authorize any other transaction.
-6. **The meaning of a position belongs to the application.** Tenderdash only
-   requires one entry per transaction. The application decides what the entry
-   at a position authorizes. It MAY let one entry authorize several
-   transactions of the same block, the others having empty entries, as long
-   as requirements 1 to 5 hold for the block as a whole.
+6. **A transaction commits to its witness.** A transaction with a non-empty
+   witness contains a hash of that witness, in a form the application
+   defines. Where witnesses are supplied, the application refuses, without a
+   fee, a pair whose witness does not match the commitment of its transaction, an empty witness included,
+   and a non-empty witness beside a transaction without a commitment. The
+   `TxID` therefore names exactly one valid witness, and the entry at a
+   position authorizes only the transaction at that position.
 7. **A verdict belongs to a block and its witnesses.** `hash` does not
-   identify the witnesses. An application that keeps the verdict of
+   identify the sidecar a proposal carries: a proposal with the same header
+   can carry a sidecar whose witnesses do not match. An application that keeps the verdict of
    `ProcessProposal` for a block keys it on `hash` together with
    `witness_part_set_header`. The execution context of an accepted block does
    not depend on the witnesses or their header (requirement 1), so it may
@@ -565,8 +573,8 @@ app hash, the code, data and gas of a transaction result, the validator and
 parameter updates) stops the node that omits witnesses, because the header no
 longer matches. A divergence in events or in other fields that are not hashed
 goes unnoticed on that node. Applications should test both paths against each
-other, and against a block with the same header and other valid witnesses, and
-compare the complete responses and the vote extensions.
+other, and test that a block with the same header and witnesses that do not
+match is rejected, and compare the complete responses and the vote extensions.
 
 ## Mempool
 
@@ -590,7 +598,8 @@ compare the complete responses and the vote extensions.
 - A pair that fails `CheckTx` is remembered by its `WTxID`, in a bounded cache,
   and only that exact pair is refused later. A pair with the same `TxID` and a
   different witness is checked on its own. Otherwise anyone could block a
-  transaction by sending it first with a broken witness.
+  transaction by sending it first with a witness that does not match its
+  commitment.
 - When a block is committed, its transactions are removed from the mempool by
   `TxID`, whatever witness the block carried. The node keeps a bounded cache
   of committed `TxID`s, each with its commit height, separate from the
@@ -857,8 +866,10 @@ contain witnesses.
 | `block_witness` (new) | Returns the sidecar of a height, or an error when the node does not hold it. |
 | `status` | The sync information reports the [witness base and the validated base](#storage-and-pruning). Both are absent when the block store is empty. |
 
-A witness returned over RPC is not authenticated: the proof returned by `tx`
-with `prove = true` covers the transaction only. See
+A witness returned over RPC is not authenticated by Tenderdash: the proof
+returned by `tx` with `prove = true` covers the transaction, which commits to
+its witness, and whether a returned witness matches that commitment is checked
+with the application's format. See
 [Light clients](#light-clients).
 
 ### Duplicate transactions
@@ -889,8 +900,12 @@ commits and `DataHash` proofs are verified as today, and no sidecar is needed.
 
 A sidecar can be authenticated only with the bytes of its block, through
 `Block.WitnessPartSetHeader`, or, before the block is assembled, by the
-proposer's signature on the proposal. The header does not commit to witnesses, so there
-is no compact proof that a transaction was committed with a given witness.
+proposer's signature on the proposal. The header does not commit to witnesses
+directly. A transaction commits to its witness
+([requirement 6](#application-requirements)), so a `DataHash` proof of the
+transaction together with the witness bytes shows that the transaction was
+committed with that witness. Checking the commitment needs the application's
+format.
 
 ## Security considerations
 
@@ -922,8 +937,8 @@ is no compact proof that a transaction was committed with a given witness.
    operator's anchor, a complete `BlockID` linked to its ancestors through
    `LastBlockID`, and on the commits. On handshake replay, it relies on the
    witness status it stored for its own blocks. After sidecars are
-   pruned, the evidence that old transactions were authorized is gone, and
-   that history can be re-validated only from nodes that kept the sidecars.
+   pruned, a transaction still commits to its witness, and its authorization
+   can be re-validated by anyone who kept the witness bytes.
 6. **Mempool poisoning.** See the `WTxID` rules in [Mempool](#mempool).
 7. **Witness malleability.** Tenderdash cannot tell a canonical witness from a
    padded one. See application requirement 4.
@@ -944,7 +959,8 @@ is no compact proof that a transaction was committed with a given witness.
   belong to the application.
 - Fees and discounts for witness bytes.
 - Proofs that a sidecar is available, such as erasure coding or sampling.
-- A commitment to witnesses in the header, for compact witness proofs.
+- A commitment to witnesses in the header. Transactions commit to their
+  witnesses, which gives compact witness proofs through `DataHash`.
 - Peer penalties and per-peer rate limits for pairs whose witness fails
   `CheckTx`. The Core witness DIP
   ([dashpay/dips#203](https://github.com/dashpay/dips/pull/203)) scores a

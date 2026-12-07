@@ -36,9 +36,7 @@ about nine tenths of a block. With the current design all of it:
   transactions;
 * is stored for as long as the block is stored;
 * is downloaded by every node that syncs blocks, and handed to its
-  application;
-* is part of the transaction hash, so the identifier of a transaction changes
-  with its signature.
+  application.
 
 A signature matters while the network decides whether to accept the
 transaction. After the block is committed, the commit vouches for it. That
@@ -54,7 +52,8 @@ nodes keep witnesses. They are estimates, not measurements.
   serve and prove those blocks.
 * G3. A node can sync old blocks without downloading or verifying witnesses,
   when its operator chooses to.
-* G4. The identifier of a transaction does not depend on its witness.
+* G4. The identifier of a transaction commits to its witness, as a Dash Core
+  txid does, and nobody without the signing keys can change it.
 * G5. Chains and transactions that use no witnesses are not affected. A chain
   that does not activate the new rules keeps the same bytes and hashes. After
   activation, a block without witnesses is encoded and hashed as today, and a
@@ -68,7 +67,8 @@ nodes keep witnesses. They are estimates, not measurements.
 * The signature schemes, the format and the versioning of witnesses. They
   belong to the application.
 * Fee policy for witness bytes.
-* Compact proofs that a transaction was committed with a given witness.
+* A header commitment to witnesses. The transaction's own commitment gives
+  compact witness proofs through `DataHash`.
 
 ## Decision
 
@@ -77,7 +77,8 @@ Summary of the design. The specification has the exact rules.
 * **D1. The client and the application split the transaction; Tenderdash
   carries two byte strings.** A submitted transaction is a pair `(tx,
   witness)`. Tenderdash interprets neither. The transaction hash stays
-  `SHA256(tx)`.
+  `SHA256(tx)`. The transaction commits to its witness by a hash the
+  application defines, so the hash names the witness too, as in Dash Core.
 * **D2. Witnesses travel in a sidecar next to the block.** The block is
   encoded, cut into parts and identified as today, with one optional field
   more (D3). The sidecar has its own part set.
@@ -114,9 +115,9 @@ Summary of the design. The specification has the exact rules.
   verdict and executes every transaction as authorized.
 * **D10. The mempool holds one pair per `TxID` and remembers rejected pairs by
   `WTxID`.**
-* **D11. The application assigns meaning to witness positions** and may return
-  different witnesses from `PrepareProposal`. One entry may authorize several
-  transactions of a block.
+* **D11. The entry at a position authorizes the transaction at that
+  position**, and only the witness its transaction commits to is valid there.
+  `PrepareProposal` returns the witnesses it received.
 * **D12. Every node keeps the sidecars of the latest blocks; pruning older
   ones is its local choice.** The number of blocks is a consensus parameter,
   `Block.WitnessRetention`, hashed like the other block parameters and set by
@@ -184,7 +185,8 @@ operator explicitly trusts (D8).
 
 ### A6. Raise `Block.MaxBytes` and compress
 
-No protocol change. It meets none of G2 to G4, and signatures do not compress.
+No protocol change. It meets neither G2 nor G3, and signatures do not
+compress.
 
 ### A7. Keep signatures out of Tenderdash entirely
 
@@ -194,6 +196,20 @@ Rejected. Validators must hold the signatures before they vote, so the
 application would need its own gossip with the same availability guarantee.
 That is the sidecar, built a second time.
 
+### A8. An identifier that does not depend on the witness
+
+The transaction carries no commitment to its witness, so its identifier stays
+the same when it is signed again, and a block may carry any valid witnesses for
+its transactions.
+
+Rejected. Dash Core's post-quantum witnesses commit to the witness in the
+transaction, and Platform follows the same model. With the commitment, a
+`DataHash` proof together with the witness bytes proves authorization, also
+after the sidecar is pruned; a block hash names the witnesses of its valid
+sidecar; and no relay can swap a witness. The cost is one hash per transaction
+in the block, and a new identifier when a transaction is signed again with a
+signature scheme that is not deterministic.
+
 ## Consequences
 
 ### Positive
@@ -202,7 +218,8 @@ That is the sidecar, built a second time.
   tenth for the transaction sizes above.
 * Syncing below a trust anchor saves the same share of download, less the
   headers fetched for the anchor, and all the signature verification.
-* Transaction identifiers are stable.
+* A transaction identifier commits to its witness, and a `DataHash` proof
+  with the witness bytes proves authorization.
 * The header layout, light clients and state sync are untouched. Chains that
   do not activate the new rules see no change.
 * The signature scheme can change again later without touching Tenderdash.
@@ -229,9 +246,10 @@ That is the sidecar, built a second time.
 
 ### Limitations
 
-* **Pruning discards evidence.** A pruned sidecar is the only evidence that an
-  old transaction was authorized. History can be re-validated only from nodes
-  that kept the sidecars. The chain does not guarantee that such nodes exist.
+* **Pruning discards evidence.** After a sidecar is pruned, the transaction
+  still commits to its witness, but only those who kept the witness bytes can
+  show that an old transaction was authorized. The chain does not guarantee
+  that anyone does.
 * **Evidence of an invalid committed block is not guaranteed to survive.** A
   node reports such a block and stops; keeping the offending bytes is
   recommended, not required.
@@ -260,9 +278,10 @@ That is the sidecar, built a second time.
    default for received messages applies. Tests cover both transports at the
    limits.
 3. **ABCI bindings** (`rs-tenderdash-abci`). Regenerate with the new fields.
-4. **Application** (Drive). Define the witness format, split state
-   transitions, validate witnesses in `CheckTx` and `ProcessProposal`, honour
-   `witnesses_omitted`, meet the application requirements.
+4. **Application** (Drive). Define the witness format and its commitment in
+   the transaction, split state transitions, validate witnesses in `CheckTx`
+   and `ProcessProposal`, honour `witnesses_omitted`, meet the application
+   requirements.
 5. **Gateways and clients** (DAPI, SDKs). Submit `(tx, witness)`.
 6. **Activation.** After every node runs the new software, and the ABCI
    transports of every node, the application's end included, carry the
@@ -278,9 +297,9 @@ handling; storage, witness status and pruning; block sync and handshake replay;
 RPC.
 
 A test mode that runs `ProcessProposal` with and without witnesses, and with
-other valid witnesses for the same header, and compares the complete responses
-and the vote extensions would catch applications that break D9 before they
-reach a live network.
+witnesses that do not match for the same header, and compares the complete
+responses and the vote extensions would catch applications that break D9 before
+they reach a live network.
 
 ## Open questions
 
