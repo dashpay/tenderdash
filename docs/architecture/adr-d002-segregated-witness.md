@@ -53,7 +53,7 @@ nodes keep witnesses. They are estimates, not measurements.
 * G3. A node can sync old blocks without downloading or verifying witnesses,
   when its operator chooses to.
 * G4. The identifier of a transaction commits to its witness, as a Dash Core
-  txid does, and nobody without the signing keys can change it.
+  txid does, and a relay that holds one complete pair cannot change it.
 * G5. Chains and transactions that use no witnesses are not affected. A chain
   that does not activate the new rules keeps the same bytes and hashes. After
   activation, a block without witnesses is encoded and hashed as today, and a
@@ -161,8 +161,10 @@ sync, external tools) would have to be upgraded before activation or reject
 the chain. A header field can be added later, in another consensus version,
 without changing this design.
 
-Committing through `DataHash` instead was rejected for the same reason and
-because it breaks existing transaction proofs.
+Changing the leaves of `DataHash` to cover witnesses was rejected for the same
+reason and because it breaks existing transaction proofs. The commitment the
+application puts inside the transaction (D1) needs neither: the existing
+`DataHash` proof of the transaction covers it.
 
 ### A4. The sidecar's part-set header in `BlockID`
 
@@ -204,9 +206,10 @@ its transactions.
 
 Rejected. Dash Core's post-quantum witnesses commit to the witness in the
 transaction, and Platform follows the same model. With the commitment, a
-`DataHash` proof together with the witness bytes proves authorization, also
-after the sidecar is pruned; a block hash names the witnesses of its valid
-sidecar; and no relay can swap a witness. The cost is one hash per transaction
+`DataHash` proof together with the witness bytes proves which witness was
+committed, also after the sidecar is pruned; a block hash names the witnesses
+of its valid sidecar; and a relay that holds one complete pair cannot swap its
+witness. The cost is one hash per transaction
 in the block, and a new identifier when a transaction is signed again with a
 signature scheme that is not deterministic.
 
@@ -219,8 +222,10 @@ signature scheme that is not deterministic.
 * Syncing below a trust anchor saves the same share of download, less the
   headers fetched for the anchor, and all the signature verification.
 * A transaction identifier commits to its witness, and a `DataHash` proof
-  with the witness bytes proves authorization.
-* The header layout, light clients and state sync are untouched. Chains that
+  with the witness bytes proves which witness was committed. Checking its
+  signatures also needs the keys it names.
+* For witnesses, the header layout, light clients and state sync are
+  untouched. Chains that
   do not activate the new rules see no change.
 * The signature scheme can change again later without touching Tenderdash.
 
@@ -236,8 +241,9 @@ signature scheme that is not deterministic.
 * The headers for a trust anchor come from state sync's light block channel.
   Each response also carries a commit and a validator set, which block sync
   discards. This reduces the saving, most for blocks with few witness bytes.
-* A sidecar can be authenticated only with the bytes of its block, and the
-  block hash alone no longer identifies everything the application validated.
+* A sidecar can be authenticated only with the bytes of its block. The block
+  hash names the witnesses of the block's valid sidecar, but not the sidecar a
+  proposal carries, which may not match.
 * A node that validates witnesses and falls behind further than the
   retention window needs state sync, an archive peer or a trust anchor to
   catch up.
@@ -279,8 +285,8 @@ signature scheme that is not deterministic.
    limits.
 3. **ABCI bindings** (`rs-tenderdash-abci`). Regenerate with the new fields.
 4. **Application** (Drive). Define the witness format and its commitment in
-   the transaction, split state transitions, validate witnesses in `CheckTx`
-   and `ProcessProposal`, honour `witnesses_omitted`, meet the application
+   the transaction, split state transitions, validate witnesses in `CheckTx`,
+   `PrepareProposal` and `ProcessProposal`, honour `witnesses_omitted`, meet the application
    requirements.
 5. **Gateways and clients** (DAPI, SDKs). Submit `(tx, witness)`.
 6. **Activation.** After every node runs the new software, and the ABCI

@@ -37,8 +37,8 @@ transaction hash names the witness too
 ([requirement 6](#application-requirements)). The witness itself is stored,
 served and deleted apart from the block.
 
-The layout of the header, the way headers, `DataHash` and transactions are
-hashed, light blocks and state sync do not change. A chain that does not
+The rules on this page do not change the layout of the header, the way
+headers, `DataHash` and transactions are hashed, light blocks or state sync. A chain that does not
 activate these rules keeps the same bytes and the same hashes. After
 activation, a block without a sidecar is encoded and hashed as today, so it has
 today's bytes and hashes for the same field values. The values can differ: the
@@ -153,7 +153,7 @@ witness part against a value the proposer signed.
   ([#1593](https://github.com/dashpay/tenderdash/pull/1593)). The two
   parameters are its tags 18 and 19, after the 17 tags of that
   specification, which has to list them before its schema is frozen. A zero
-  value is omitted, as for every scalar of the snapshot. The legacy
+  value is omitted, as for every scalar of the snapshot that has no presence. The legacy
   `HashedParams` gains no field: below version 3 both parameters are zero.
 - Field number 3 of `BlockParams` is left unused: upstream Tendermint used it
   for `time_iota_ms`.
@@ -505,7 +505,10 @@ cases defined under [Synchronization](#synchronization), with
 `witnesses_omitted`. `FinalizeBlock` executes every transaction of the block
 as authorized, on every path: a commit in consensus, block sync, handshake
 replay, and an execution that the application repeats because its execution
-context belongs to another block.
+context belongs to another block. Under `CONSENSUS_VERSION_3` the randomness
+step of same-block randomness ([#1583](https://github.com/dashpay/tenderdash/pull/1583)) comes between
+`ProcessProposal` and `FinalizeBlock` on each of these paths; witnesses play
+no part in it.
 
 ### ExtendVote and VerifyVoteExtension
 
@@ -533,7 +536,9 @@ These are added to the [application requirements](../abci/app-requirements.md).
    events included, the execution context that later calls for the same block
    rely on (`ExtendVote`, `VerifyVoteExtension` and `FinalizeBlock`), and the
    vote extensions. `witness_part_set_header` is an input only to the verdict
-   of `ProcessProposal`, accept or reject.
+   of `ProcessProposal`, accept or reject. Under `CONSENSUS_VERSION_3` the
+   same holds for the state that the block's randomness
+   ([#1583](https://github.com/dashpay/tenderdash/pull/1583)) produces from it.
 2. **An unauthorized transaction invalidates the block.** The application never
    accepts a block that contains a transaction its witnesses do not authorize,
    not even with an error code for that transaction. Otherwise a node that
@@ -550,8 +555,9 @@ These are added to the [application requirements](../abci/app-requirements.md).
    another valid one and the commitment with that witness's hash, and so give
    the same authorization another `TxID` and size.
 5. **A witness cannot be reused.** What the witnesses of a block prove MUST
-   cover the bytes of every transaction they authorize, so that a witness
-   cannot authorize any other transaction.
+   cover the bytes of every transaction they authorize, except the commitment
+   of requirement 6, which cannot be signed and is checked against the witness
+   instead. A witness then cannot authorize any other transaction.
 6. **A transaction commits to its witness.** A transaction with a non-empty
    witness contains a hash of that witness, in a form the application
    defines. Where witnesses are supplied, the application refuses, without a
@@ -563,7 +569,9 @@ These are added to the [application requirements](../abci/app-requirements.md).
    identify the sidecar a proposal carries: a proposal with the same header
    can carry a sidecar whose witnesses do not match. An application that keeps the verdict of
    `ProcessProposal` for a block keys it on `hash` together with
-   `witness_part_set_header`. The execution context of an accepted block does
+   `witness_part_set_header` and on whether the witnesses were supplied: a
+   verdict reached with `witnesses_omitted` is never reused for a request that
+   supplies them. The execution context of an accepted block does
    not depend on the witnesses or their header (requirement 1), so it may
    stay keyed as today; `ExtendVote` and `VerifyVoteExtension` are answered
    from it. `FinalizeBlock` relies on the verdict and checks no witness.
@@ -636,10 +644,13 @@ match is rejected, and compare the complete responses and the vote extensions.
   can then complete proposals and commits, and catch up through block sync.
   The rule does not oblige a node to obtain sidecars it does not hold, such
   as those below its trust anchor or its state sync snapshot, or those it
-  deleted before the window grew. Deleting blocks below the retain height
-  works as today and deletes their sidecars.
-- The window takes at most `Block.WitnessRetention` times
-  `Block.MaxWitnessBytes` of storage. A node MAY keep sidecars longer. A node
+  deleted before the window grew. Block pruning does not delete a block in
+  the retention window either: blocks are pruned below the lower of the
+  retain height and the lowest height of the window, and deleting a block
+  deletes its sidecar.
+- With constant limits the window takes at most `Block.WitnessRetention`
+  times `Block.MaxWitnessBytes` of sidecar bytes; after a limit decreases,
+  the bound is the sum of the limits in force at each height of the window. A node MAY keep sidecars longer. A node
   that validates witnesses and falls behind further than its peers' windows
   can catch up only through state sync, an archive peer or a trust anchor.
 
@@ -880,9 +891,10 @@ transaction they do not check again as follows:
 - the existing `TxAlreadyExists` error (code -32000) only when a transaction
   with the same `TxID` is held in the mempool;
 - a new error, `TxAlreadyCommitted` (code -32006), when the `TxID` is in the
-  [cache of committed `TxID`s](#mempool). Its data carries the commit height.
-  A node with the transaction index enabled SHOULD also consult the index.
-  The answer is given only while the entry is retained;
+  [cache of committed `TxID`s](#mempool). Its `data` is the commit height in
+  decimal. A node with the transaction index enabled SHOULD also consult the
+  index, which keeps the answer available after the cache entry is evicted.
+  Without either, no such answer is given;
 - the cached `CheckTx` response, as today, when that exact pair was refused
   before.
 
@@ -895,8 +907,12 @@ returns before the transaction is checked and does not report duplicates.
 
 ## Light clients
 
-Light clients are not affected. Headers are laid out and hashed as today,
-commits and `DataHash` proofs are verified as today, and no sidecar is needed.
+Carrying witnesses does not affect light clients. Headers are laid out and
+hashed as today, commits and `DataHash` proofs are verified as today, and no
+sidecar is needed. The other changes of `CONSENSUS_VERSION_3`, the full
+parameter commitment ([#1593](https://github.com/dashpay/tenderdash/pull/1593)) and same-block randomness
+([#1583](https://github.com/dashpay/tenderdash/pull/1583)), have their own requirements for light clients
+and state sync.
 
 A sidecar can be authenticated only with the bytes of its block, through
 `Block.WitnessPartSetHeader`, or, before the block is assembled, by the
