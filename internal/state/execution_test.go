@@ -347,6 +347,12 @@ func TestProcessProposalMalformedResponse(t *testing.T) {
 		"app hash size":   func(r *abci.ResponseProcessProposal) { r.AppHash = r.AppHash[1:] },
 		"tx result count": func(r *abci.ResponseProcessProposal) { r.TxResults = r.TxResults[1:] },
 		"unknown status":  func(r *abci.ResponseProcessProposal) { r.Status = abci.ResponseProcessProposal_UNKNOWN },
+		"consensus params update": func(r *abci.ResponseProcessProposal) {
+			r.ConsensusParamUpdates = &tmtypes.ConsensusParams{Block: &tmtypes.BlockParams{MaxBytes: -1}}
+		},
+		"validator set update": func(r *abci.ResponseProcessProposal) {
+			r.ValidatorSetUpdate = &abci.ValidatorSetUpdate{ValidatorUpdates: []abci.ValidatorUpdate{{Power: 100}}}
+		},
 	}
 	for name, malform := range testCases {
 		t.Run(name, func(t *testing.T) {

@@ -426,7 +426,7 @@ func (blockExec *BlockExecutor) ProcessProposal(
 	// update some round state data
 	stateChanges, err := state.NewStateChangeset(ctx, rp)
 	if err != nil {
-		return stateChanges, err
+		return stateChanges, fmt.Errorf("%w: invalid state changes: %w", ErrMalformedResponse, err)
 	}
 	// we force the abci app to return only 32 byte app hashes (set to 20 temporarily)
 	if resp.AppHash != nil && len(resp.AppHash) != blockExec.appHashSize {

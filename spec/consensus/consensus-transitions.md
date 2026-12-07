@@ -409,9 +409,10 @@ Rules, in evaluation order:
    `ValidateBlockWithRoundState`) → nil prevote; any other error →
    **panic** (`prevoter.handleError`). A malformed application response is
    in the panic class, not the nil-prevote class: `UNKNOWN` status, an
-   `AppHash` of the wrong size (`ResponseProcessProposal.Validate`), or
-   `tx_results` not matching the transactions (`validateExecTxResults`) are
-   returned by `BlockExecutor.ProcessProposal` wrapping `ErrMalformedResponse`,
+   `AppHash` of the wrong size (`ResponseProcessProposal.Validate`),
+   `tx_results` not matching the transactions (`validateExecTxResults`), or an
+   invalid consensus-parameter or validator-set update (`NewStateChangeset`)
+   are returned by `BlockExecutor.ProcessProposal` wrapping `ErrMalformedResponse`,
    not `ErrInvalidBlock`. Note that `ProcessProposal` runs
    **before** the lock rules, so a locked validator still processes a
    different proposal and then prevotes nil.
