@@ -362,10 +362,10 @@ func deterministicPrepareProposalHashes(request *abci.RequestPrepareProposal, re
 // ProcessProposal sends the proposal to ABCI App and verifies the response.
 // With verify, the block is validated against state before the app sees it,
 // and against the app's response afterwards; a failure returns ErrInvalidBlock.
-// An UNKNOWN status, a response failing its own validation (e.g. an app hash of
-// the wrong size), tx results not matching the transactions or an invalid
-// consensus-parameter or validator-set update return an error wrapping
-// ErrMalformedResponse.
+// A status other than ACCEPT or REJECT, a response failing its own validation
+// (e.g. an app hash of the wrong size), tx results not matching the
+// transactions or an invalid consensus-parameter or validator-set update return
+// an error wrapping ErrMalformedResponse.
 func (blockExec *BlockExecutor) ProcessProposal(
 	ctx context.Context,
 	block *types.Block,
@@ -405,7 +405,7 @@ func (blockExec *BlockExecutor) ProcessProposal(
 	if err != nil {
 		return CurrentRoundState{}, fmt.Errorf("ProcessProposal abci method: %w", err)
 	}
-	if resp.IsStatusUnknown() {
+	if resp.Status != abci.ResponseProcessProposal_ACCEPT && resp.Status != abci.ResponseProcessProposal_REJECT {
 		return CurrentRoundState{}, fmt.Errorf("%w: ProcessProposal responded with status %s",
 			ErrMalformedResponse, resp.Status.String())
 	}

@@ -347,6 +347,9 @@ func TestProcessProposalMalformedResponse(t *testing.T) {
 		"app hash size":   func(r *abci.ResponseProcessProposal) { r.AppHash = r.AppHash[1:] },
 		"tx result count": func(r *abci.ResponseProcessProposal) { r.TxResults = r.TxResults[1:] },
 		"unknown status":  func(r *abci.ResponseProcessProposal) { r.Status = abci.ResponseProcessProposal_UNKNOWN },
+		"undefined status": func(r *abci.ResponseProcessProposal) {
+			r.Status = abci.ResponseProcessProposal_ProposalStatus(7)
+		},
 		"consensus params update": func(r *abci.ResponseProcessProposal) {
 			r.ConsensusParamUpdates = &tmtypes.ConsensusParams{Block: &tmtypes.BlockParams{MaxBytes: -1}}
 		},

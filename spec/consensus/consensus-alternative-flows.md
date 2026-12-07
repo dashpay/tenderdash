@@ -112,7 +112,8 @@ disagree with the block — header mismatch / invalid `LastCommit`
 (`sm.ErrInvalidBlock`) — → nil prevote (`prevoter.handleError`). A failed `ProcessProposal` clears
 `CurrentRoundState`, so no round counts as processed until a later call
 succeeds (`blockExecutor.ensureProcess`). Any **other** error **panics**
-the node: transport failure, `UNKNOWN` status, or a malformed response — an
+the node: transport failure, an `UNKNOWN` status or any status value other
+than `ACCEPT` and `REJECT`, or a malformed response — an
 `AppHash` of the wrong size fails `ResponseProcessProposal.Validate` and
 `tx_results` not matching the transactions fails `validateExecTxResults`,
 and an invalid consensus-parameter or validator-set update fails the state
