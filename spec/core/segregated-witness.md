@@ -708,20 +708,24 @@ anchor is configured by default.
   highest. Each lower one is the `LastBlockID` of the header above it: the
   node fetches headers backwards from the anchor, as backwards verification
   of light blocks does, and checks that each header hashes to the
-  `BlockID.Hash` established for its height. The header of the first block
-  above the node's latest block must name that block, by its complete
-  `BlockID`, in `LastBlockID`.
+  `BlockID.Hash` established for its height.
+- The walk ends at the node's last applied or state-synced height `L`. The
+  header at height `L + 1` must carry in `LastBlockID` the complete `BlockID`
+  that the node's state holds as its `LastBlockID`, the block at `L`. A node
+  that state-synced to a snapshot therefore connects at the snapshot height
+  and fetches no header below it.
 - Headers are fetched with `LightBlockRequest` and `LightBlockResponse` on the
   [light block channel](../p2p/messages/state-sync.md#channels) of state sync;
   no message is added. The node uses only the header of a response, and trusts
   it only through its hash. A peer can serve the light block of a height only
   once it holds the commit for it in the following block, so a peer whose
   latest block is at that height cannot, and the node asks another.
-- A node that has applied no block yet has no latest block to connect to. It
-  walks down to the chain's initial height, where the header's `LastBlockID`
-  must be empty.
-- A node whose latest block is at or above the anchor's height has nothing
-  left to omit. If it stores the block at the anchor's height, it compares
+- A node with an empty state, at the chain's initial height, has no block to
+  connect to. It walks down to the initial height, where the header's
+  `LastBlockID` must be empty.
+- A node whose last applied or state-synced height is at or above the
+  anchor's height has nothing left to omit. If it stores the block at the
+  anchor's height, it compares
   that block's complete `BlockID` with the anchor, and reports a difference to
   the operator as an error. Otherwise it ignores the anchor.
 - The node MAY process a block with `witnesses_omitted`, without requesting
