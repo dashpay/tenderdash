@@ -363,8 +363,9 @@ func deterministicPrepareProposalHashes(request *abci.RequestPrepareProposal, re
 // With verify, the block is validated against state before the app sees it,
 // and against the app's response afterwards; a failure returns ErrInvalidBlock.
 // An UNKNOWN status, a response failing its own validation (e.g. an app hash of
-// the wrong size) or tx results not matching the transactions return an error
-// wrapping ErrMalformedResponse.
+// the wrong size), tx results not matching the transactions or an invalid
+// consensus-parameter or validator-set update return an error wrapping
+// ErrMalformedResponse.
 func (blockExec *BlockExecutor) ProcessProposal(
 	ctx context.Context,
 	block *types.Block,
