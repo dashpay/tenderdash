@@ -92,8 +92,8 @@ func TestSimpleQueueChannelPriorities(t *testing.T) {
 			if late {
 				register()
 			}
-			enqueueSimpleQueue(t, ctx, q, Envelope{ChannelID: 1})
 			enqueueSimpleQueue(t, ctx, q, Envelope{ChannelID: 2, Message: &gogotypes.StringValue{Value: "lower priority"}})
+			enqueueSimpleQueue(t, ctx, q, Envelope{ChannelID: 1})
 			waitSimpleQueueInput(t, ctx, q)
 			drainSimpleQueueOutput(t, q)
 			require.Equal(t, ChannelID(1), receiveSimpleQueue(t, q).ChannelID)
@@ -258,7 +258,8 @@ func TestSimpleQueueOverflowDropsOldestOfLowestPriority(t *testing.T) {
 	arrival = arrival[:q.maxSize]
 	done := make([]<-chan struct{}, len(arrival))
 	for i, id := range arrival {
-		e := simpleQueueOrdered(id, i)
+		// Older envelopes are larger, so dropping the smallest does not drop the oldest.
+		e := Envelope{ChannelID: id, Message: &gogotypes.StringValue{Value: strings.Repeat("x", len(arrival)-i)}}
 		done[i] = e.EnableDeliveryNotification()
 		enqueueSimpleQueue(t, ctx, q, e)
 	}
@@ -298,8 +299,9 @@ func TestSimpleQueueOverflowCostAtShippedLimit(t *testing.T) {
 		enqueueSimpleQueue(t, ctx, q, Envelope{ChannelID: 1})
 	}
 
-	// Sorting the full backlog on each overflow takes minutes here; a constant-time drop, milliseconds.
-	const overflows = 1_000
+	// Sorting the full backlog takes milliseconds, so sorting on each overflow needs over a
+	// minute for all of them; constant-time drops need well under a second.
+	const overflows = 20_000
 	deadline := time.Now().Add(5 * time.Second)
 	overflowCtx, overflowCancel := context.WithDeadline(ctx, deadline)
 	defer overflowCancel()
