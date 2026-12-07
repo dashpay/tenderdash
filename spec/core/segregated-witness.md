@@ -611,8 +611,9 @@ match is rejected, and compare the complete responses and the vote extensions.
   transaction by sending it first with a witness that does not match its
   commitment.
 - When a block is committed, its transactions are removed from the mempool by
-  `TxID`, whatever witness the block carried. The node keeps a bounded cache
-  of committed `TxID`s, each with its commit height, separate from the
+  `TxID`, whatever witness the block carried. Every transaction of the block,
+  whatever its result code, enters a bounded cache of committed `TxID`s, each
+  with its commit height, separate from the
   `WTxID` cache; its size is implementation-defined. A transaction whose
   `TxID` is in that cache SHOULD be refused.
 - Transactions are gossiped with their witnesses
@@ -1025,7 +1026,9 @@ sidecar encodings with empty and non-empty entries; sidecars of one part, of
 exactly one full part and of several parts; proposal sign bytes with and
 without `witness_part_set_header`; `HashedParamsV2` with a zero and a
 positive `max_witness_bytes` and `witness_retention`; a
-`RequestProcessProposal` and a `ResponsePrepareProposal` at the size limits; a witness part whose proof holds
+`RequestProcessProposal` and a `ResponsePrepareProposal` at the size limits; a
+duplicate broadcast of a transaction committed with an error result, answered
+`TxAlreadyCommitted`; a witness part whose proof holds
 and whose length breaks the cut; a witness part whose
 Merkle proof holds with a `Proof.Total` that differs from the header's
 `Total`; a trust anchor whose hash matches the served block and whose
