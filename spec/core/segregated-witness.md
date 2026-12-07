@@ -25,8 +25,8 @@ Segregated witness splits what a client submits into two byte strings:
 
 The witnesses of a block travel and are stored next to the block, in a
 **witness sidecar**. The block commits to the sidecar, and validators need it
-to vote. Once the block is committed, a node may delete the sidecar, and a node
-that syncs old blocks may be configured to skip it.
+to vote. Once the block is older than the retention window, a node may delete
+the sidecar, and a node that syncs old blocks may be configured to skip it.
 
 Tenderdash does not interpret either byte string. The application defines the
 split and validates witnesses. A transaction commits to its witness by a hash
