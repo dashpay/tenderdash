@@ -2,7 +2,9 @@ package core
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -88,6 +90,9 @@ func TestStatusLatestAppVersion(t *testing.T) {
 			status, err := env.Status(ctx)
 			require.NoError(t, err)
 			require.Equal(t, tc.want, status.SyncInfo.LatestAppVersion)
+			encoded, err := json.Marshal(status.SyncInfo)
+			require.NoError(t, err)
+			require.Contains(t, string(encoded), fmt.Sprintf(`"latest_app_version":"%d"`, tc.want))
 			require.Equal(t, "9", status.ApplicationInfo.Version)
 		})
 	}
