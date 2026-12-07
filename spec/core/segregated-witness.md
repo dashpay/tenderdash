@@ -957,7 +957,8 @@ format.
 
 - The format, the versioning and the signature schemes of witnesses. They
   belong to the application.
-- Fees and discounts for witness bytes.
+- Fees and discounts for witness bytes, and a budget of witness verifications
+  per block.
 - Proofs that a sidecar is available, such as erasure coding or sampling.
 - A commitment to witnesses in the header. Transactions commit to their
   witnesses, which gives compact witness proofs through `DataHash`.
