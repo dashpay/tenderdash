@@ -592,9 +592,10 @@ compare the complete responses and the vote extensions.
   different witness is checked on its own. Otherwise anyone could block a
   transaction by sending it first with a broken witness.
 - When a block is committed, its transactions are removed from the mempool by
-  `TxID`, whatever witness the block carried. A committed `TxID` SHOULD be
-  refused afterwards, with a cache keyed by `TxID` that is separate from the
-  `WTxID` cache.
+  `TxID`, whatever witness the block carried. The node keeps a bounded cache
+  of committed `TxID`s, each with its commit height, separate from the
+  `WTxID` cache; its size is implementation-defined. A transaction whose
+  `TxID` is in that cache SHOULD be refused.
 - Transactions are gossiped with their witnesses
   ([Mempool channel](#mempool-channel)).
 
@@ -859,6 +860,27 @@ contain witnesses.
 A witness returned over RPC is not authenticated: the proof returned by `tx`
 with `prove = true` covers the transaction only. See
 [Light clients](#light-clients).
+
+### Duplicate transactions
+
+`broadcast_tx`, `broadcast_tx_sync` and `broadcast_tx_commit` answer a
+transaction they do not check again as follows:
+
+- the existing `TxAlreadyExists` error (code -32000) only when a transaction
+  with the same `TxID` is held in the mempool;
+- a new error, `TxAlreadyCommitted` (code -32006), when the `TxID` is in the
+  [cache of committed `TxID`s](#mempool). Its data carries the commit height.
+  A node with the transaction index enabled SHOULD also consult the index.
+  The answer is given only while the entry is retained;
+- the cached `CheckTx` response, as today, when that exact pair was refused
+  before.
+
+Neither answer is proof. A transaction held in the mempool may still be
+dropped, and a client learns that a transaction was committed only from a
+proof of its inclusion or of its effects. The absence of both answers says
+nothing about the transaction. Only RPC callers receive these answers; a
+peer that relays a duplicate learns only that it is one. `broadcast_tx_async`
+returns before the transaction is checked and does not report duplicates.
 
 ## Light clients
 
