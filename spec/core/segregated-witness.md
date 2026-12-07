@@ -404,9 +404,10 @@ block like block parts.
 
 A node whose peers cannot supply the sidecar cannot advance through consensus.
 Consensus does not fall back to block sync on its own, so the operator has to
-restart the node into [block sync](#block-sync) or state sync. Whether such a
-node can then catch up depends on peers that still hold the sidecars, or on a
-trust anchor; see [Storage and pruning](#storage-and-pruning).
+restart the node into [block sync](#block-sync) or state sync. Block sync
+then obtains sidecars older than its peers' retention windows from
+[archive nodes](#storage-and-pruning); a trust anchor is an optional shortcut
+that skips them.
 
 For a committed block, a sidecar that matches `Block.WitnessPartSetHeader` and
 is invalid, a witness part that shows a non-canonical cut under the block's
@@ -650,8 +651,18 @@ match is rejected, and compare the complete responses and the vote extensions.
 - With constant limits the window takes at most `Block.WitnessRetention`
   times `Block.MaxWitnessBytes` of sidecar bytes; after a limit decreases,
   the bound is the sum of the limits in force at each height of the window.
-  A node MAY keep sidecars longer. A node that validates witnesses and falls behind further than its peers' windows
-  can catch up only through state sync, an archive peer or a trust anchor.
+  A node MAY keep sidecars longer.
+- An **archive node** keeps the sidecar of every block of the chain. Archive
+  mode is a node setting, off by default. A node in archive mode syncs
+  without a trust anchor and without state sync, and deletes no block and no
+  sidecar, so its witness base is the chain's initial height. It advertises
+  the mode to its peers ([P2P handshake](#p2p-handshake)).
+- The network relies on archive nodes for history: a node that syncs blocks
+  older than its peers' retention windows, in block sync without an anchor or
+  after a state sync snapshot older than the window, obtains their sidecars
+  from archive nodes and validates every witness. A network that activates
+  these rules MUST run archive nodes. How many is an operational requirement:
+  Tenderdash cannot enforce that any exist.
 
 ## Synchronization
 
@@ -659,9 +670,16 @@ match is rejected, and compare the complete responses and the vote extensions.
 
 By default a node that syncs validates witnesses. For every block that has a
 sidecar it [requests the sidecar](#block-sync-channel) and processes the block
-with its witnesses. If no peer supplies it, the node waits and tries other
-peers. It MUST NOT omit witnesses because peers lack them: peers are not
-trusted to decide what a node validates.
+with its witnesses. It asks peers whose witness base is at or below the
+block's height, archive nodes among them. If no connected peer holds the
+sidecar, the node reports the error `sidecar unavailable: no archive peer` to
+the operator, keeps connecting to new peers through peer exchange as today,
+and asks each of them, repeating the error while none holds it. It MUST NOT
+omit witnesses because peers lack them: peers are not trusted to decide what
+a node validates.
+
+A trust anchor is an optional operator shortcut. A node syncs without one,
+from archive nodes.
 
 A node omits witnesses only for the block of its **witness trust anchor** and
 for that block's ancestors. The anchor is a height and the complete `BlockID`
@@ -853,6 +871,19 @@ peer's `base` or above its `height` plus one is ignored. What remains
 misbehaviour is serving a sidecar that does not match the block's commitment
 ([Block sync](#block-sync), step 3).
 
+### P2P handshake
+
+One field is added to `NodeInfoOther`, which the [handshake](../p2p/peer.md)
+exchanges:
+
+| Name | Type | Description | Field Number |
+| --- | --- | --- | --- |
+| witness_archive | string | `on` when the node is an [archive node](#storage-and-pruning), otherwise `off`, as `tx_index` reports the transaction index. Absent from older nodes, meaning `off`. | 3 |
+
+Like the witness base, the flag is a hint for choosing whom to ask, not a
+promise. A node that syncs prefers archive peers for sidecars older than its
+other peers' retention windows.
+
 ### Mempool channel
 
 One field is added to [Txs](../p2p/messages/mempool.md#txs):
@@ -959,8 +990,12 @@ format.
 8. **Divergent execution.** An application that breaks requirement 1 or 2
    makes nodes that omit witnesses stop, or diverge silently in results that
    are not hashed.
-9. **Availability.** The chain does not guarantee that anyone keeps sidecars
-   older than the retention window.
+9. **Availability.** The network relies on archive nodes for sidecars older
+   than the retention window, for history and for new nodes that sync
+   blocks. Running them is an operational requirement of the network;
+   Tenderdash cannot enforce how many exist. Without any, a node that syncs
+   such blocks stops with an explicit error unless its operator configures a
+   trust anchor.
 10. **Resource bounds.** Witness parts are accepted only into a part set whose
     header the proposer signed or the block commits to, and which is within
     the bounds of its height. The sidecar is bounded by

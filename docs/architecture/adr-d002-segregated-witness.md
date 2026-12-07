@@ -126,6 +126,14 @@ Summary of the design. The specification has the exact rules.
   each network. A node setting would promise peers nothing, and a protocol
   constant could change only with a release. What a node holds is reported to
   peers as a witness base, an availability hint, not a promise.
+* **D13. Archive nodes keep every sidecar, and the network relies on them.**
+  Archive mode is a node setting. An archive node never prunes and
+  advertises the mode in its `NodeInfo`. A node that syncs blocks older than
+  its peers' retention windows obtains their sidecars from archive nodes and
+  validates every witness; if no connected peer holds one, it reports that
+  and keeps looking. A trust anchor stays an optional shortcut. Tenderdash
+  cannot enforce how many archive nodes exist; running them is an
+  operational requirement of each network.
 
 ## Alternatives considered
 
@@ -246,9 +254,9 @@ signature scheme that is not deterministic.
 * A sidecar can be authenticated only with the bytes of its block. The block
   hash names the witnesses of the block's valid sidecar, but not the sidecar a
   proposal carries, which may not match.
-* A node that validates witnesses and falls behind further than the
-  retention window needs state sync, an archive peer or a trust anchor to
-  catch up.
+* A node that falls behind further than the retention window, or syncs from
+  a snapshot older than it, catches up from archive nodes, or skips their
+  witnesses with a trust anchor.
 * Every node stores the sidecars it holds of the retention window. With
   constant limits that is up to `Block.WitnessRetention` times
   `Block.MaxWitnessBytes`; after a limit decreases, the sum of the limits in
@@ -256,10 +264,10 @@ signature scheme that is not deterministic.
 
 ### Limitations
 
-* **Pruning discards evidence.** After a sidecar is pruned, the transaction
-  still commits to its witness, but only those who kept the witness bytes can
-  show that an old transaction was authorized. The chain does not guarantee
-  that anyone does.
+* **History depends on archive nodes.** After a sidecar is pruned elsewhere,
+  the transaction still commits to its witness, and archive nodes, or anyone
+  else who kept the witness bytes, can show that an old transaction was
+  authorized. Tenderdash cannot enforce that archive nodes exist.
 * **Evidence of an invalid committed block is not guaranteed to survive.** A
   node reports such a block and stops; keeping the offending bytes is
   recommended, not required.
@@ -274,8 +282,8 @@ signature scheme that is not deterministic.
    application), which must either support witnesses or reject them
    explicitly, the tools that decode protocol messages (`abcidump`, the
    inspect command), separate metrics for sidecar size and witness-part
-   latency, and node settings for the trust anchor and for keeping sidecars
-   longer than the retention window.
+   latency, and node settings for the trust anchor and for archive mode, with
+   the `witness_archive` flag in `NodeInfo`.
    Block sync obtains the anchor's headers through the state sync reactor,
    which owns the light block channel.
    It also sizes the ABCI transports for the largest request the consensus
@@ -323,8 +331,6 @@ they reach a live network.
   chain, so it cannot change at an activation height.
 * **Q4. Trust anchor distribution.** Is the anchor only an operator setting,
   or should releases ship a recent one?
-* **Q5. Archival.** Should some nodes be expected to keep every sidecar, so
-  that history can be re-validated later?
 
 ## References
 
