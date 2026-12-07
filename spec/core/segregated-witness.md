@@ -183,7 +183,9 @@ with a consensus parameter update.
 - Once `CONSENSUS_VERSION_3` is in force, an update to a lower version is
   invalid. `max_witness_bytes` may be set back to `0`; this forbids witnesses
   in new blocks and changes nothing about stored ones.
-- A chain may start at `CONSENSUS_VERSION_3` from genesis.
+- A chain may start at `CONSENSUS_VERSION_3` from genesis. The rules on this
+  page then apply from its initial height, and its first block may have a
+  sidecar.
 - Proposer selection and proposer liveness under version 3 are those of
   version 2.
 - Replay and sync apply to each height the parameters that were in force at
