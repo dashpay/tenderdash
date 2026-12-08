@@ -343,7 +343,7 @@ state-sync parameter from seeding the first full snapshot. Validate the complete
 candidate after normal ABCI processing and require the proposer and validator to
 derive identical next commitments before acceptance. A chain starting at
 consensus version 3 MUST likewise supply a complete validated genesis/InitChain parameter snapshot.
-Its genesis MUST set `timeout.proposer_heartbeat` and `timeout.proposer_silence`
+A genesis at consensus version 3 or later MUST set `timeout.proposer_heartbeat` and `timeout.proposer_silence`
 explicitly; genesis validation rejects it otherwise, and Tenderdash fills in no
 values. Every other duration is either required or, when its whole group is
 omitted, filled with defaults when the genesis loads, so
@@ -351,12 +351,14 @@ omitted, filled with defaults when the genesis loads, so
 version 3 may still leave the pair unset.
 
 `ResponseInitChain.consensus_params` can also start a chain at version 3 or
-later, from a genesis below version 3 or without a version group. Such a response
-is an activation update: it MUST name every group and duration as above,
-including `timeout.proposer_heartbeat` and `timeout.proposer_silence`, and
-Tenderdash validates the genesis parameters merged with the response before it
-stores them. A response at version 3 or later that does not raise the version
-is an ordinary update of the genesis snapshot.
+later, from a genesis below version 3 or without a version group. A response that
+raises the version from below 3 to 3 or later is an activation update: it MUST
+itself name every group and duration as above, including
+`timeout.proposer_heartbeat` and `timeout.proposer_silence`. Tenderdash checks
+the response for completeness before merging, because the merged result always
+holds the genesis values, then validates the genesis parameters merged with the
+response before it stores them. A response to a genesis already at version 3
+or later is an ordinary update of the genesis snapshot.
 
 After activation, ordinary partial updates are allowed: merge into the last
 authenticated full state, retain the consensus version when the version group is
@@ -520,7 +522,7 @@ The following remain for the implementation:
 | --- | --- |
 | Coverage | Mutate every mapped scalar and each list element/order; test nil, present zero and positive threshold separately. Every effective change changes the full hash. |
 | Updates | Different patches reaching the same state hash equally; omitted groups/durations retain values only after activation; invalid values, unknown consensus versions, unsupported fields and any consensus-version decrease, including a present version group with 0, fail closed. |
-| Transition | Complete H-1 proposal accepted, incomplete transition rejected; current/next hashes at H-2/H-1/H agree across proposer, validators, stored state and RPC. With unchanged members, an update (activating or later) with an absent threshold keeps a positive override, `0` clears it and resets the derived threshold, and a positive value replaces it; an update without a validator group keeps it. Complete genesis at consensus version 3 works. |
+| Transition | Complete H-1 proposal accepted, incomplete transition rejected; current/next hashes at H-2/H-1/H agree across proposer, validators, stored state and RPC. With unchanged members, an update (activating or later) with an absent threshold keeps a positive override, `0` clears it and resets the derived threshold, and a positive value replaces it; an update without a validator group keeps it. Complete genesis at consensus version 3 works. An InitChain response raising the version from below 3 is checked for completeness on its own: complete accepted, missing group or duration rejected. |
 | Encoding | Cross-language bytes and hashes for valid complete snapshots, zero-value omission, threshold presence, `max_gas = -1`, list order, UTF-8 and duration boundaries; reject duplicate/unknown fields and nonminimal encodings. |
 | Authentication | Substitute each previously unhashed field in RPC/P2P responses; correlate response height and signed header; require per-height thresholds when validator sets cross an update. |
 | Application version | Proposal with zero `app_version` rejected; committed and rolled-back state follow the header app version; legacy hashes unchanged; field 1 from an old application and in genesis JSON ignored; state sync accepts Info above the header version and rejects below. |
