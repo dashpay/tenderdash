@@ -206,8 +206,8 @@ func TestTxMempool_CommittedWhileCheckTxInFlight(t *testing.T) {
 	assert.Nil(t, got)
 }
 
-// The cache is smaller than the mempool, so a pending transaction can lose its
-// cache entry. A resubmission is still a duplicate and is not checked again.
+// Other traffic can evict a pending transaction from the LRU cache. A
+// resubmission is still a duplicate and is not checked again.
 func TestTxMempool_PendingTxSkipsDuplicateCheck(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -223,31 +223,28 @@ func TestTxMempool_PendingTxSkipsDuplicateCheck(t *testing.T) {
 	app.response.Store(rejection())
 	_, err = submit(ctx, txmp, other, TxInfo{})
 	require.NoError(t, err)
-	_, err = submit(ctx, txmp, pending, TxInfo{})
-	require.ErrorIs(t, err, types.ErrTxInCache)
-	require.Equal(t, 1, txmp.Size())
-	require.Equal(t, int32(2), app.calls.Load())
-
 	got, err := submit(ctx, txmp, pending, TxInfo{})
 	require.ErrorIs(t, err, types.ErrTxInCache)
 	assert.Nil(t, got)
+	require.Equal(t, 1, txmp.Size())
+	require.Equal(t, int32(2), app.calls.Load())
 }
 
-// A rejection from an in-flight duplicate check of a held transaction is not
-// stored, so a local caller still learns that the transaction is pending.
-func TestTxMempool_HeldTxDuplicateRejectionNotReplayed(t *testing.T) {
+// Two checks of one transaction are in flight; the rejecting one finishes
+// first and stores its rejection, then the accepting one inserts the
+// transaction. A local caller still learns that the transaction is pending.
+func TestTxMempool_HeldTxStoredRejectionNotReplayed(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
 	txmp, _ := setupScripted(ctx, t, true, &abci.ResponseCheckTx{Code: abci.CodeTypeOK, GasWanted: 1})
 	tx := types.Tx("sender=key=1")
+	newWtx := func() *WrappedTx { return &WrappedTx{tx: tx, hash: tx.Key(), timestamp: time.Now().UTC()} }
 
-	_, err := submit(ctx, txmp, tx, TxInfo{})
-	require.NoError(t, err)
-	require.Equal(t, 1, txmp.Size())
-
-	wtx := &WrappedTx{tx: tx, hash: tx.Key(), timestamp: time.Now().UTC()}
-	require.NoError(t, txmp.addNewTransaction(wtx, rejection()))
+	require.True(t, txmp.cache.Push(tx))
+	require.NoError(t, txmp.addNewTransaction(newWtx(), rejection()))
+	require.NotNil(t, txmp.cache.Rejection(tx))
+	require.NoError(t, txmp.addNewTransaction(newWtx(), &abci.ResponseCheckTx{Code: abci.CodeTypeOK, GasWanted: 1}))
 	require.Equal(t, 1, txmp.Size())
 
 	got, err := submit(ctx, txmp, tx, TxInfo{})
