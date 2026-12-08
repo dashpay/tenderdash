@@ -401,9 +401,10 @@ This change implements the following:
 4. **Example applications.** The kvstore example and the e2e application do not
    send the field in parameter updates.
 5. **InitChain.** `RequestInitChain.consensus_params` carries no application
-   version, and Tenderdash provides no replacement channel. The application MUST
-   determine its initial protocol version itself, for example per network or from
-   its own configuration.
+   version, and Tenderdash adds no dedicated field for it. The application MUST
+   determine its initial protocol version itself, for example per network, from
+   its own configuration or from the genesis `app_state`, which Tenderdash passes
+   unchanged in `RequestInitChain.app_state_bytes`.
 6. **Compatibility.** Protobuf decoding ignores field 1 sent by older applications
    in `InitChain`, `PrepareProposal` or `ProcessProposal` parameter updates, and in
    stored parameters. Genesis JSON containing
@@ -418,8 +419,9 @@ from `RequestInitChain.consensus_params.version.app_version`, the genesis value
 `1` on mainnet and testnet, and falls back to its desired version when the value
 is 0
 ([`rs-drive-abci` `init_chain`](https://github.com/dashpay/platform/blob/de80f86d80ffcfa0a91ae59ce43cfeb161e27bc5/packages/rs-drive-abci/src/execution/engine/initialization/init_chain/mod.rs#L27-L52)).
-Platform MUST determine its initial protocol version itself before it upgrades to
-a Tenderdash without this field. Otherwise a node syncing from genesis starts at
+Platform MUST determine its initial protocol version itself, for example from a
+versioned genesis `app_state`, before it upgrades to a Tenderdash without this
+field. Otherwise a node syncing from genesis starts at
 the wrong protocol version and halts on an app-hash mismatch.
 
 The following remain for the implementation:
