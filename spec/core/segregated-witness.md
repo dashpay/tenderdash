@@ -255,10 +255,24 @@ The specification of the full parameter commitment calls these two heights
 - Once `CONSENSUS_VERSION_3` is in force, an update to a lower version is
   invalid. `max_witness_bytes` may be set back to `0`; this forbids witnesses
   in new blocks and changes nothing about stored ones.
-- A chain may start at `CONSENSUS_VERSION_3` from genesis. The rules on this
-  page then apply from its initial height, and its first block may have a
-  sidecar. Its genesis or `InitChain` parameters MUST then be the complete,
-  validated snapshot that the full commitment requires of such a chain
+- A chain may start at `CONSENSUS_VERSION_3`. The rules on this page then
+  apply from its initial height, its first block may have a sidecar, and no
+  block is an activation block. The parameters in force at the initial
+  height are layered with today's mechanism, and no field is added for it:
+  1. Tenderdash's defaults (`DefaultConsensusParams`) when the genesis
+     document has no consensus parameters;
+  2. otherwise the genesis parameters, in which a synchrony or a timeout
+     group that is entirely zero takes the defaults (`Complete`);
+  3. then the update the application returns in `ResponseInitChain`, merged
+     as `UpdateConsensusParams` merges any update: an absent group keeps its
+     value; a present block, evidence, version, ABCI or validator group
+     replaces the whole group, so a block group without the witness
+     parameters sets both to zero; synchrony and timeout are taken one
+     duration field at a time, and the proposer liveness pair as a pair.
+
+  Presence of single fields of the other groups is out of scope. The merged
+  result MUST be the complete, validated snapshot that the full commitment
+  requires of such a chain
   ([#1593](https://github.com/dashpay/tenderdash/pull/1593)); there is no
   activating update to check completeness later.
 - Proposer selection and proposer liveness under version 3 are those of
