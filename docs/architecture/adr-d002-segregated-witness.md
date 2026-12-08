@@ -76,9 +76,11 @@ Summary of the design. The specification has the exact rules.
 
 * **D1. The client and the application split the transaction; Tenderdash
   carries two byte strings.** A submitted transaction is a pair `(tx,
-  witness)`. Tenderdash interprets neither. The transaction hash stays
-  `SHA256(tx)`. The transaction commits to its witness by a hash the
-  application defines, so the hash names the witness too, as in Dash Core.
+  witness)`. A transaction with a witness is an envelope that Tenderdash
+  defines: a marker byte, a version byte, the SHA-256 hash of the witness,
+  then the application's bytes. Tenderdash checks the hash and interprets
+  nothing else. The transaction hash stays `SHA256(tx)` and names the
+  witness too, as in Dash Core, so it names one pair only.
 * **D2. Witnesses travel in a sidecar next to the block.** The block is
   encoded, cut into parts and identified as today, with one optional field
   more (D3). The sidecar has its own part set.
@@ -115,10 +117,12 @@ Summary of the design. The specification has the exact rules.
   accept or reject verdict. Witnesses are checked in `CheckTx`,
   `PrepareProposal` and `ProcessProposal`; `FinalizeBlock` relies on the
   verdict and executes every transaction as authorized.
-* **D10. The mempool holds one pair per `TxID` and remembers no refusal.**
-  `TxID` is the only identifier. A refused or in-flight pair never blocks
-  another with the same `TxID`; since the transaction commits to its witness,
-  any other witness is refused after one hash.
+* **D10. The mempool checks the envelope first, then works as today.** A
+  pair whose witness does not match its envelope is dropped before
+  `CheckTx` and leaves no trace. Every other pair is the only pair of its
+  `TxID`, so `TxID` is the only identifier, and the cache of the mempool,
+  `keep-invalid-txs-in-cache` included, applies to pairs as it does to
+  transactions today.
 * **D11. The entry at a position authorizes the transaction at that
   position**, and only the witness its transaction commits to is valid there.
   `PrepareProposal` returns the witnesses it received.
@@ -233,6 +237,20 @@ witness. The cost is one hash per transaction
 in the block, and a new identifier when a transaction is signed again with a
 signature scheme that is not deterministic.
 
+### A9. A commitment that the application defines
+
+Each application puts a hash of the witness into its transactions in its own
+format and checks it in `CheckTx`; Tenderdash interprets neither byte string.
+
+Rejected. Tenderdash could not tell a pair with a wrong witness from the
+matching one before calling the application, so the mempool could not
+remember anything by `TxID`: a stripped or altered copy would block the
+valid pair. It would lose the de-duplication of copies in flight and
+`keep-invalid-txs-in-cache`, and every copy of an expensive invalid pair
+would be verified again. A fixed envelope costs every application one
+reserved first byte and gives a check that needs only SHA-256, also for
+light clients.
+
 ## Consequences
 
 ### Positive
@@ -254,6 +272,10 @@ signature scheme that is not deterministic.
 * Consensus gossip gets a second part set to track per proposal, and commit
   handling a second thing to wait for.
 * The proposal sign bytes gain an optional field.
+* From `CONSENSUS_VERSION_3` an application cannot give a transaction that
+  starts with the envelope marker `0xff` any other meaning, and the
+  envelope's layout is fixed by Tenderdash; a new layout needs a new
+  envelope version.
 * The application has new obligations (D9). Breaking them makes nodes that
   omit witnesses stop, or diverge silently in results that are not hashed.
 * ABCI, P2P and RPC grow new fields and messages. ABCI messages grow by the

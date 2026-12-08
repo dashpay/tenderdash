@@ -28,12 +28,15 @@ The witnesses of a block travel and are stored next to the block, in a
 to vote. Once the block is older than the retention window, a node may delete
 the sidecar, and a node that syncs old blocks may be configured to skip it.
 
-Tenderdash does not interpret either byte string. The application defines the
-split and validates witnesses. A transaction commits to its witness by a hash
-that the application defines, as a Dash Core transaction does, so the
-transaction hash names the witness too
-([requirement 6](#application-requirements)). The witness itself is stored,
-served and deleted apart from the block.
+A transaction that has a witness commits to it in a
+[witness envelope](#witness-envelope) that Tenderdash defines: a marker byte,
+a version byte and the SHA-256 hash of the witness, followed by the
+application's bytes. Tenderdash checks the hash before the application sees
+the pair, so the transaction hash names the witness too, as in a Dash Core
+transaction, and names only one pair. Tenderdash interprets nothing else of
+either byte string: the application defines the split and validates
+witnesses. The witness itself is stored, served and deleted apart from the
+block.
 
 The rules on this page do not change the layout of the header, the way
 headers, `DataHash` and transactions are hashed, light blocks or state sync. A chain that does not
@@ -49,14 +52,44 @@ header that covers that block's witness commitment.
 | Term | Definition |
 | --- | --- |
 | Transaction (`tx`) | An entry of [`Data.Txs`](./data_structures.md#data). Unchanged. |
-| Witness | Bytes attached to one transaction. May be empty. |
-| `TxID` | `SHA256(tx)`. This is the existing transaction hash (`Tx.Hash`). The transaction commits to its witness ([requirement 6](#application-requirements)), so the `TxID` names the witness too. |
+| Witness | Bytes attached to one transaction. Not empty exactly when the transaction is an envelope. |
+| Envelope | A transaction whose first byte is `ENVELOPE_MARKER`: the form of every transaction that has a witness ([Witness envelope](#witness-envelope)). |
+| `TxID` | `SHA256(tx)`. This is the existing transaction hash (`Tx.Hash`). An envelope commits to its witness, so the `TxID` names the witness too and names one pair only. |
 | Witness sidecar | The encoded [`WitnessData`](#witnessdata) of one block: one witness per transaction. |
 
 A block **has a sidecar** when at least one of its transactions has a non-empty
-witness.
+witness, that is, when it contains an envelope.
 
 ## Data structures
+
+### Witness envelope
+
+```text
+envelope     = ENVELOPE_MARKER || ENVELOPE_VERSION || witness_hash || body
+witness_hash = SHA256(witness)
+```
+
+| Name | Value | Meaning |
+| --- | --- | --- |
+| `ENVELOPE_MARKER` | `0xff` | First byte of every transaction that has a witness |
+| `ENVELOPE_VERSION` | `0x01` | Layout of the envelope: the 32 bytes after the version are the witness hash |
+
+`witness_hash` is the 32-byte SHA-256 hash of the witness bytes, with no
+length in front, and `body` is the rest of the transaction, which belongs to
+the application. A pair `(tx, witness)` is **well formed** when either:
+
+- the first byte of `tx` is not `ENVELOPE_MARKER` and `witness` is empty; or
+- `tx` is an envelope of a known `ENVELOPE_VERSION`, at least 34 bytes long,
+  `witness` is not empty, and `SHA256(witness)` equals `witness_hash`.
+
+Every other pair is malformed: a transaction without the marker beside a
+witness, an envelope beside an empty witness or a witness of another hash, an
+envelope shorter than 34 bytes, and an envelope of an unknown version.
+Tenderdash checks this rule wherever it holds both byte strings, before any
+ABCI call that would carry them. A transaction without a witness keeps
+today's form and today's bytes. Under `CONSENSUS_VERSION_3` an application
+MUST NOT give a transaction that starts with `ENVELOPE_MARKER` any other
+meaning ([requirement 6](#application-requirements)).
 
 ### WitnessData
 
@@ -239,6 +272,9 @@ While witnesses are forbidden (`consensus_version < 3` or
 - a block with a `WitnessPartSetHeader`, or a proposal with a
   `witness_part_set_header`, is invalid;
 - the mempool rejects a transaction that arrives with a non-empty witness;
+- at `CONSENSUS_VERSION_3` or higher, the mempool also rejects an envelope,
+  which cannot be well formed without a witness, and a block that contains
+  one is invalid;
 - no ABCI request carries a witness, and no node accepts a witness part.
 
 ## Block validity
@@ -255,6 +291,9 @@ On the block alone, wherever a block is validated:
 2. The encoded block, as committed, is at most `Block.MaxBytes` long.
    Consensus checks this today while it collects block parts; block sync
    checks it too wherever these rules apply.
+3. `Block.WitnessPartSetHeader` is present exactly when at least one
+   transaction of the block is an [envelope](#witness-envelope). This needs
+   no sidecar, so it holds also where witnesses are omitted.
 
 On the sidecar, wherever a sidecar is validated:
 
@@ -268,7 +307,9 @@ On the sidecar, wherever a sidecar is validated:
    canonical encoding of a `WitnessData`. The number of entries is checked
    against `len(Data.Txs)` while decoding, before memory is allocated for
    them.
-4. `len(witnesses) == len(Data.Txs)`, and at least one witness is not empty.
+4. `len(witnesses) == len(Data.Txs)`, and every pair of a transaction and the
+   witness at its position is [well formed](#witness-envelope). Since the
+   block has a sidecar, at least one of its transactions is an envelope.
 
 A part that fails check 1 is an invalid message; that is the sender's fault.
 A part that passes check 1 under the witness header of the assembled block is
@@ -475,9 +516,10 @@ connection; it is not a proof.
 
 | Message | Name | Type | Description | Field Number |
 | --- | --- | --- | --- | --- |
-| `RequestCheckTx` | witness | bytes | Witness of the transaction. Empty if it has none. | 3 |
+| `RequestCheckTx` | witness | bytes | Witness of the transaction. Not empty exactly when the transaction is an envelope. | 3 |
 
-The application validates the witness in [`CheckTx`](../abci/methods.md#checktx)
+Tenderdash sends only [well-formed](#witness-envelope) pairs: the witness of
+an envelope matches its hash. The application validates the witness in [`CheckTx`](../abci/methods.md#checktx)
 for `CheckTx_New`. Tenderdash passes the witness with `CheckTx_Recheck` too;
 whether the application verifies it again is the application's choice.
 
@@ -496,8 +538,9 @@ Changes to [`PrepareProposal`](../abci/methods.md#prepareproposal):
   `max_witness_bytes`. Tenderdash validates this like the other response
   limits.
 - A record is matched to a mempool transaction by its `tx` bytes alone. The
-  application returns the witness the transaction commits to
-  ([requirement 6](#application-requirements)).
+  application returns the witness the transaction commits to. Every
+  `UNMODIFIED` and `ADDED` record MUST be a [well-formed](#witness-envelope)
+  pair; Tenderdash validates this like the other response limits.
 - `witness` is ignored in `REMOVED` and `DELAYED` records.
 - The application MUST mark a transaction that the block's witnesses do not
   authorize as `REMOVED`.
@@ -512,8 +555,10 @@ Changes to [`PrepareProposal`](../abci/methods.md#prepareproposal):
 
 Changes to [`ProcessProposal`](../abci/methods.md#processproposal):
 
-- With `witnesses_omitted = false`, the application validates the witnesses.
-  If any transaction is not authorized it MUST answer `REJECT`.
+- With `witnesses_omitted = false`, every pair is well formed: Tenderdash
+  checked the sidecar first ([Block validity](#block-validity)). The
+  application validates the witnesses. If any transaction is not authorized
+  it MUST answer `REJECT`.
 - With `witnesses_omitted = true`, `witnesses` is empty. The application MUST
   NOT validate witnesses and MUST NOT reject the block for lacking them. It
   executes the block as if every transaction were authorized.
@@ -576,19 +621,21 @@ These are added to the [application requirements](../abci/app-requirements.md).
    different valid one for the same transaction. That takes strict parsing with no padding and
    no ignored bytes, and signature checks that exclude equivalent encodings of
    one signature. Otherwise a relaying node could replace a witness with
-   another valid one and the commitment with that witness's hash, and so give
-   the same authorization another `TxID` and size.
+   another valid one and the witness hash of the envelope with that witness's
+   hash, and so give the same authorization another `TxID` and size.
 5. **A witness cannot be reused.** What the witnesses of a block prove MUST
-   cover the bytes of every transaction they authorize, except the commitment
-   of requirement 6, which cannot be signed and is checked against the witness
-   instead. A witness then cannot authorize any other transaction.
-6. **A transaction commits to its witness.** A transaction with a non-empty
-   witness contains a hash of that witness, in a form the application
-   defines. Where witnesses are supplied, the application refuses, without a
-   fee, a pair whose witness does not match the commitment of its transaction, an empty witness included,
-   and a non-empty witness beside a transaction without a commitment. The
-   `TxID` therefore names exactly one valid witness, and the entry at a
-   position authorizes only the transaction at that position.
+   cover the bytes of every transaction they authorize, except the witness
+   hash of the envelope, which cannot be signed and which Tenderdash checks
+   against the witness instead. A witness then cannot authorize any other
+   transaction.
+6. **A transaction with a witness is an envelope.** The application puts
+   every transaction that has a witness in the
+   [witness envelope](#witness-envelope), and under `CONSENSUS_VERSION_3`
+   gives a transaction that starts with `ENVELOPE_MARKER` no other meaning.
+   Tenderdash checks the envelope and never sends a pair that fails it, so
+   the `TxID` names exactly one witness, and the entry at a position
+   authorizes only the transaction at that position. The application need
+   not check the hash again.
 7. **A verdict belongs to a block and its witnesses.** `hash` does not
    identify the sidecar a proposal carries: a proposal with the same header
    can carry a sidecar whose witnesses do not match. An application that keeps the verdict of
@@ -623,20 +670,18 @@ match is rejected, and compare the complete responses and the vote extensions.
 - When the limit in force for the next height is lower than before, the
   mempool removes the pairs that no longer fit in the update after the commit,
   whether or not `ABCI.RecheckTx` is enabled.
-- The mempool holds at most one pair for a `TxID`, and installs it atomically:
-  two pairs with the same `TxID` that are checked at the same time cannot both
-  be admitted.
-- `TxID` is the only identifier of a pair. A received pair is dropped before
-  `CheckTx` only when a pair with its `TxID` is already admitted, or when its
-  `TxID` is in the cache of committed `TxID`s below.
-- The mempool does not remember refusals. A pair that failed `CheckTx`, or
-  whose `CheckTx` is in flight, never blocks another pair with the same
-  `TxID`: no cache of refused pairs is kept, and `keep-invalid-txs-in-cache`
-  does not apply to pairs. Each such pair is checked on its own, and the
-  first valid pair admitted wins. Remembering refusals is unnecessary: the
-  only valid witness for a `TxID` is the one its transaction commits to
-  ([requirement 6](#application-requirements)), and the application refuses
-  any other after one hash.
+- The mempool checks that a received pair is
+  [well formed](#witness-envelope) before anything else. A malformed pair is
+  dropped without `CheckTx` and without a fee, never enters the mempool, and
+  leaves no trace in the cache: its `TxID` may name the matching pair.
+- A well-formed pair is the only pair its `TxID` can name, so `TxID` is the
+  only identifier of a pair and, from this check on, the mempool works as
+  today: the `TxID` enters the cache before `CheckTx`, so a copy that
+  arrives while the first is checked is dropped; the mempool holds at most
+  one pair for a `TxID`; and `keep-invalid-txs-in-cache` applies to pairs,
+  so a pair refused by `CheckTx` can stay in the cache and its later copies
+  are dropped without being checked again. Nothing valid is blocked by this:
+  every other pair with that `TxID` is malformed.
 - When a block is committed, its transactions are removed from the mempool by
   `TxID`, whatever witness the block carried. Every transaction of the block,
   whatever its result code, enters a bounded cache of committed `TxID`s, each
@@ -959,7 +1004,7 @@ contain witnesses.
 
 | Route | Change |
 | --- | --- |
-| `broadcast_tx` and its deprecated variants, `check_tx` | New optional parameter `witness`. |
+| `broadcast_tx` and its deprecated variants, `check_tx` | New optional parameter `witness`. A [malformed](#witness-envelope) pair is refused with an error that says so, before `CheckTx`. |
 | `unconfirmed_txs`, `unconfirmed_tx` | The result includes the witness of each transaction. |
 | `tx` | The result includes the witness the transaction was committed with, read from the stored sidecar by height and index. The result distinguishes an empty witness from a sidecar the node does not hold. |
 | `tx_search` | Unchanged: it returns no witnesses, so a page of results is not enlarged by witness bytes. A client reads the witness of a result with `tx`. |
@@ -968,9 +1013,9 @@ contain witnesses.
 | `status` | The sync information reports the [witness base and the validated base](#storage-and-pruning). Both are absent when the node stores no full block. |
 
 A witness returned over RPC is not authenticated by Tenderdash: the proof
-returned by `tx` with `prove = true` covers the transaction, which commits to
-its witness, and whether a returned witness matches that commitment is checked
-with the application's format. See
+returned by `tx` with `prove = true` covers the transaction, whose envelope
+commits to its witness, and a client checks a returned witness by hashing it
+and comparing the result with the witness hash of the envelope. See
 [Light clients](#light-clients).
 
 ### Duplicate transactions
@@ -978,8 +1023,10 @@ with the application's format. See
 `broadcast_tx`, `broadcast_tx_sync` and `broadcast_tx_commit` answer a
 transaction they do not check again as follows:
 
-- the existing `TxAlreadyExists` error (code -32000) only when a transaction
-  with the same `TxID` is held in the mempool;
+- the existing `TxAlreadyExists` error (code -32000) when the `TxID` is in
+  the mempool's cache, as today: a pair with that `TxID` is held, is being
+  checked, or was refused and kept there by `keep-invalid-txs-in-cache`. A
+  malformed pair never gets this answer;
 - a new error, `TxAlreadyCommitted` (code -32006), when the `TxID` is in the
   [cache of committed `TxID`s](#mempool). Its `data` is a JSON string
   holding the commit height in decimal, for example `"12345"`. A node with the transaction index enabled SHOULD also consult the
@@ -987,7 +1034,7 @@ transaction they do not check again as follows:
   Without either, no such answer is given.
 
 Neither answer is proof. A transaction held in the mempool may still be
-dropped, and a client learns that a transaction with that `TxID` was
+dropped or refused, and a client learns that a transaction with that `TxID` was
 committed only from a proof of its inclusion in an authenticated block. The absence of both answers says
 nothing about the transaction. Only RPC callers receive these answers; a
 peer that relays a duplicate learns only that it is one. `broadcast_tx_async`
@@ -1004,11 +1051,10 @@ requirements for light clients and state sync.
 A sidecar can be authenticated only with the bytes of its block, through
 `Block.WitnessPartSetHeader`, or, before the block is assembled, by the
 proposer's signature on the proposal. The header does not commit to witnesses
-directly. A transaction commits to its witness
-([requirement 6](#application-requirements)), so a `DataHash` proof of the
+directly. An envelope commits to its witness, so a `DataHash` proof of the
 transaction together with the witness bytes shows that the transaction was
-committed with that witness. Checking the commitment needs the application's
-format.
+committed with that witness. Checking the commitment needs only SHA-256 and
+the [envelope](#witness-envelope) layout.
 
 ## Security considerations
 
@@ -1043,11 +1089,12 @@ format.
    pruned, a transaction still commits to its witness, and its authorization
    can be re-validated by anyone who kept the witness bytes.
 6. **Mempool poisoning.** A pair whose witness does not match its
-   transaction cannot block the matching pair: refusals are not remembered
-   ([Mempool](#mempool)). Such a pair costs a node one hash in the
-   application. A pair whose witness matches and is still invalid is checked
-   in full each time it is sent, as an invalid transaction is today with the
-   default `keep-invalid-txs-in-cache = false`.
+   transaction costs a node one hash: Tenderdash drops it before `CheckTx`
+   and keeps no trace of it, so it cannot block the matching pair
+   ([Mempool](#mempool)). Every pair that passes that check is the only pair
+   its `TxID` can name, so the cache that drops copies of a pair in flight,
+   and `keep-invalid-txs-in-cache`, which remembers refused `TxID`s, work
+   as they do today and block nothing valid.
 7. **Witness malleability.** Tenderdash cannot tell a canonical witness from a
    padded one. See application requirement 4.
 8. **Divergent execution.** An application that breaks requirement 1 or 2
@@ -1067,12 +1114,12 @@ format.
 
 ## Out of scope
 
-- The format, the versioning and the signature schemes of witnesses. They
-  belong to the application.
+- The format, the versioning and the signature schemes of witnesses, and the
+  body of an envelope. They belong to the application.
 - Fees and discounts for witness bytes, and a budget of witness verifications
   per block.
 - Proofs that a sidecar is available, such as erasure coding or sampling.
-- A commitment to witnesses in the header. Transactions commit to their
+- A commitment to witnesses in the header. Envelopes commit to their
   witnesses, which gives compact witness proofs through `DataHash`.
 - Peer penalties and per-peer rate limits for pairs whose witness fails
   `CheckTx`. The Core witness DIP
@@ -1081,9 +1128,15 @@ format.
 
 ## Test vectors
 
-To be added with the implementation: the matching pair delivered while a
-pair with the same `TxID` and a witness that does not match is in `CheckTx`,
-which is checked and admitted; canonical and non-canonical
+To be added with the implementation: a pair whose witness does not match
+its envelope, dropped before `CheckTx` without a trace, followed by the
+matching pair, which is checked and admitted; an envelope beside an empty
+witness, an envelope of 33 bytes, an envelope of an unknown version, and a
+transaction without the marker beside a non-empty witness, each malformed;
+two copies of one pair that arrive while the first is in `CheckTx`, of which
+the second is dropped; a block with an envelope and no
+`WitnessPartSetHeader`, and one with the field and no envelope, each
+invalid; canonical and non-canonical
 sidecar encodings with empty and non-empty entries; sidecars of one part, of
 exactly one full part and of several parts; proposal sign bytes with and
 without `witness_part_set_header`; `HashedParamsV2` with a zero and a
