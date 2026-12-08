@@ -343,7 +343,8 @@ derive identical next commitments before acceptance. A chain starting at
 consensus version 3 MUST likewise supply a complete validated genesis/InitChain parameter snapshot.
 Its genesis MUST set `timeout.proposer_heartbeat` and `timeout.proposer_silence`
 explicitly; genesis validation rejects it otherwise, and Tenderdash fills in no
-values. Every other duration is already required for every genesis, so
+values. Every other duration is either required or, when its whole group is
+omitted, filled with defaults when the genesis loads, so
 `RequestInitChain.consensus_params` then carries every duration. A genesis below
 version 3 may still leave the pair unset.
 
