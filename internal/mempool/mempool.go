@@ -547,6 +547,12 @@ func (txmp *TxMempool) addNewTransaction(wtx *WrappedTx, checkTxRes *abci.Respon
 		}
 	}()
 
+	// A concurrent CheckTx of the same transaction may have inserted it after
+	// the check in CheckTx, if the cache dropped it in between.
+	if txmp.dropIfHeld(wtx) {
+		return nil
+	}
+
 	if txmp.postCheck != nil {
 		err = txmp.postCheck(wtx.tx, checkTxRes)
 	}
@@ -685,11 +691,8 @@ func (txmp *TxMempool) addNewTransaction(wtx *WrappedTx, checkTxRes *abci.Respon
 		rlocked = false
 	}
 
-	// A concurrent CheckTx of the same transaction may have inserted it after
-	// the check in CheckTx, if the cache dropped it in between.
-	if _, ok := txmp.txByKey[wtx.tx.Key()]; ok {
-		txmp.logger.Debug("dropped transaction already in the mempool",
-			"tx", tmstrings.LazySprintf("%X", wtx.hash))
+	// The same race, between the read lock and the write lock.
+	if txmp.dropIfHeld(wtx) {
 		return nil
 	}
 
@@ -743,6 +746,22 @@ func (txmp *TxMempool) evict(size int64, victims []*clist.CElement) bool {
 	}
 
 	return false
+}
+
+// dropIfHeld reports whether the mempool already holds wtx's transaction, and
+// if so records wtx's senders on the held copy. The caller must hold txmp.mtx.
+func (txmp *TxMempool) dropIfHeld(wtx *WrappedTx) bool {
+	elt, ok := txmp.txByKey[wtx.tx.Key()]
+	if !ok {
+		return false
+	}
+	held := elt.Value.(*WrappedTx)
+	for peer := range wtx.peers {
+		held.SetPeer(peer)
+	}
+	txmp.logger.Debug("dropped transaction already in the mempool",
+		"tx", tmstrings.LazySprintf("%X", wtx.hash))
+	return true
 }
 
 func (txmp *TxMempool) insertTx(wtx *WrappedTx) {

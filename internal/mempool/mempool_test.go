@@ -990,14 +990,20 @@ func TestTxMempool_ResubmitHeldTxAfterCacheEviction(t *testing.T) {
 	// application if the cache drops it while the first call is in flight.
 	t.Run("two in-flight checks insert once", func(t *testing.T) {
 		txmp := setup(t, client, 1)
-		rsp := &abci.ResponseCheckTx{Code: abci.CodeTypeOK, GasWanted: 1, Priority: 50}
-		for peer := uint16(1); peer <= 2; peer++ {
-			wtx := &WrappedTx{tx: txA, hash: txA.Key(), timestamp: time.Now().UTC()}
+		txmp.config.Size = 2
+		add := func(tx types.Tx, priority int64, peer uint16) {
+			wtx := &WrappedTx{tx: tx, hash: tx.Key(), timestamp: time.Now().UTC()}
 			wtx.SetPeer(peer)
+			rsp := &abci.ResponseCheckTx{Code: abci.CodeTypeOK, GasWanted: 1, Priority: priority}
 			require.NoError(t, txmp.addNewTransaction(wtx, rsp))
 		}
+		add(txC, 10, 1)
+		add(txA, 50, 1)
+		add(txA, 50, 2) // the full mempool must not evict txC for this copy
 
-		require.Equal(t, 1, txmp.Size())
-		require.Equal(t, int64(len(txA)), txmp.SizeBytes())
+		require.Equal(t, 2, txmp.Size())
+		require.Equal(t, int64(len(txA)+len(txC)), txmp.SizeBytes())
+		require.ElementsMatch(t, types.Txs{txA, txC}, txmp.ReapMaxTxs(-1))
+		require.True(t, txmp.txByKey[txA.Key()].Value.(*WrappedTx).HasPeer(2))
 	})
 }

@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -228,6 +229,28 @@ func TestTxMempool_PendingTxSkipsDuplicateCheck(t *testing.T) {
 	require.Equal(t, int32(2), app.calls.Load())
 
 	got, err := submit(ctx, txmp, pending, TxInfo{})
+	require.ErrorIs(t, err, types.ErrTxInCache)
+	assert.Nil(t, got)
+}
+
+// A rejection from an in-flight duplicate check of a held transaction is not
+// stored, so a local caller still learns that the transaction is pending.
+func TestTxMempool_HeldTxDuplicateRejectionNotReplayed(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	txmp, _ := setupScripted(ctx, t, true, &abci.ResponseCheckTx{Code: abci.CodeTypeOK, GasWanted: 1})
+	tx := types.Tx("sender=key=1")
+
+	_, err := submit(ctx, txmp, tx, TxInfo{})
+	require.NoError(t, err)
+	require.Equal(t, 1, txmp.Size())
+
+	wtx := &WrappedTx{tx: tx, hash: tx.Key(), timestamp: time.Now().UTC()}
+	require.NoError(t, txmp.addNewTransaction(wtx, rejection()))
+	require.Equal(t, 1, txmp.Size())
+
+	got, err := submit(ctx, txmp, tx, TxInfo{})
 	require.ErrorIs(t, err, types.ErrTxInCache)
 	assert.Nil(t, got)
 }
