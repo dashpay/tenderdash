@@ -252,6 +252,29 @@ func TestTxMempool_HeldTxStoredRejectionNotReplayed(t *testing.T) {
 	assert.Nil(t, got)
 }
 
+// A rejecting response for a transaction that is already held leaves the held
+// transaction and its cache entry alone and records the peer as a sender.
+func TestTxMempool_HeldTxIgnoresLaterDuplicateRejection(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	txmp, _ := setupScripted(ctx, t, false, &abci.ResponseCheckTx{Code: abci.CodeTypeOK, GasWanted: 1})
+	tx := types.Tx("sender=key=1")
+
+	_, err := submit(ctx, txmp, tx, TxInfo{})
+	require.NoError(t, err)
+
+	wtx := &WrappedTx{tx: tx, hash: tx.Key(), timestamp: time.Now().UTC()}
+	wtx.SetPeer(2)
+	require.NoError(t, txmp.addNewTransaction(wtx, rejection()))
+
+	require.Equal(t, 1, txmp.Size())
+	cache := txmp.cache.(*LRUTxCache)
+	assert.True(t, cache.Has(tx))
+	assert.Nil(t, cache.Rejection(tx))
+	assert.True(t, txmp.txByKey[tx.Key()].Value.(*WrappedTx).HasPeer(2))
+}
+
 func TestTxMempool_ResubmitTxRejectedOnRecheck(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
