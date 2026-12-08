@@ -269,7 +269,10 @@ The specification of the full parameter commitment calls these two heights
      value in effect, the proposer liveness pair included
      (`TimeoutParamsOrDefaults`), and omits none for being zero, so the
      application receives the complete parameters. The completion happens
-     in memory; the genesis file is not rewritten. This is part of the
+     in memory; the genesis file is not rewritten. A genesis that starts at
+     consensus version 3 states `proposer_heartbeat` and `proposer_silence`
+     explicitly, as the validation of the full commitment requires for
+     consensus version 3 and higher. This is part of the
      `InitChain` contract of the full commitment
      ([#1593](https://github.com/dashpay/tenderdash/pull/1593));
   3. then the update the application returns in `ResponseInitChain`, merged

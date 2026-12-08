@@ -379,12 +379,6 @@ they reach a live network.
   chain, so it cannot change at an activation height.
 * **Q4. Trust anchor distribution.** Is the anchor only an operator setting,
   or should releases ship a recent one?
-* **Q5. Proposer liveness durations in genesis.** Must `proposer_heartbeat`
-  and `proposer_silence` be explicit in the genesis document of a chain
-  that starts at consensus version 3, and in the application's activation
-  parameters? Tenderdash completes the genesis in memory only. Mainnet runs
-  consensus version 1, so its parameters hold neither today; the values,
-  and which tool writes them per network, are open.
 
 ## References
 
