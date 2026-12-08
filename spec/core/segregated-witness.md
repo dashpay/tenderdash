@@ -26,7 +26,8 @@ Segregated witness splits what a client submits into two byte strings:
 The witnesses of a block travel and are stored next to the block, in a
 **witness sidecar**. The block commits to the sidecar, and validators need it
 to vote. By default a node keeps every sidecar; an operator may opt in to
-deleting sidecars of blocks older than the retention window, and a node that
+deleting sidecars of blocks older than the retention window, which a
+consensus parameter sets as a minimum and a node setting may extend, and a node that
 syncs old blocks may be configured to skip them.
 
 A transaction that has a witness commits to it in a
@@ -161,7 +162,7 @@ witness part against a value the proposer signed.
 | Message | Name | Type | Description | Field Number |
 | --- | --- | --- | --- | --- |
 | [BlockParams](./data_structures.md#blockparams) | max_witness_bytes | int64 | Maximum length of the sidecar of one block. `0` forbids witnesses. | 4 |
-| [BlockParams](./data_structures.md#blockparams) | witness_retention | int64 | Number of the latest blocks whose sidecars a node keeps: the [retention window](#storage-and-pruning). | 5 |
+| [BlockParams](./data_structures.md#blockparams) | witness_retention | int64 | Minimum number of the latest blocks whose sidecars a node keeps: the [retention window](#storage-and-pruning). A node may keep more. | 5 |
 | [VersionParams](./data_structures.md#versionparams) | `CONSENSUS_VERSION_3` | enum value | Enables the rules on this page, together with the full parameter commitment. | 3 |
 | `HashedParamsV2` | block_max_witness_bytes | int64 | `Block.MaxWitnessBytes`, hashed into `Header.ConsensusHash`. | 18 |
 | `HashedParamsV2` | block_witness_retention | int64 | `Block.WitnessRetention`, hashed into `Header.ConsensusHash`. | 19 |
@@ -739,7 +740,7 @@ match is rejected, and compare the complete responses and the vote extensions.
 - **Sidecar pruning** is a node setting, off by default: by default a node
   keeps every sidecar it holds. An operator who turns it on lets the node
   delete sidecars, except the sidecar of a block that is saved and not yet
-  applied and the sidecars in its retention window. Block pruning is
+  applied and the sidecars in its effective window (below). Block pruning is
   unchanged: the application's `retain_height` drives it, as today, within
   the bound the retention window sets below. Deleting a sidecar does
   not change its block, the block's hash or parts, the witness status, or
@@ -771,17 +772,31 @@ match is rejected, and compare the complete responses and the vote extensions.
   below `L`. A node MUST NOT delete a sidecar
   it holds for a block in its retention window. Peers a few heights behind
   can then complete proposals and commits, and catch up through block sync.
+  `Block.WitnessRetention` is thus a minimum that every node keeps.
   The rule does not oblige a node to obtain sidecars it does not hold, such
   as those below its trust anchor or its state sync snapshot, or those it
   deleted before the window grew. While the window is not empty, block
   pruning does not delete a block in the retention window either:
   blocks are pruned below the lower of the retain height and the lowest
   height of the window. Deleting a block deletes its sidecar.
+- The node setting `sidecar-retention`, a number of blocks, 0 by default,
+  lets a node with sidecar pruning on keep more than the minimum. It is
+  node-local: not a consensus parameter, not hashed, and not reported to
+  peers except through the witness base. The **effective window** is the
+  contiguous range from the lower of `L` and `H - sidecar-retention + 1` to
+  `H` (just the retention window when the setting is 0), and sidecar
+  pruning deletes only sidecars below it. The setting does not change block
+  pruning, which stays bounded by the retention window alone: an
+  application that prunes blocks deletes their sidecars, whatever the
+  setting. Lowering the setting lets the node delete the sidecars it no
+  longer covers; its witness base then rises to what it holds.
 - With constant limits the window takes at most `Block.WitnessRetention`
   times `Block.MaxWitnessBytes` of sidecar bytes; after a limit decreases,
   the bound is the sum of the limits in force at each height of the window.
-  This bounds the sidecar storage of a node with sidecar pruning on; a node
-  with it off grows with the chain.
+  This bounds the sidecar storage of a node with sidecar pruning on whose
+  `sidecar-retention` is not above `Block.WitnessRetention`; a larger
+  setting raises the bound to that many blocks, and a node with pruning off
+  grows with the chain.
 - An **archive node** is an ordinary node with sidecar pruning off whose
   application prunes no block, and which synced from the initial height
   without a trust anchor and without state sync: its witness base is the
@@ -1015,7 +1030,7 @@ One field is added to `StatusResponse`:
 | witness_base | int64 | [Witness base](#storage-and-pruning) of the peer. `0` when the peer does not report one. | 3 |
 
 The witness base is a hint for choosing whom to ask, not a promise: a peer may
-prune sidecars below its retention window between its status and a request. A `NoWitnessResponse` is not
+prune sidecars below its effective window between its status and a request. A `NoWitnessResponse` is not
 misbehaviour; the requester asks another peer. A witness base below the
 peer's `base` or above its `height` plus one is ignored. What remains
 misbehaviour is serving a sidecar that does not match the block's commitment
@@ -1185,7 +1200,7 @@ transaction without the marker beside a non-empty witness, each malformed;
 two copies of one pair that arrive while the first is in `CheckTx`, of which
 the second is dropped; a `TxID` refused below version 3 and cached, followed
 after activation by the matching well-formed pair, which is checked; a
-resubmitted refused pair answered with its stored `CheckTx` response; a held pair, the cache clear at activation, and a second copy of that pair, dropped at install; a `RequestInitChain` from a genesis that sets no proposer liveness duration, which carries both; a retention window after a decrease, which stays contiguous; a block with an envelope and no
+resubmitted refused pair answered with its stored `CheckTx` response; a held pair, the cache clear at activation, and a second copy of that pair, dropped at install; a `RequestInitChain` from a genesis that sets no proposer liveness duration, which carries both; a retention window after a decrease, which stays contiguous; an effective window with `sidecar-retention` above and below `Block.WitnessRetention`; a block with an envelope and no
 `WitnessPartSetHeader`, and one with the field and no envelope, each
 invalid; canonical and non-canonical
 sidecar encodings with empty and non-empty entries; sidecars of one part, of

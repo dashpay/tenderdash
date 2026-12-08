@@ -137,7 +137,10 @@ Summary of the design. The specification has the exact rules.
   since it, so lowering the parameter releases no sidecar early, and a block
   group update resends all four block parameters. A node setting would promise peers nothing, and a protocol
   constant could change only with a release. What a node holds is reported to
-  peers as a witness base, an availability hint, not a promise.
+  peers as a witness base, an availability hint, not a promise. The
+  parameter is a minimum: a node with sidecar pruning on may keep more by a
+  node-local setting, `sidecar-retention`, which is neither hashed nor
+  promised and shows to peers only as a lower witness base.
 * **D13. Archive nodes keep every sidecar, and the network relies on them.**
   Sidecar pruning is a node setting, off by default: a node deletes no
   sidecar unless its operator turns it on. Block pruning stays driven by
@@ -299,7 +302,8 @@ light clients.
   a snapshot older than it, catches up from archive nodes, or skips their
   witnesses with a trust anchor.
 * By default a node stores every sidecar it holds. A node with sidecar
-  pruning on stores those of the retention window. With
+  pruning on stores those of the retention window, or more if its
+  `sidecar-retention` setting is larger. With
   constant limits that is up to `Block.WitnessRetention` times
   `Block.MaxWitnessBytes`; after a limit decreases, the sum of the limits in
   force at each height of the window.
@@ -325,7 +329,7 @@ light clients.
    explicitly, the tools that decode protocol messages (`abcidump`, the
    inspect command), separate metrics for sidecar size and witness-part
    latency, and node settings for the trust anchor, for sidecar pruning and
-   for the list of archive peers.
+   its local retention, and for the list of archive peers.
    Block sync obtains the anchor's headers through the state sync reactor,
    which owns the light block channel.
    It also sizes the ABCI transports for the largest request the consensus
