@@ -103,13 +103,17 @@ Summary of the design. The specification has the exact rules.
   `CONSENSUS_VERSION_4`.
 * **D7. In consensus, every block is processed with its witnesses.** A
   validator needs the valid sidecar to vote and to apply a commit.
-* **D8. Witnesses are omitted only by the operator's choice.** A syncing node
-  validates witnesses unless its operator configured a trust anchor: a height
-  and the complete block ID of the block at that height, part-set header
-  included. Each ancestor's complete block ID is the `LastBlockID` of its
-  successor. The node may execute the anchor block and its ancestors with
-  `witnesses_omitted` when the block ID rebuilt from the served bytes equals
-  the one so established. Peers cannot cause omission.
+* **D8. Witnesses are omitted only in two cases.** First, by the operator's
+  choice: a syncing node validates witnesses unless its operator configured a
+  trust anchor: a height and the complete block ID of the block at that
+  height, part-set header included. Each ancestor's complete block ID is the
+  `LastBlockID` of its successor. The node may execute the anchor block and
+  its ancestors with `witnesses_omitted` when the block ID rebuilt from the
+  served bytes equals the one so established. Second, when a node replays
+  blocks from its own store at start-up, by their recorded witness status: a
+  block it already applied whose sidecar it no longer holds, and a block it
+  saved with the status `omitted`, are processed with `witnesses_omitted`.
+  Peers cannot cause omission.
 * **D9. The application guarantees that witnesses decide validity and nothing
   else**, and that a block containing an unauthorized transaction is rejected.
   Neither the witnesses nor their part-set header affect results, the
