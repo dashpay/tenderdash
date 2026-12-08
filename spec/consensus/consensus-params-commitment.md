@@ -350,6 +350,14 @@ omitted, filled with defaults when the genesis loads, so
 `RequestInitChain.consensus_params` then carries every duration. A genesis below
 version 3 may still leave the pair unset.
 
+`ResponseInitChain.consensus_params` can also start a chain at version 3 or
+later, from a genesis below version 3 or without a version group. Such a response
+is an activation update: it MUST name every group and duration as above,
+including `timeout.proposer_heartbeat` and `timeout.proposer_silence`, and
+Tenderdash validates the genesis parameters merged with the response before it
+stores them. A response at version 3 or later that does not raise the version
+is an ordinary update of the genesis snapshot.
+
 After activation, ordinary partial updates are allowed: merge into the last
 authenticated full state, retain the consensus version when the version group is
 omitted, validate the result, including the never-decrease rule that holds at
@@ -488,7 +496,8 @@ The following remain for the implementation:
    consensus version; retain the existing legacy encoder. Wire current/next hashes
    through `internal/state/current_round_state.go`, `internal/state/validation.go` and
    proposal/block validation. Enforce the complete transition in genesis/InitChain
-   and proposal processing. Recompute derived validator thresholds, including
+   and proposal processing; for InitChain, validate the genesis parameters merged
+   with `ResponseInitChain.consensus_params`. Recompute derived validator thresholds, including
    clearing a prior positive override when an update sets the threshold to `0`;
    do not depend on a membership update to perform this reset. Known items:
    `UpdateConsensusParams` replaces the whole validator group, so an absent

@@ -101,6 +101,9 @@ that happens on startup.
 * `consensus_params` carries no application version. The application determines
   its initial protocol version itself, for example per network, from its own
   configuration or from the genesis `app_state` in `app_state_bytes`.
+* A `ResponseInitChain.consensus_params` that raises the consensus version to 3
+  or later is an activation update and must name every duration; see
+  [activation](../consensus/consensus-params-commitment.md#activation-and-ordinary-updates).
 * If `ResponseInitChain.validator_set_update.validator_updates` is empty,
   genesis validator membership is retained; quorum-key and quorum-hash updates
   can still be supplied in `validator_set_update`.
