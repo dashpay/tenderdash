@@ -311,6 +311,15 @@ it is valid (positive). Each supplied group is
 the complete intended replacement under the normal update semantics; zero scalar
 values are intentional values where valid.
 
+To give the application a complete copy to build this update from,
+`RequestInitChain.consensus_params` carries every duration with its effective
+value at every consensus version: the synchrony and timeout durations after
+defaults, including the proposer liveness pair derived from whichever of the two
+the genesis sets. Only the request changes. Tenderdash stores and hashes the
+genesis parameters as before, and every hash covers these durations, if at all,
+by effective value, so an application that returns these values in
+`ResponseInitChain` changes no hash.
+
 The voting threshold is merged by presence, like the synchrony and timeout
 durations after activation; unlike them, it may also be absent in the
 activating update (see below). A present
