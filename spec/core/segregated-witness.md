@@ -283,7 +283,10 @@ The specification of the full parameter commitment calls these two heights
      `voting_power_threshold` is merged by presence as the full commitment
      defines (absent keeps the previous value, `0` clears it); synchrony
      and timeout are taken one duration field at a time, and the proposer
-     liveness pair as a pair.
+     liveness pair as a pair. A response that raises the consensus version to 3
+     or higher is treated as an activation update: it names every duration,
+     the proposer liveness pair included, and Tenderdash validates the
+     genesis parameters merged with it.
 
   Presence of single fields of the other groups is out of scope. The merged
   result MUST be the complete, validated snapshot that the full commitment
