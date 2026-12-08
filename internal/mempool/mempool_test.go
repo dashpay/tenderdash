@@ -1008,9 +1008,9 @@ func TestTxMempool_ResubmitHeldTxAfterCacheEviction(t *testing.T) {
 	})
 }
 
-// Simultaneous responses for the same transaction to a full mempool evict room
-// for one copy only.
-func TestTxMempool_SimultaneousDuplicateResponsesEvictOnce(t *testing.T) {
+// Simultaneous responses for the same transaction insert one copy and, in a
+// full mempool, evict room for one copy only.
+func TestTxMempool_SimultaneousDuplicateResponses(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -1020,32 +1020,41 @@ func TestTxMempool_SimultaneousDuplicateResponsesEvictOnce(t *testing.T) {
 
 	const size = 20
 	held := types.Tx("=XX=50")
-	for iter := 0; iter < 300; iter++ {
-		txmp := setup(t, client, 0)
-		txmp.config.Size = size
-		for i := 0; i < size; i++ {
-			v := types.Tx(fmt.Sprintf("=%03d=1", i))
-			require.NoError(t, txmp.addNewTransaction(&WrappedTx{tx: v, hash: v.Key(), timestamp: time.Now().UTC()},
-				&abci.ResponseCheckTx{Code: abci.CodeTypeOK, GasWanted: 1, Priority: 1}))
-		}
+	for _, full := range []bool{false, true} {
+		t.Run(fmt.Sprintf("full=%t", full), func(t *testing.T) {
+			for iter := 0; iter < 300; iter++ {
+				txmp := setup(t, client, 0)
+				txmp.config.Size = size
+				want := 1
+				if full {
+					want = size
+					for i := 0; i < size; i++ {
+						v := types.Tx(fmt.Sprintf("=%03d=1", i))
+						require.NoError(t, txmp.addNewTransaction(&WrappedTx{tx: v, hash: v.Key(), timestamp: time.Now().UTC()},
+							&abci.ResponseCheckTx{Code: abci.CodeTypeOK, GasWanted: 1, Priority: 1}))
+					}
+				}
 
-		start := make(chan struct{})
-		var wg sync.WaitGroup
-		for peer := uint16(1); peer <= 8; peer++ {
-			wtx := &WrappedTx{tx: held, hash: held.Key(), timestamp: time.Now().UTC()}
-			wtx.SetPeer(peer)
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				<-start
-				assert.NoError(t, txmp.addNewTransaction(wtx,
-					&abci.ResponseCheckTx{Code: abci.CodeTypeOK, GasWanted: 1, Priority: 50}))
-			}()
-		}
-		close(start)
-		wg.Wait()
+				start := make(chan struct{})
+				var wg sync.WaitGroup
+				for peer := uint16(1); peer <= 8; peer++ {
+					wtx := &WrappedTx{tx: held, hash: held.Key(), timestamp: time.Now().UTC()}
+					wtx.SetPeer(peer)
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						<-start
+						assert.NoError(t, txmp.addNewTransaction(wtx,
+							&abci.ResponseCheckTx{Code: abci.CodeTypeOK, GasWanted: 1, Priority: 50}))
+					}()
+				}
+				close(start)
+				wg.Wait()
 
-		require.NotNil(t, txmp.GetTxByHash(held.Key()))
-		require.Equal(t, size, txmp.Size(), "iteration %d", iter)
+				require.NotNil(t, txmp.GetTxByHash(held.Key()))
+				require.Equal(t, want, txmp.Size(), "iteration %d", iter)
+				require.Equal(t, txmp.txs.Len(), len(txmp.txByKey), "iteration %d", iter)
+			}
+		})
 	}
 }
