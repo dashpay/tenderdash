@@ -206,8 +206,8 @@ func TestTxMempool_CommittedWhileCheckTxInFlight(t *testing.T) {
 }
 
 // The cache is smaller than the mempool, so a pending transaction can lose its
-// cache entry and be checked, and rejected, a second time.
-func TestTxMempool_PendingTxRejectedOnDuplicateCheck(t *testing.T) {
+// cache entry. A resubmission is still a duplicate and is not checked again.
+func TestTxMempool_PendingTxSkipsDuplicateCheck(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -223,9 +223,9 @@ func TestTxMempool_PendingTxRejectedOnDuplicateCheck(t *testing.T) {
 	_, err = submit(ctx, txmp, other, TxInfo{})
 	require.NoError(t, err)
 	_, err = submit(ctx, txmp, pending, TxInfo{})
-	require.NoError(t, err)
+	require.ErrorIs(t, err, types.ErrTxInCache)
 	require.Equal(t, 1, txmp.Size())
-	require.Equal(t, int32(3), app.calls.Load())
+	require.Equal(t, int32(2), app.calls.Load())
 
 	got, err := submit(ctx, txmp, pending, TxInfo{})
 	require.ErrorIs(t, err, types.ErrTxInCache)
