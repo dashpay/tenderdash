@@ -25,8 +25,9 @@ Segregated witness splits what a client submits into two byte strings:
 
 The witnesses of a block travel and are stored next to the block, in a
 **witness sidecar**. The block commits to the sidecar, and validators need it
-to vote. Once the block is older than the retention window, a node may delete
-the sidecar, and a node that syncs old blocks may be configured to skip it.
+to vote. By default a node keeps every sidecar; an operator may opt in to
+deleting sidecars of blocks older than the retention window, and a node that
+syncs old blocks may be configured to skip them.
 
 A transaction that has a witness commits to it in a
 [witness envelope](#witness-envelope) that Tenderdash defines: a marker byte,
@@ -182,7 +183,7 @@ witness part against a value the proposer signed.
   `HashedParamsV2` snapshot of the full parameter commitment
   ([#1593](https://github.com/dashpay/tenderdash/pull/1593)). The two
   parameters are its tags 18 and 19, after the 17 tags of that
-  specification, which has to list them before its schema is frozen. A zero
+  specification, which lists them. A zero
   value is omitted, as for every scalar of the snapshot that has no presence. The legacy
   `HashedParams` gains no field: below version 3 both parameters are zero.
 - Field number 3 of `BlockParams` is left unused: upstream Tendermint used it
@@ -265,10 +266,13 @@ The specification of the full parameter commitment calls these two heights
      group that is entirely zero takes the defaults (`Complete`);
   3. then the update the application returns in `ResponseInitChain`, merged
      as `UpdateConsensusParams` merges any update: an absent group keeps its
-     value; a present block, evidence, version, ABCI or validator group
-     replaces the whole group, so a block group without the witness
-     parameters sets both to zero; synchrony and timeout are taken one
-     duration field at a time, and the proposer liveness pair as a pair.
+     value; a present block, evidence, version or ABCI group replaces the
+     whole group, so a block group without the witness parameters sets both
+     to zero; a present validator group replaces `pub_key_types`, and its
+     `voting_power_threshold` is merged by presence as the full commitment
+     defines (absent keeps the previous value, `0` clears it); synchrony
+     and timeout are taken one duration field at a time, and the proposer
+     liveness pair as a pair.
 
   Presence of single fields of the other groups is out of scope. The merged
   result MUST be the complete, validated snapshot that the full commitment
@@ -696,6 +700,15 @@ match is rejected, and compare the complete responses and the vote extensions.
   so a pair refused by `CheckTx` can stay in the cache and its later copies
   are dropped without being checked again. Nothing valid is blocked by this:
   every other pair with that `TxID` is malformed.
+- A pair refused before `CheckTx` because witnesses are forbidden, or
+  because it does not fit, leaves no trace in the cache either.
+- The argument above holds for cache entries made under these rules. When
+  the rules come into force, and whenever `Block.MaxWitnessBytes` changes
+  between zero and a positive value, the mempool clears its cache of
+  `TxID`s (not the cache of committed `TxID`s) and removes every held pair
+  that is not well formed under the new parameters, in the update after the
+  commit. An entry made while `ENVELOPE_MARKER` had no meaning then cannot
+  block the matching pair.
 - When a block is committed, its transactions are removed from the mempool by
   `TxID`, whatever witness the block carried. Every transaction of the block,
   whatever its result code, enters a bounded cache of committed `TxID`s, each
@@ -711,12 +724,11 @@ match is rejected, and compare the complete responses and the vote extensions.
 - For every stored block that has a sidecar, the node records its **witness
   status**: `validated`, when this node processed the block with its
   witnesses, or `omitted`.
-- A node MAY delete sidecars, except the sidecar of a block that is saved and
-  not yet applied and the sidecars in its retention window. By default a node
-  that is not an archive node deletes the sidecars outside its retention
-  window; an operator may keep them longer. The need for archive nodes is
-  sized by this default: a sidecar older than the window is available only
-  from archive nodes. Deleting one does
+- By default a node keeps every sidecar it holds: archive mode (below) is on
+  by default. Deleting sidecars is opt-in: an operator who turns archive mode
+  off lets the node delete sidecars, except the sidecar of a block that is
+  saved and not yet applied and the sidecars in its retention window.
+  Deleting one does
   not change its block, the block's hash or parts, the witness status, or
   anything a block proves.
 - The witness base and the validated base count only heights whose full
@@ -752,15 +764,17 @@ match is rejected, and compare the complete responses and the vote extensions.
 - With constant limits the window takes at most `Block.WitnessRetention`
   times `Block.MaxWitnessBytes` of sidecar bytes; after a limit decreases,
   the bound is the sum of the limits in force at each height of the window.
-  A node MAY keep sidecars longer.
-- An **archive node** keeps the sidecar of every block of the chain. Archive
-  mode is a node setting, off by default. A node in archive mode syncs
-  without a trust anchor and without state sync, and deletes no block and no
-  sidecar, so its witness base is the chain's initial height. It advertises
-  the mode to its peers ([P2P handshake](#p2p-handshake)). A node whose
-  store lacks a block or a sidecar of the chain, because it pruned or state
-  synced, MUST NOT advertise archive mode; switching it on requires a sync
-  from the initial height with an empty store.
+  This bounds the sidecar storage of a node that opted into deleting; a
+  node in archive mode grows with the chain.
+- **Archive mode** is a node setting, on by default. A node in archive mode
+  deletes no sidecar it holds and no block. An **archive node** is a node in
+  archive mode whose store holds every block and every sidecar of the chain:
+  it synced from the initial height without a trust anchor and without state
+  sync, so its witness base is the chain's initial height. Only an archive
+  node advertises the mode to its peers ([P2P handshake](#p2p-handshake)). A
+  node in archive mode whose store lacks a block or a sidecar of the chain,
+  because it state synced, used a trust anchor or deleted before, keeps what
+  it holds and MUST NOT advertise archive mode.
 - The network relies on archive nodes for history: a node that syncs blocks
   older than its peers' retention windows, in block sync without an anchor or
   after a state sync snapshot older than the window, obtains their sidecars
@@ -769,13 +783,13 @@ match is rejected, and compare the complete responses and the vote extensions.
   capacity they offer, connection slots and bandwidth for the nodes that sync
   from them, is an operational requirement: Tenderdash cannot enforce that
   any exist.
-- The node setting `witness-archive-peers` lists the archive nodes a node
-  uses for history, as addresses in the format of `persistent-peers`, much as
+- The node setting `witness-archive-peers` lists archive nodes a node uses
+  for history, as addresses in the format of `persistent-peers`, much as
   state sync's `rpc-servers` lists the servers it starts from. Empty by
-  default. The node keeps connections to them as to persistent peers. A node
-  that starts block sync from an empty store without a trust anchor MUST have
-  at least one archive peer configured; without one it refuses to start and
-  reports the missing setting.
+  default. The node keeps connections to them as to persistent peers. A
+  listed peer that does not advertise archive mode is reported to the
+  operator and not counted as an archive peer. The setting is optional: no
+  node refuses to start without it.
 
 ## Synchronization
 
@@ -785,12 +799,16 @@ By default a node that syncs validates witnesses. For every block that has a
 sidecar it [requests the sidecar](#block-sync-channel) and processes the block
 with its witnesses. It asks peers whose witness base is at or below the
 block's height, archive nodes among them. If no connected peer holds the
-sidecar, the node reports the error `sidecar unavailable: no archive peer` to
-the operator and rotates its peers: while the sidecar of the lowest height it
-lacks is unavailable, it replaces connected peers that are not persistent and
-whose witness base is above that height with peers from its address book that
-it has not tried yet, and asks each new one, repeating the error while none
-holds the sidecar. It MUST NOT
+sidecar, the node reports the error `sidecar unavailable: no archive peer`,
+naming the setting `witness-archive-peers`, to the operator at that height,
+and rotates its peers: while the sidecar of the lowest height it lacks is
+unavailable, it replaces connected peers that are neither persistent nor in
+a slot reserved for the active validator quorum, and whose witness base is
+above that height, with peers from its address book that it has not tried
+yet. Once it has tried every known peer, it tries them again with increasing
+delays. It asks each new peer, repeating the error while none holds the
+sidecar. Without a trust anchor, sync is best effort in this sense: the node
+keeps looking until a peer that holds the witnesses appears. It MUST NOT
 omit witnesses because peers lack them: peers are not trusted to decide what
 a node validates.
 
@@ -1037,19 +1055,24 @@ and comparing the result with the witness hash of the envelope. See
 `broadcast_tx`, `broadcast_tx_sync` and `broadcast_tx_commit` answer a
 transaction they do not check again as follows:
 
-- the existing `TxAlreadyExists` error (code -32000) when the `TxID` is in
-  the mempool's cache, as today: a pair with that `TxID` is held, is being
-  checked, or was refused and kept there by `keep-invalid-txs-in-cache`. A
-  malformed pair never gets this answer;
+- the existing `TxAlreadyExists` error (code -32000) when a pair with the
+  same `TxID` is held in the mempool or is being checked;
+- the stored `CheckTx` response that refused it, when the pair was refused
+  and its `TxID` is kept in the cache by `keep-invalid-txs-in-cache`, as
+  Tenderdash answers a refused transaction today
+  ([#1530](https://github.com/dashpay/tenderdash/pull/1530)); a response too
+  large to store is answered with `TxAlreadyExists`;
 - a new error, `TxAlreadyCommitted` (code -32006), when the `TxID` is in the
   [cache of committed `TxID`s](#mempool). Its `data` is a JSON string
   holding the commit height in decimal, for example `"12345"`. A node with the transaction index enabled SHOULD also consult the
   index, which keeps the answer available after the cache entry is evicted.
   Without either, no such answer is given.
 
-Neither answer is proof. A transaction held in the mempool may still be
+A malformed pair gets none of these answers: it is refused as malformed.
+
+None of these answers is proof. A transaction held in the mempool may still be
 dropped or refused, and a client learns that a transaction with that `TxID` was
-committed only from a proof of its inclusion in an authenticated block. The absence of both answers says
+committed only from a proof of its inclusion in an authenticated block. The absence of these answers says
 nothing about the transaction. Only RPC callers receive these answers; a
 peer that relays a duplicate learns only that it is one. `broadcast_tx_async`
 returns before the transaction is checked and does not report duplicates.
@@ -1116,10 +1139,12 @@ the [envelope](#witness-envelope) layout.
    are not hashed.
 9. **Availability.** The network relies on archive nodes for sidecars older
    than the retention window, for history and for new nodes that sync
-   blocks. Running them is an operational requirement of the network;
-   Tenderdash cannot enforce how many exist. Without any, a node that syncs
-   such blocks reports an explicit error and keeps looking for a peer that
-   holds them, unless its operator configures a trust anchor.
+   blocks. Archive mode is on by default, so every node that synced from
+   the initial height is one unless its operator opted in to deleting.
+   How many exist is still an operational requirement of the network;
+   Tenderdash cannot enforce it. Without any, a node that syncs such blocks
+   reports an explicit error and keeps looking for a peer that holds them,
+   unless its operator configures a trust anchor.
 10. **Resource bounds.** Witness parts are accepted only into a part set whose
     header the proposer signed or the block commits to, and which is within
     the bounds of its height. The sidecar is bounded by
@@ -1148,7 +1173,9 @@ matching pair, which is checked and admitted; an envelope beside an empty
 witness, an envelope of 33 bytes, an envelope of an unknown version, and a
 transaction without the marker beside a non-empty witness, each malformed;
 two copies of one pair that arrive while the first is in `CheckTx`, of which
-the second is dropped; a block with an envelope and no
+the second is dropped; a `TxID` refused below version 3 and cached, followed
+after activation by the matching well-formed pair, which is checked; a
+resubmitted refused pair answered with its stored `CheckTx` response; a block with an envelope and no
 `WitnessPartSetHeader`, and one with the field and no envelope, each
 invalid; canonical and non-canonical
 sidecar encodings with empty and non-empty entries; sidecars of one part, of

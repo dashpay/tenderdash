@@ -131,7 +131,7 @@ Summary of the design. The specification has the exact rules.
   position**, and only the witness its transaction commits to is valid there.
   `PrepareProposal` returns the witnesses it received.
 * **D12. Every node keeps the sidecars it holds of the latest blocks;
-  pruning older ones is its local choice.** The number of blocks is a consensus parameter,
+  pruning older ones is an operator's opt-in.** The number of blocks is a consensus parameter,
   `Block.WitnessRetention`, hashed like the other block parameters and set by
   each network. A block stays in the window under the largest value in force
   since it, so lowering the parameter releases no sidecar early, and a block
@@ -139,16 +139,18 @@ Summary of the design. The specification has the exact rules.
   constant could change only with a release. What a node holds is reported to
   peers as a witness base, an availability hint, not a promise.
 * **D13. Archive nodes keep every sidecar, and the network relies on them.**
-  Archive mode is a node setting. An archive node never prunes and
-  advertises the mode in its `NodeInfo`. Any other node deletes sidecars
-  outside its retention window by default, so history beyond the window
-  lives only on archive nodes. A node that syncs blocks older than
+  Archive mode is a node setting, on by default: a node deletes no sidecar
+  unless its operator opts in. A node in archive mode whose store is
+  complete from the initial height is an archive node and advertises the
+  mode in its `NodeInfo`. A node that syncs blocks older than
   its peers' retention windows obtains their sidecars from archive nodes and
-  validates every witness. A second setting lists archive peers, as state
-  sync lists its RPC servers; a node that block-syncs from an empty store
-  without a trust anchor needs at least one. If no connected peer holds a
-  sidecar, the node reports that and replaces peers whose witness base is
-  above the missing height with untried ones. A trust anchor stays an
+  validates every witness. An optional second setting lists archive peers,
+  as state sync lists its RPC servers; no node refuses to start without it.
+  If no connected peer holds a sidecar, the node reports that, naming the
+  setting, and replaces peers whose witness base is above the missing
+  height, except persistent peers and reserved validator-quorum slots, with
+  untried ones, then retries known peers with backoff. Without a trust
+  anchor sync is best effort: the node keeps looking. A trust anchor stays an
   optional shortcut. Tenderdash cannot enforce how many archive nodes exist,
   or their inbound capacity; running enough of them is an operational
   requirement of each network.
@@ -190,8 +192,8 @@ the chain. A header field can be added later, in another consensus version,
 without changing this design.
 
 Changing the leaves of `DataHash` to cover witnesses was rejected for the same
-reason and because it breaks existing transaction proofs. The commitment the
-application puts inside the transaction (D1) needs neither: the existing
+reason and because it breaks existing transaction proofs. The witness
+envelope at the start of the transaction (D1) needs neither: the existing
 `DataHash` proof of the transaction covers it.
 
 ### A4. The sidecar's part-set header in `BlockID`
@@ -331,8 +333,8 @@ light clients.
    default for received messages applies. Tests cover both transports at the
    limits.
 3. **ABCI bindings** (`rs-tenderdash-abci`). Regenerate with the new fields.
-4. **Application** (Drive). Define the witness format and its commitment in
-   the transaction, split state transitions, validate witnesses in `CheckTx`,
+4. **Application** (Drive). Define the witness format and the body of the
+   envelope, split state transitions, validate witnesses in `CheckTx`,
    `PrepareProposal` and `ProcessProposal`, honour `witnesses_omitted`, meet the application
    requirements.
 5. **Gateways and clients** (DAPI, SDKs). Submit `(tx, witness)`.
