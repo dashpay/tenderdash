@@ -341,6 +341,11 @@ state-sync parameter from seeding the first full snapshot. Validate the complete
 candidate after normal ABCI processing and require the proposer and validator to
 derive identical next commitments before acceptance. A chain starting at
 consensus version 3 MUST likewise supply a complete validated genesis/InitChain parameter snapshot.
+Its genesis MUST set `timeout.proposer_heartbeat` and `timeout.proposer_silence`
+explicitly; genesis validation rejects it otherwise, and Tenderdash fills in no
+values. Every other duration is already required for every genesis, so
+`RequestInitChain.consensus_params` then carries every duration. A genesis below
+version 3 may still leave the pair unset.
 
 After activation, ordinary partial updates are allowed: merge into the last
 authenticated full state, retain the consensus version when the version group is

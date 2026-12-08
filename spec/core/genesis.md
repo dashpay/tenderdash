@@ -27,8 +27,8 @@ The genesis file is the starting point of a chain. An application will populate 
         - `propose_delta`: How much the propose timeout increase with each round.
         - `vote`: How long the consensus engine will wait after receiving +2/3 votes in a round.
         - `vote_delta`: How much the vote timeout increases with each round.
-        - `proposer_heartbeat`: From consensus version 2, how often the proposer of a round that waits for transactions sends a heartbeat. Optional; see [Parameters](../consensus/consensus-proposer-liveness.md#parameters) for the defaults.
-        - `proposer_silence`: From consensus version 2, how long a validator waits without a heartbeat before voting to skip the round. Optional; see [Parameters](../consensus/consensus-proposer-liveness.md#parameters) for the defaults.
+        - `proposer_heartbeat`: From consensus version 2, how often the proposer of a round that waits for transactions sends a heartbeat. Optional below consensus version 3 (see [Parameters](../consensus/consensus-proposer-liveness.md#parameters) for the defaults); required in a genesis at version 3 or later.
+        - `proposer_silence`: From consensus version 2, how long a validator waits without a heartbeat before voting to skip the round. Optional below consensus version 3 (see [Parameters](../consensus/consensus-proposer-liveness.md#parameters) for the defaults); required in a genesis at version 3 or later.
 - `validators`
     - This is an array of validators. This validator set is used as the starting validator set of the chain. This field can be empty, if the application sets the validator set in `InitChain`.
 - `app_hash`: The applications state root hash. This field does not need to be populated at the start of the chain, the application may provide the needed information via `Initchain`.

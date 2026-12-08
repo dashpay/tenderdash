@@ -218,6 +218,15 @@ func (genDoc *GenesisDoc) ValidateAndComplete() error {
 		return err
 	}
 
+	// A chain that starts with the full parameter commitment gets every
+	// duration in InitChain, so its genesis names the liveness pair.
+	cp := genDoc.ConsensusParams
+	if cp.Version.ConsensusVersion >= int32(tmproto.VersionParams_CONSENSUS_VERSION_3) &&
+		(cp.Timeout.ProposerHeartbeat == 0 || cp.Timeout.ProposerSilence == 0) {
+		return fmt.Errorf("a genesis at consensus version %d must set proposer_heartbeat and proposer_silence",
+			cp.Version.ConsensusVersion)
+	}
+
 	lenVals := len(genDoc.Validators)
 
 	for _, v := range genDoc.Validators {

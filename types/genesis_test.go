@@ -405,3 +405,49 @@ func randomGenesisDoc() *GenesisDoc {
 		AppHash:            []byte{1, 2, 3},
 	}
 }
+
+// A genesis that starts at consensus version 3 or later must set the proposer
+// liveness pair explicitly, so InitChain carries every duration. Older
+// genesis files may still leave it unset.
+func TestGenesisDocProposerLivenessRequiredFromVersion3(t *testing.T) {
+	genesis := func(version, pair string) []byte {
+		return []byte(`{
+			"chain_id": "test-chain-liveness-pair",
+			"validator_quorum_type": 100,
+			"consensus_params": {
+				"version": {"consensus": "` + version + `"},
+				"synchrony": {"precision": "1", "message_delay": "10"},
+				"timeout": {"propose": "3000000000", "propose_delta": "500000000", "vote": "1000000000", "vote_delta": "500000000"` + pair + `},
+				"validator": {"pub_key_types":["ed25519"]},
+				"block": {"max_bytes": "100"},
+				"evidence": {"max_age_num_blocks": "100", "max_age_duration": "10"}
+			}
+		}`)
+	}
+	const both = `, "proposer_heartbeat": "1000000000", "proposer_silence": "5000000000"`
+	for _, tc := range []struct {
+		version, pair string
+		valid         bool
+	}{
+		{"2", "", true},
+		{"2", `, "proposer_heartbeat": "1000000000"`, true},
+		{"3", both, true},
+		{"3", "", false},
+		{"3", `, "proposer_heartbeat": "1000000000"`, false},
+		{"3", `, "proposer_silence": "5000000000"`, false},
+	} {
+		t.Run("v"+tc.version+tc.pair, func(t *testing.T) {
+			genDoc, err := GenesisDocFromJSON(genesis(tc.version, tc.pair))
+			if !tc.valid {
+				assert.ErrorContains(t, err, "proposer_heartbeat and proposer_silence")
+				return
+			}
+			require.NoError(t, err)
+			// Nothing is filled in: the document keeps the values as written.
+			if tc.pair == "" {
+				assert.Zero(t, genDoc.ConsensusParams.Timeout.ProposerHeartbeat)
+				assert.Zero(t, genDoc.ConsensusParams.Timeout.ProposerSilence)
+			}
+		})
+	}
+}
