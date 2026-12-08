@@ -328,9 +328,9 @@ Only nodes that run InitChain under a Tenderdash with this rule get the
 complete copy: a state-synced node never runs InitChain, and nodes of an
 existing network received a request without the derived proposer liveness pair.
 The application MUST therefore build the activation update from its committed
-state or its own configuration, never from values that only the InitChain
-request supplied, and MUST NOT write such values into state covered by the app
-hash.
+state or its own configuration, never from duration values that only the
+InitChain request supplied, and MUST NOT write such duration values into state
+covered by the app hash.
 
 The voting threshold is merged by presence, like the synchrony and timeout
 durations after activation; unlike them, it may also be absent in the
