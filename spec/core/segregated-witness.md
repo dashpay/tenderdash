@@ -268,7 +268,8 @@ The specification of the full parameter commitment calls these two heights
      sends them in `RequestInitChain` with every duration filled with the
      value in effect, the proposer liveness pair included
      (`TimeoutParamsOrDefaults`), and omits none for being zero, so the
-     application receives the complete parameters. This is part of the
+     application receives the complete parameters. The completion happens
+     in memory; the genesis file is not rewritten. This is part of the
      `InitChain` contract of the full commitment
      ([#1593](https://github.com/dashpay/tenderdash/pull/1593));
   3. then the update the application returns in `ResponseInitChain`, merged
@@ -779,13 +780,16 @@ match is rejected, and compare the complete responses and the vote extensions.
   pruning does not delete a block in the retention window either:
   blocks are pruned below the lower of the retain height and the lowest
   height of the window. Deleting a block deletes its sidecar.
-- The node setting `sidecar-retention`, a number of blocks, 0 by default,
-  lets a node with sidecar pruning on keep more than the minimum. It is
-  node-local: not a consensus parameter, not hashed, and not reported to
-  peers except through the witness base. The **effective window** is the
-  contiguous range from the lower of `L` and `H - sidecar-retention + 1` to
-  `H` (just the retention window when the setting is 0), and sidecar
-  pruning deletes only sidecars below it. The setting does not change block
+- The node setting `sidecar-retention`, a non-negative number of blocks, 0
+  by default, lets a node with sidecar pruning on keep more than the
+  minimum. It is node-local: not a consensus parameter, not hashed, and not
+  reported to peers except through the witness base. Its local range runs
+  from `max(initial height, H - sidecar-retention + 1)` to `H`, and is empty
+  when the setting is 0. The **effective window** is the contiguous range
+  from the lower of `L` and the start of the local range to `H`: the
+  retention window when the setting is 0, and the local range when the
+  retention window is empty. Sidecar pruning deletes only sidecars below
+  it. The setting does not change block
   pruning, which stays bounded by the retention window alone: an
   application that prunes blocks deletes their sidecars, whatever the
   setting. Lowering the setting lets the node delete the sidecars it no
@@ -813,11 +817,11 @@ match is rejected, and compare the complete responses and the vote extensions.
 - The node setting `witness-archive-peers` lists archive nodes a node uses
   for history, as addresses in the format of `persistent-peers`, much as
   state sync's `rpc-servers` lists the servers it starts from. Empty by
-  default. The node keeps connections to them as to persistent peers, and
-  they do not count toward its connection limits, as unconditional peers do
-  not, so ordinary peers cannot crowd them out. A listed peer whose witness
-  base is above the chain's initial height is reported to the operator and
-  stays an ordinary peer. The setting is optional: no node refuses to start
+  default. The listed peers are persistent peers: they count toward the
+  connection limits, but each holds a reserved slot, so ordinary peers
+  cannot crowd them out. A listed peer whose witness base is not the
+  chain's initial height is reported to the operator; it stays a persistent
+  peer and is not preferred for history. The setting is optional: no node refuses to start
   without it.
 
 ## Synchronization
@@ -1076,7 +1080,9 @@ and comparing the result with the witness hash of the envelope. See
 ### Duplicate transactions
 
 `broadcast_tx`, `broadcast_tx_sync` and `broadcast_tx_commit` answer a
-transaction they do not check again as follows:
+transaction they do not check again as follows. The cache of committed
+`TxID`s, and the transaction index when it is enabled, are consulted before
+the mempool's cache, so a committed transaction is answered as committed:
 
 - the existing `TxAlreadyExists` error (code -32000) when the `TxID` is in
   the cache and no refusal is stored for it: a pair with that `TxID` is
@@ -1093,6 +1099,10 @@ transaction they do not check again as follows:
   Without either, no such answer is given.
 
 A malformed pair gets none of these answers: it is refused with `TxMalformed`.
+A pair that `CheckTx` accepted and that the check at install then drops as a
+duplicate is answered with `TxAlreadyExists`; a pair that check refuses for a
+parameter reason is answered with the code of the matching refusal before
+`CheckTx` (`TxMalformed`, `WitnessesForbidden` or `TxTooLarge`).
 
 None of these answers is proof. A transaction held in the mempool may still be
 dropped or refused, and a client learns that a transaction with that `TxID` was
@@ -1164,8 +1174,8 @@ the [envelope](#witness-envelope) layout.
 9. **Availability.** The network relies on archive nodes for sidecars older
    than the retention window, for history and for new nodes that sync
    blocks. Sidecar pruning is off by default, so every node that synced
-   from the initial height is one unless its operator turned pruning on or
-   its application prunes blocks.
+   from the initial height without a trust anchor is one unless its
+   operator turned pruning on or its application prunes blocks.
    How many exist is still an operational requirement of the network;
    Tenderdash cannot enforce it. Without any, a node that syncs such blocks
    reports an explicit error and keeps looking for a peer that holds them,
@@ -1200,7 +1210,7 @@ transaction without the marker beside a non-empty witness, each malformed;
 two copies of one pair that arrive while the first is in `CheckTx`, of which
 the second is dropped; a `TxID` refused below version 3 and cached, followed
 after activation by the matching well-formed pair, which is checked; a
-resubmitted refused pair answered with its stored `CheckTx` response; a held pair, the cache clear at activation, and a second copy of that pair, dropped at install; a `RequestInitChain` from a genesis that sets no proposer liveness duration, which carries both; a retention window after a decrease, which stays contiguous; an effective window with `sidecar-retention` above and below `Block.WitnessRetention`; a block with an envelope and no
+resubmitted refused pair answered with its stored `CheckTx` response; a held pair, the cache clear at activation, and a second copy of that pair, dropped at install and answered `TxAlreadyExists`; a `RequestInitChain` from a genesis that sets no proposer liveness duration, which carries both; a retention window after a decrease, which stays contiguous; an effective window with `sidecar-retention` above and below `Block.WitnessRetention`; a block with an envelope and no
 `WitnessPartSetHeader`, and one with the field and no envelope, each
 invalid; canonical and non-canonical
 sidecar encodings with empty and non-empty entries; sidecars of one part, of
@@ -1213,7 +1223,7 @@ of `witness_retention`, to zero included, with the last block that carries a
 sidecar; a
 `RequestProcessProposal` and a `ResponsePrepareProposal` at the size limits; a
 duplicate broadcast of a transaction committed with an error result, answered
-`TxAlreadyCommitted`; a witness part whose proof holds
+`TxAlreadyCommitted` while its `TxID` is also in the mempool's cache; a witness part whose proof holds
 and whose length breaks the cut; a witness part whose
 Merkle proof holds with a `Proof.Total` that differs from the header's
 `Total`; a trust anchor whose hash matches the served block and whose

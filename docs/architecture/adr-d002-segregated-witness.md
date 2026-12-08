@@ -134,7 +134,7 @@ Summary of the design. The specification has the exact rules.
   pruning older ones is an operator's opt-in.** The number of blocks is a consensus parameter,
   `Block.WitnessRetention`, hashed like the other block parameters and set by
   each network. A block stays in the window under the largest value in force
-  since it, so lowering the parameter releases no sidecar early, and a block
+  since it, and every later block stays with it, so the window has no gap, so lowering the parameter releases no sidecar early, and a block
   group update resends all four block parameters. A node setting would promise peers nothing, and a protocol
   constant could change only with a release. What a node holds is reported to
   peers as a witness base, an availability hint, not a promise. The
@@ -149,9 +149,9 @@ Summary of the design. The specification has the exact rules.
   `NodeInfo` flag declares it, and peers recognise it by a witness base at
   the initial height. A node that syncs blocks older than
   its peers' retention windows obtains their sidecars from archive nodes and
-  validates every witness. An optional second setting lists archive peers,
-  as state sync lists its RPC servers; they do not count toward connection
-  limits, and no node refuses to start without them.
+  validates every witness. An optional further setting lists archive peers,
+  as state sync lists its RPC servers; they are persistent peers, which
+  hold reserved slots, and no node refuses to start without them.
   If no connected peer holds a sidecar, the node reports that, naming the
   setting, and replaces peers whose witness base is above the missing
   height, except persistent peers and reserved validator-quorum slots, with
@@ -379,6 +379,12 @@ they reach a live network.
   chain, so it cannot change at an activation height.
 * **Q4. Trust anchor distribution.** Is the anchor only an operator setting,
   or should releases ship a recent one?
+* **Q5. Proposer liveness durations in genesis.** Must `proposer_heartbeat`
+  and `proposer_silence` be explicit in the genesis document of a chain
+  that starts at consensus version 3, and in the application's activation
+  parameters? Tenderdash completes the genesis in memory only. Mainnet runs
+  consensus version 1, so its parameters hold neither today; the values,
+  and which tool writes them per network, are open.
 
 ## References
 
