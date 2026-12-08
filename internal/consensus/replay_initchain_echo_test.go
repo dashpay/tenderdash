@@ -78,7 +78,7 @@ func handshakeStoredParams(t *testing.T, name string, timeout types.TimeoutParam
 
 // An application that echoes the completed InitChain params must not change the
 // consensus hash, the effective durations, or the hash after later updates.
-func TestReviewInitChainEchoKeepsHashes(t *testing.T) {
+func TestHandshakeInitChainEchoKeepsHashes(t *testing.T) {
 	hb := 2 * time.Second
 	sil := 3 * time.Second
 	heartbeat := func(d time.Duration) *time.Duration { return &d }
