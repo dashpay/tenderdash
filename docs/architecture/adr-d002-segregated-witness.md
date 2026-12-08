@@ -132,12 +132,18 @@ Summary of the design. The specification has the exact rules.
   peers as a witness base, an availability hint, not a promise.
 * **D13. Archive nodes keep every sidecar, and the network relies on them.**
   Archive mode is a node setting. An archive node never prunes and
-  advertises the mode in its `NodeInfo`. A node that syncs blocks older than
+  advertises the mode in its `NodeInfo`. Any other node deletes sidecars
+  outside its retention window by default, so history beyond the window
+  lives only on archive nodes. A node that syncs blocks older than
   its peers' retention windows obtains their sidecars from archive nodes and
-  validates every witness; if no connected peer holds one, it reports that
-  and keeps looking. A trust anchor stays an optional shortcut. Tenderdash
-  cannot enforce how many archive nodes exist; running them is an
-  operational requirement of each network.
+  validates every witness. A second setting lists archive peers, as state
+  sync lists its RPC servers; a node that block-syncs from an empty store
+  without a trust anchor needs at least one. If no connected peer holds a
+  sidecar, the node reports that and replaces peers whose witness base is
+  above the missing height with untried ones. A trust anchor stays an
+  optional shortcut. Tenderdash cannot enforce how many archive nodes exist,
+  or their inbound capacity; running enough of them is an operational
+  requirement of each network.
 
 ## Alternatives considered
 
@@ -286,8 +292,8 @@ signature scheme that is not deterministic.
    application), which must either support witnesses or reject them
    explicitly, the tools that decode protocol messages (`abcidump`, the
    inspect command), separate metrics for sidecar size and witness-part
-   latency, and node settings for the trust anchor and for archive mode, with
-   the `witness_archive` flag in `NodeInfo`.
+   latency, and node settings for the trust anchor, for archive mode and for
+   the list of archive peers, with the `witness_archive` flag in `NodeInfo`.
    Block sync obtains the anchor's headers through the state sync reactor,
    which owns the light block channel.
    It also sizes the ABCI transports for the largest request the consensus

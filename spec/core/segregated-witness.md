@@ -653,7 +653,11 @@ match is rejected, and compare the complete responses and the vote extensions.
   status**: `validated`, when this node processed the block with its
   witnesses, or `omitted`.
 - A node MAY delete sidecars, except the sidecar of a block that is saved and
-  not yet applied and the sidecars in its retention window. Deleting one does
+  not yet applied and the sidecars in its retention window. By default a node
+  that is not an archive node deletes the sidecars outside its retention
+  window; an operator may keep them longer. The need for archive nodes is
+  sized by this default: a sidecar older than the window is available only
+  from archive nodes. Deleting one does
   not change its block, the block's hash or parts, the witness status, or
   anything a block proves.
 - The witness base and the validated base count only heights whose full
@@ -702,8 +706,17 @@ match is rejected, and compare the complete responses and the vote extensions.
   older than its peers' retention windows, in block sync without an anchor or
   after a state sync snapshot older than the window, obtains their sidecars
   from archive nodes and validates every witness. A network that activates
-  these rules MUST run archive nodes. How many is an operational requirement:
-  Tenderdash cannot enforce that any exist.
+  these rules MUST run archive nodes. How many, and how much inbound
+  capacity they offer, connection slots and bandwidth for the nodes that sync
+  from them, is an operational requirement: Tenderdash cannot enforce that
+  any exist.
+- The node setting `witness-archive-peers` lists the archive nodes a node
+  uses for history, as addresses in the format of `persistent-peers`, much as
+  state sync's `rpc-servers` lists the servers it starts from. Empty by
+  default. The node keeps connections to them as to persistent peers. A node
+  that starts block sync from an empty store without a trust anchor MUST have
+  at least one archive peer configured; without one it refuses to start and
+  reports the missing setting.
 
 ## Synchronization
 
@@ -714,8 +727,11 @@ sidecar it [requests the sidecar](#block-sync-channel) and processes the block
 with its witnesses. It asks peers whose witness base is at or below the
 block's height, archive nodes among them. If no connected peer holds the
 sidecar, the node reports the error `sidecar unavailable: no archive peer` to
-the operator, keeps connecting to new peers through peer exchange as today,
-and asks each of them, repeating the error while none holds it. It MUST NOT
+the operator and rotates its peers: while the sidecar of the lowest height it
+lacks is unavailable, it replaces connected peers that are not persistent and
+whose witness base is above that height with peers from its address book that
+it has not tried yet, and asks each new one, repeating the error while none
+holds the sidecar. It MUST NOT
 omit witnesses because peers lack them: peers are not trusted to decide what
 a node validates.
 
@@ -808,7 +824,7 @@ it was requested from, for a request still outstanding; any other is refused.
 
 A height whose sidecar no peer serves does not end block sync. The node
 stays in block sync, reports `sidecar unavailable: no archive peer` to the
-operator and keeps asking new peers, as [Block sync](#block-sync) requires.
+operator and rotates its peers, as [Block sync](#block-sync) requires.
 
 When block sync hands over to consensus, consensus validates every block with
 its witnesses, whatever the anchor.
