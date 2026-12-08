@@ -315,25 +315,6 @@ it is valid (positive). Each supplied group is
 the complete intended replacement under the normal update semantics; zero scalar
 values are intentional values where valid.
 
-To give the application a complete copy to build this update from,
-`RequestInitChain.consensus_params` carries every duration with its effective
-value at every consensus version: the synchrony and timeout durations after
-defaults, including the proposer liveness pair derived from whichever of the two
-the genesis sets. Only the request changes. Tenderdash stores and hashes the
-genesis parameters as before, and every hash covers these durations, if at all,
-by effective value, so an application that returns these values in
-`ResponseInitChain` changes no hash.
-
-On a network whose genesis ran under an earlier Tenderdash, the original nodes
-received InitChain without the derived proposer liveness pair, while a node that
-replays from genesis now receives it. An application that keeps these duration
-values in state covered by the app hash, or builds parameter updates such as the
-activation update from them, MUST derive that state and those updates
-identically on every node of such a network, for example by taking the values from its own
-configuration or by gating the change with its protocol version. A state-synced
-node also runs InitChain at genesis, but the snapshot then replaces the
-application state built there.
-
 The voting threshold is merged by presence, like the synchrony and timeout
 durations after activation; unlike them, it may also be absent in the
 activating update (see below). A present

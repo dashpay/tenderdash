@@ -1587,83 +1587,6 @@ func testWALRoundsSkipper(t *testing.T, slowProposer bool) {
 	require.GreaterOrEqual(t, maxRound, commit.Round)
 }
 
-// InitChain gives the application every duration of the genesis consensus
-// parameters with its effective value, including the derived proposer liveness
-// pair, while the parameters Tenderdash stores keep the genesis values.
-func TestHandshakeInitChainSendsEffectiveDurations(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	logger := log.NewNopLogger()
-	conf, err := ResetConfig(t, "handshake_test_init_chain_durations")
-	require.NoError(t, err)
-
-	privVal, err := privval.LoadFilePV(conf.PrivValidator.KeyFile(), conf.PrivValidator.StateFile())
-	require.NoError(t, err)
-
-	eventBus := eventbus.NewDefault(logger)
-	require.NoError(t, eventBus.Start(ctx))
-
-	app := &initChainApp{}
-	client := abciclient.NewLocalClient(logger, app)
-
-	proTxHash, err := privVal.GetProTxHash(ctx)
-	require.NoError(t, err)
-	stateDB, state, store := stateAndStore(t, conf, 0x0)
-	storedBefore := state.ConsensusParams
-	stateStore := sm.NewStore(stateDB)
-	proxyApp := proxy.New(client, logger, proxy.NopMetrics())
-	require.NoError(t, proxyApp.Start(ctx), "Error starting proxy app connections")
-
-	genDoc, err := sm.MakeGenesisDocFromFile(conf.GenesisFile())
-	require.NoError(t, err)
-	// Only the heartbeat interval and one synchrony value are set.
-	genDoc.ConsensusParams.Timeout = types.TimeoutParams{Propose: 2 * time.Second, ProposerHeartbeat: 2 * time.Second}
-	genDoc.ConsensusParams.Synchrony = types.SynchronyParams{Precision: time.Second}
-	replayer := newBlockReplayer(stateStore, store, genDoc, eventBus, proxyApp, proTxHash)
-	handshaker := NewHandshaker(replayer, logger, state)
-
-	_, err = handshaker.Handshake(ctx, proxyApp)
-	require.NoError(t, err, "error on abci handshake")
-
-	require.NotNil(t, app.request)
-	got := app.request.ConsensusParams
-	require.NotNil(t, got.Timeout)
-	require.NotNil(t, got.Synchrony)
-	want := types.TimeoutParams{
-		Propose:           2 * time.Second,
-		ProposeDelta:      500 * time.Millisecond,
-		Vote:              time.Second,
-		VoteDelta:         500 * time.Millisecond,
-		ProposerHeartbeat: 2 * time.Second,
-		ProposerSilence:   10 * time.Second,
-	}
-	for name, pair := range map[string]struct {
-		got  *time.Duration
-		want time.Duration
-	}{
-		"propose":            {got.Timeout.Propose, want.Propose},
-		"propose_delta":      {got.Timeout.ProposeDelta, want.ProposeDelta},
-		"vote":               {got.Timeout.Vote, want.Vote},
-		"vote_delta":         {got.Timeout.VoteDelta, want.VoteDelta},
-		"proposer_heartbeat": {got.Timeout.ProposerHeartbeat, want.ProposerHeartbeat},
-		"proposer_silence":   {got.Timeout.ProposerSilence, want.ProposerSilence},
-		"precision":          {got.Synchrony.Precision, time.Second},
-		"message_delay":      {got.Synchrony.MessageDelay, 12 * time.Second},
-	} {
-		require.NotNil(t, pair.got, name)
-		assert.Equal(t, pair.want, *pair.got, name)
-	}
-
-	// The genesis document and the stored parameters keep the unset values.
-	assert.Equal(t, types.TimeoutParams{Propose: 2 * time.Second, ProposerHeartbeat: 2 * time.Second}, genDoc.ConsensusParams.Timeout)
-	assert.Equal(t, types.SynchronyParams{Precision: time.Second}, genDoc.ConsensusParams.Synchrony)
-	// The application returned no parameters, so the stored ones are unchanged.
-	state, err = stateStore.Load()
-	require.NoError(t, err)
-	assert.Equal(t, storedBefore, state.ConsensusParams)
-}
-
 // returns the vals on InitChain
 type initChainApp struct {
 	abci.BaseApplication
@@ -1671,15 +1594,13 @@ type initChainApp struct {
 	initialCoreHeight uint32
 	infoAppVersion    uint64
 	consensusParams   *tmproto.ConsensusParams
-	request           *abci.RequestInitChain
 }
 
 func (ica *initChainApp) Info(_ context.Context, _req *abci.RequestInfo) (*abci.ResponseInfo, error) {
 	return &abci.ResponseInfo{AppVersion: ica.infoAppVersion}, nil
 }
 
-func (ica *initChainApp) InitChain(_ context.Context, req *abci.RequestInitChain) (*abci.ResponseInitChain, error) {
-	ica.request = req
+func (ica *initChainApp) InitChain(_ context.Context, _req *abci.RequestInitChain) (*abci.ResponseInitChain, error) {
 	resp := abci.ResponseInitChain{
 		InitialCoreHeight: ica.initialCoreHeight,
 		ConsensusParams:   ica.consensusParams,

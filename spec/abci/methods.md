@@ -101,13 +101,6 @@ that happens on startup.
 * `consensus_params` carries no application version. The application determines
   its initial protocol version itself, for example per network, from its own
   configuration or from the genesis `app_state` in `app_state_bytes`.
-* `consensus_params` carries every duration with its effective value: unset
-  synchrony and timeout durations, including `proposer_heartbeat` and
-  `proposer_silence`, are sent with the values Tenderdash uses for them.
-  Older Tenderdash versions sent a different request, so on a network that
-  started under one, an application must derive any app-hash state or
-  parameter update built from these values identically on nodes that replay
-  from genesis.
 * If `ResponseInitChain.validator_set_update.validator_updates` is empty,
   genesis validator membership is retained; quorum-key and quorum-hash updates
   can still be supplied in `validator_set_update`.

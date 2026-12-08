@@ -355,12 +355,7 @@ func (r *BlockReplayer) execInitChain(ctx context.Context, rs *replayState, stat
 	if err != nil {
 		return err
 	}
-	// The application gets every duration with its effective value, so it holds
-	// a complete copy of the parameters; Tenderdash keeps the genesis values.
-	initParams := *r.genDoc.ConsensusParams
-	initParams.Synchrony = initParams.Synchrony.SynchronyParamsOrDefaults()
-	initParams.Timeout = initParams.Timeout.TimeoutParamsOrDefaults()
-	pbParams := initParams.ToProto()
+	pbParams := r.genDoc.ConsensusParams.ToProto()
 	res, err := r.appClient.InitChain(ctx, newInitChainRequest(r.genDoc, &pbParams, nextVals))
 	if err != nil {
 		return fmt.Errorf("execInitChain error from abci: %v", err)
