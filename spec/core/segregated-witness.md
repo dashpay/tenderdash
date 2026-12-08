@@ -207,7 +207,9 @@ The specification of the full parameter commitment calls these two heights
   The update returned by block `A` raises the consensus version to 3 and MUST
   satisfy the activation rule of the full commitment ([#1593](https://github.com/dashpay/tenderdash/pull/1593), "Activation and
   ordinary updates"): it supplies all seven parameter groups and every
-  duration field, and Tenderdash rejects an incomplete one. Its block group
+  duration field, and Tenderdash rejects an incomplete one. The application
+  must hold these complete values itself: no ABCI request after `InitChain`
+  carries the parameters in force. Its block group
   carries `max_witness_bytes` and `witness_retention`. Later updates may be
   partial: they are merged into the last complete parameters, and the
   complete result is hashed. A block group present in any update still
