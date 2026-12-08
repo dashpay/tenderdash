@@ -105,8 +105,9 @@ that happens on startup.
   synchrony and timeout durations, including `proposer_heartbeat` and
   `proposer_silence`, are sent with the values Tenderdash uses for them.
   Older Tenderdash versions sent a different request, so on a network that
-  started under one, an application must derive any app-hash state built from
-  these values identically on nodes that replay from genesis.
+  started under one, an application must derive any app-hash state or
+  parameter update built from these values identically on nodes that replay
+  from genesis.
 * If `ResponseInitChain.validator_set_update.validator_updates` is empty,
   genesis validator membership is retained; quorum-key and quorum-hash updates
   can still be supplied in `validator_set_update`.

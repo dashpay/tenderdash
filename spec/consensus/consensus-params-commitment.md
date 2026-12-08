@@ -327,8 +327,9 @@ by effective value, so an application that returns these values in
 On a network whose genesis ran under an earlier Tenderdash, the original nodes
 received InitChain without the derived proposer liveness pair, while a node that
 replays from genesis now receives it. An application that keeps these duration
-values in state covered by the app hash MUST derive that state identically on
-every node of such a network, for example by taking the values from its own
+values in state covered by the app hash, or builds parameter updates such as the
+activation update from them, MUST derive that state and those updates
+identically on every node of such a network, for example by taking the values from its own
 configuration or by gating the change with its protocol version. A state-synced
 node also runs InitChain at genesis, but the snapshot then replaces the
 application state built there.
