@@ -2,9 +2,11 @@
 
 **DRAFT.** This is a normative design and source schema proposal,
 not implemented consensus behavior. The schema has generated bindings; runtime
-support and activation are deliberately deferred. Only the application-version
-removal is partly implemented; see
-[application version](#application-version-is-not-a-consensus-parameter).
+support and activation are deliberately deferred. Only two parts are
+implemented: the application-version removal, partly (see
+[application version](#application-version-is-not-a-consensus-parameter)), and
+the rule that a version 3 genesis sets the proposer liveness pair (see
+[activation](#activation-and-ordinary-updates)).
 MUST, MUST NOT and SHOULD describe the target implementation.
 
 In this document FULL means effective `Version.ConsensusVersion >= 3`, and
