@@ -654,6 +654,11 @@ func (txmp *TxMempool) addNewTransaction(wtx *WrappedTx, checkTxRes *abci.Respon
 				txmp.mtx.Lock()
 				rlocked = false
 			}
+			// Another response for the same transaction may have inserted it
+			// while no lock was held.
+			if txmp.dropIfHeld(wtx) {
+				return nil
+			}
 
 			haveSpace = txmp.evict(wtx.Size(), victims)
 
@@ -691,7 +696,7 @@ func (txmp *TxMempool) addNewTransaction(wtx *WrappedTx, checkTxRes *abci.Respon
 		rlocked = false
 	}
 
-	// The same race, between the read lock and the write lock.
+	// The same race, while no lock was held.
 	if txmp.dropIfHeld(wtx) {
 		return nil
 	}

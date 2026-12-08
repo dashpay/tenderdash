@@ -1007,3 +1007,45 @@ func TestTxMempool_ResubmitHeldTxAfterCacheEviction(t *testing.T) {
 		require.True(t, txmp.txByKey[txA.Key()].Value.(*WrappedTx).HasPeer(2))
 	})
 }
+
+// Simultaneous responses for the same transaction to a full mempool evict room
+// for one copy only.
+func TestTxMempool_SimultaneousDuplicateResponsesEvictOnce(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	client := abciclient.NewLocalClient(log.NewNopLogger(), &application{Application: mustKvStore(t)})
+	require.NoError(t, client.Start(ctx))
+	t.Cleanup(client.Wait)
+
+	const size = 20
+	held := types.Tx("=XX=50")
+	for iter := 0; iter < 300; iter++ {
+		txmp := setup(t, client, 0)
+		txmp.config.Size = size
+		for i := 0; i < size; i++ {
+			v := types.Tx(fmt.Sprintf("=%03d=1", i))
+			require.NoError(t, txmp.addNewTransaction(&WrappedTx{tx: v, hash: v.Key(), timestamp: time.Now().UTC()},
+				&abci.ResponseCheckTx{Code: abci.CodeTypeOK, GasWanted: 1, Priority: 1}))
+		}
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		for peer := uint16(1); peer <= 8; peer++ {
+			wtx := &WrappedTx{tx: held, hash: held.Key(), timestamp: time.Now().UTC()}
+			wtx.SetPeer(peer)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				assert.NoError(t, txmp.addNewTransaction(wtx,
+					&abci.ResponseCheckTx{Code: abci.CodeTypeOK, GasWanted: 1, Priority: 50}))
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		require.NotNil(t, txmp.GetTxByHash(held.Key()))
+		require.Equal(t, size, txmp.Size(), "iteration %d", iter)
+	}
+}
