@@ -324,13 +324,14 @@ genesis parameters as before, and every hash covers these durations, if at all,
 by effective value, so an application that returns these values in
 `ResponseInitChain` changes no hash.
 
-Only nodes that run InitChain under a Tenderdash with this rule get the
-complete copy: a state-synced node never runs InitChain, and nodes of an
-existing network received a request without the derived proposer liveness pair.
-The application MUST therefore build the activation update from its committed
-state or its own configuration, never from duration values that only the
-InitChain request supplied, and MUST NOT write such duration values into state
-covered by the app hash.
+On a network whose genesis ran under an earlier Tenderdash, the original nodes
+received InitChain without the derived proposer liveness pair, while a node that
+replays from genesis now receives it. An application that keeps these duration
+values in state covered by the app hash MUST derive that state identically on
+every node of such a network, for example by taking the values from its own
+configuration or by gating the change with its protocol version. A state-synced
+node also runs InitChain at genesis, but the snapshot then replaces the
+application state built there.
 
 The voting threshold is merged by presence, like the synchrony and timeout
 durations after activation; unlike them, it may also be absent in the

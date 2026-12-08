@@ -1610,6 +1610,7 @@ func TestHandshakeInitChainSendsEffectiveDurations(t *testing.T) {
 	proTxHash, err := privVal.GetProTxHash(ctx)
 	require.NoError(t, err)
 	stateDB, state, store := stateAndStore(t, conf, 0x0)
+	storedBefore := state.ConsensusParams
 	stateStore := sm.NewStore(stateDB)
 	proxyApp := proxy.New(client, logger, proxy.NopMetrics())
 	require.NoError(t, proxyApp.Start(ctx), "Error starting proxy app connections")
@@ -1657,10 +1658,10 @@ func TestHandshakeInitChainSendsEffectiveDurations(t *testing.T) {
 	// The genesis document and the stored parameters keep the unset values.
 	assert.Equal(t, types.TimeoutParams{Propose: 2 * time.Second, ProposerHeartbeat: 2 * time.Second}, genDoc.ConsensusParams.Timeout)
 	assert.Equal(t, types.SynchronyParams{Precision: time.Second}, genDoc.ConsensusParams.Synchrony)
+	// The application returned no parameters, so the stored ones are unchanged.
 	state, err = stateStore.Load()
 	require.NoError(t, err)
-	assert.Zero(t, state.ConsensusParams.Timeout.ProposerHeartbeat)
-	assert.Zero(t, state.ConsensusParams.Timeout.ProposerSilence)
+	assert.Equal(t, storedBefore, state.ConsensusParams)
 }
 
 // returns the vals on InitChain
