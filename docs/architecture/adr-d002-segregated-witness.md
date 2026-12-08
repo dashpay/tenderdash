@@ -139,13 +139,16 @@ Summary of the design. The specification has the exact rules.
   constant could change only with a release. What a node holds is reported to
   peers as a witness base, an availability hint, not a promise.
 * **D13. Archive nodes keep every sidecar, and the network relies on them.**
-  Archive mode is a node setting, on by default: a node deletes no sidecar
-  unless its operator opts in. A node in archive mode whose store is
-  complete from the initial height is an archive node and advertises the
-  mode in its `NodeInfo`. A node that syncs blocks older than
+  Sidecar pruning is a node setting, off by default: a node deletes no
+  sidecar unless its operator turns it on. Block pruning stays driven by
+  the application's `retain_height`. An archive node is an ordinary node
+  that prunes neither and synced from the initial height; no setting or
+  `NodeInfo` flag declares it, and peers recognise it by a witness base at
+  the initial height. A node that syncs blocks older than
   its peers' retention windows obtains their sidecars from archive nodes and
   validates every witness. An optional second setting lists archive peers,
-  as state sync lists its RPC servers; no node refuses to start without it.
+  as state sync lists its RPC servers; they do not count toward connection
+  limits, and no node refuses to start without them.
   If no connected peer holds a sidecar, the node reports that, naming the
   setting, and replaces peers whose witness base is above the missing
   height, except persistent peers and reserved validator-quorum slots, with
@@ -295,7 +298,8 @@ light clients.
 * A node that falls behind further than the retention window, or syncs from
   a snapshot older than it, catches up from archive nodes, or skips their
   witnesses with a trust anchor.
-* Every node stores the sidecars it holds of the retention window. With
+* By default a node stores every sidecar it holds. A node with sidecar
+  pruning on stores those of the retention window. With
   constant limits that is up to `Block.WitnessRetention` times
   `Block.MaxWitnessBytes`; after a limit decreases, the sum of the limits in
   force at each height of the window.
@@ -320,8 +324,8 @@ light clients.
    application), which must either support witnesses or reject them
    explicitly, the tools that decode protocol messages (`abcidump`, the
    inspect command), separate metrics for sidecar size and witness-part
-   latency, and node settings for the trust anchor, for archive mode and for
-   the list of archive peers, with the `witness_archive` flag in `NodeInfo`.
+   latency, and node settings for the trust anchor, for sidecar pruning and
+   for the list of archive peers.
    Block sync obtains the anchor's headers through the state sync reactor,
    which owns the light block channel.
    It also sizes the ABCI transports for the largest request the consensus
