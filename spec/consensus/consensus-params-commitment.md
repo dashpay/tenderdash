@@ -324,6 +324,13 @@ genesis parameters as before, and every hash covers these durations, if at all,
 by effective value, so an application that returns these values in
 `ResponseInitChain` changes no hash.
 
+Only nodes that run InitChain under a Tenderdash with this rule get the
+complete copy: a state-synced node never runs InitChain, and nodes of an
+existing network received a request without the derived proposer liveness pair.
+The application MUST therefore build the activation update from its committed
+state or its own configuration, never from values that only the InitChain
+request supplied, and MUST NOT write such values into committed state.
+
 The voting threshold is merged by presence, like the synchrony and timeout
 durations after activation; unlike them, it may also be absent in the
 activating update (see below). A present

@@ -104,6 +104,9 @@ that happens on startup.
 * `consensus_params` carries every duration with its effective value: unset
   synchrony and timeout durations, including `proposer_heartbeat` and
   `proposer_silence`, are sent with the values Tenderdash uses for them.
+  Older Tenderdash versions sent a different request, and a state-synced node
+  gets none, so the application must not write these request values into
+  committed state.
 * If `ResponseInitChain.validator_set_update.validator_updates` is empty,
   genesis validator membership is retained; quorum-key and quorum-hash updates
   can still be supplied in `validator_set_update`.
