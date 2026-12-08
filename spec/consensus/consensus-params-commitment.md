@@ -241,6 +241,10 @@ Tags 18 and 19 commit `BlockParams` fields 4 and 5, which segregated witness
 specification sets their validation rules, including that a non-zero value
 requires consensus version 3. Until segregated witness is implemented, both
 are zero, which forbids witnesses, and the snapshot omits them as zero scalars.
+`types.BlockParams` does not carry them yet, so Tenderdash ignores non-zero
+`max_witness_bytes` and `witness_retention` values instead of rejecting them, a
+known gap of this draft that the implementation closes (see
+[Integration and implementation sequence](#integration-and-implementation-sequence)).
 
 Do not sort or deduplicate public-key types during hashing. Their order is part of
 the committed value even if current validation treats the list as a membership
