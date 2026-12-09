@@ -243,6 +243,14 @@ func dataGossipHandler(ps *PeerState, logger log.Logger, blockStore sm.BlockStor
 		isValidator := stateData.isValidator(ps.GetProTxHash())
 		rs := stateData.RoundState
 		prs := ps.GetRoundState()
+		witnessGossip := witnessGossipFor(&stateData, prs)
+
+		// A witness part goes out next to a block part, not instead of one.
+		if witnessGossip {
+			if parts := witnessPartsFor(rs, prs, isValidator); parts != nil {
+				gossiper.GossipWitnessPart(ctx, rs, prs, parts)
+			}
+		}
 
 		// Send proposal Block parts?
 		if shouldBlockPartsBeGossiped(rs, prs, isValidator) {
@@ -271,6 +279,9 @@ func dataGossipHandler(ps *PeerState, logger log.Logger, blockStore sm.BlockStor
 		if shouldPeerBeCaughtUp(rs, prs, blockStoreBase) {
 			if prs.ProposalBlockParts != nil {
 				gossiper.GossipBlockPartsForCatchup(ctx, rs, prs)
+				if witnessGossip {
+					gossiper.GossipWitnessPartForCatchup(ctx, rs, prs)
+				}
 				// GossipBlockPartsForCatchup is rate-limited between passes, not
 				// per tick (see catchupResendInterval); GossipCommit runs
 				// regardless, so the peer still gets its missing commit while a
@@ -311,6 +322,35 @@ func dataGossipHandler(ps *PeerState, logger log.Logger, blockStore sm.BlockStor
 			gossiper.GossipProposal(ctx, rs, prs)
 		}
 	}
+}
+
+// witnessGossipFor reports whether witness parts may go to the peer: it
+// collects a sidecar, and this node is at CONSENSUS_VERSION_3 or later, which
+// no later height undoes. Before activation a node sends no witness part (S
+// "Sending before activation").
+func witnessGossipFor(stateData *StateData, prs *cstypes.PeerRoundState) bool {
+	return prs.WitnessPartSetHeader != nil && prs.WitnessParts != nil &&
+		stateData.state.ConsensusParams.Version.SegregatedWitnessEnabled()
+}
+
+// witnessPartsFor returns the sidecar a peer at this node's height collects,
+// held for the round's proposal, valid or locked block, when the peer lacks a
+// part of it: to a validator, or to a peer that has the commit, as for block
+// parts. The witness part set header names the sidecar, so the round does not
+// matter.
+func witnessPartsFor(rs cstypes.RoundState, prs *cstypes.PeerRoundState, isValidator bool) *types.PartSet {
+	if rs.Height != prs.Height || (!isValidator && !prs.HasCommit) {
+		return nil
+	}
+	for _, w := range []*cstypes.BlockWitness{rs.ProposalWitness, rs.ValidWitness, rs.LockedWitness} {
+		if w == nil || !w.Parts.HasHeader(*prs.WitnessPartSetHeader) {
+			continue
+		}
+		if _, ok := w.Parts.BitArray().Sub(prs.WitnessParts).PickRandom(); ok {
+			return w.Parts
+		}
+	}
+	return nil
 }
 
 func shouldProposalBeGossiped(rs cstypes.RoundState, prs *cstypes.PeerRoundState, isValidator bool) bool {

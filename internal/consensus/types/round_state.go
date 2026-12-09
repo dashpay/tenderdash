@@ -248,9 +248,11 @@ func (rs RoundState) NewRoundStepMessage() *tmcons.NewRoundStep {
 }
 
 // NewValidBlockMessage generates tmcons.NewValidBlock message for the RoundState.
+// It names the sidecar the round collects for the block, if any, and which of
+// its parts the node holds.
 func (rs RoundState) NewValidBlockMessage() *tmcons.NewValidBlock {
 	psHeader := rs.ProposalBlockParts.Header()
-	return &tmcons.NewValidBlock{
+	msg := &tmcons.NewValidBlock{
 		Height:             rs.Height,
 		Round:              rs.Round,
 		BlockPartSetHeader: psHeader.ToProto(),
@@ -258,6 +260,13 @@ func (rs RoundState) NewValidBlockMessage() *tmcons.NewValidBlock {
 		IsCommit: rs.Step == RoundStepApplyCommit ||
 			(rs.Commit != nil && rs.Commit.Height == rs.Height && psHeader.Equals(rs.Commit.BlockID.PartSetHeader)),
 	}
+	if w := rs.ProposalWitness; w != nil && w.Parts != nil {
+		witnessHeader := w.Parts.Header()
+		pbWitnessHeader := witnessHeader.ToProto()
+		msg.WitnessPartSetHeader = &pbWitnessHeader
+		msg.WitnessParts = w.Parts.BitArray().ToProto()
+	}
+	return msg
 }
 
 // String returns a string

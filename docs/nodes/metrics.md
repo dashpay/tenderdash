@@ -36,6 +36,7 @@ The following metrics are available:
 | consensus_num_txs                       | Gauge     |                 | Number of transactions                                                                                                                     |
 | consensus_total_txs                     | Gauge     |                 | Total number of transactions committed                                                                                                     |
 | consensus_block_parts                   | Counter   | peer_id         | number of blockparts transmitted by peer                                                                                                   |
+| consensus_witness_parts                 | Counter   | peer_id         | number of witness parts transmitted by peer                                                                                                |
 | consensus_latest_block_height           | gauge     |                 | /status sync_info number                                                                                                                   |
 | consensus_fast_syncing                  | gauge     |                 | either 0 (not fast syncing) or 1 (syncing)                                                                                                 |
 | consensus_state_syncing                 | gauge     |                 | either 0 (not state syncing) or 1 (syncing)                                                                                                |
@@ -43,6 +44,7 @@ The following metrics are available:
 | consensus_step_duration                 | Histogram | step            | Histogram of durations for each step in the consensus protocol                                                                             |
 | consensus_block_gossip_receive_latency  | Histogram |                 | Histogram of time taken to receive a block in seconds, measure between when a new block is first discovered to when the block is completed |
 | consensus_block_gossip_parts_received   | Counter   | matches_current | Number of block parts received by the node                                                                                                 |
+| consensus_witness_gossip_parts_received | Counter   | matches_current | Number of witness parts received by the node                                                                                               |
 | consensus_block_sync_apply_stage_duration | Histogram | stage         | Time a block spent in each stage of the block sync applier, in ms: decode, partset, verify_commit, verify_block, save, exec, and wait (idle time between blocks) |
 | consensus_quorum_prevote_delay          | Gauge     |                 | Interval in seconds between the proposal timestamp and the timestamp of the earliest prevote that achieved a quorum                        |
 | consensus_full_prevote_delay            | Gauge     |                 | Interval in seconds between the proposal timestamp and the timestamp of the latest prevote in a round where all validators voted           |

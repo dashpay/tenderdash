@@ -206,11 +206,14 @@ func (c *AddProposalBlockPartAction) addProposalBlockPart(
 		}
 
 		stateData.ProposalBlock = block
-		stateData.adoptBlockWitness()
+		witnessSetCreated := stateData.adoptBlockWitness()
 		stateData.haltOnInvalidCommittedBlock()
 		err = stateData.Save()
 		if err != nil {
 			return false, err
+		}
+		if witnessSetCreated {
+			c.eventPublisher.PublishWitnessSetEvent(stateData.RoundState)
 		}
 
 		// NOTE: it's possible to receive complete proposal blocks for future rounds without having the proposal
