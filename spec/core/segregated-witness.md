@@ -264,17 +264,14 @@ The specification of the full parameter commitment calls these two heights
   1. Tenderdash's defaults (`DefaultConsensusParams`) when the genesis
      document has no consensus parameters;
   2. otherwise the genesis parameters, in which a synchrony or a timeout
-     group that is entirely zero takes the defaults (`Complete`). Tenderdash
-     sends them in `RequestInitChain` with every duration filled with the
-     value in effect, the proposer liveness pair included
-     (`TimeoutParamsOrDefaults`), and omits none for being zero, so the
-     application receives the complete parameters. The completion happens
-     in memory; the genesis file is not rewritten. A genesis that starts at
-     consensus version 3 states `proposer_heartbeat` and `proposer_silence`
-     explicitly, as the validation of the full commitment requires for
-     consensus version 3 and higher. This is part of the
-     `InitChain` contract of the full commitment
-     ([#1593](https://github.com/dashpay/tenderdash/pull/1593));
+     group that is entirely zero takes the defaults (`Complete`). The
+     completion happens in memory; the genesis file is not rewritten.
+     Tenderdash sends these genesis parameters in `RequestInitChain`, as
+     before; it does not fill the proposer liveness pair. A genesis at
+     consensus version 3 states `proposer_heartbeat` and `proposer_silence`,
+     as the full commitment requires of such a genesis
+     ([#1593](https://github.com/dashpay/tenderdash/pull/1593)), so its
+     request is complete;
   3. then the update the application returns in `ResponseInitChain`, merged
      as `UpdateConsensusParams` merges any update: an absent group keeps its
      value; a present block, evidence, version or ABCI group replaces the
@@ -1216,7 +1213,7 @@ transaction without the marker beside a non-empty witness, each malformed;
 two copies of one pair that arrive while the first is in `CheckTx`, of which
 the second is dropped; a `TxID` refused below version 3 and cached, followed
 after activation by the matching well-formed pair, which is checked; a
-resubmitted refused pair answered with its stored `CheckTx` response; a held pair, the cache clear at activation, and a second copy of that pair, dropped at install and answered `TxAlreadyExists`; a `RequestInitChain` from a genesis that sets no proposer liveness duration, which carries both; a retention window after a decrease, which stays contiguous; an effective window with `sidecar-retention` above and below `Block.WitnessRetention`; a block with an envelope and no
+resubmitted refused pair answered with its stored `CheckTx` response; a held pair, the cache clear at activation, and a second copy of that pair, dropped at install and answered `TxAlreadyExists`; a genesis at consensus version 3 without the proposer liveness pair, which is refused; a retention window after a decrease, which stays contiguous; an effective window with `sidecar-retention` above and below `Block.WitnessRetention`; a block with an envelope and no
 `WitnessPartSetHeader`, and one with the field and no envelope, each
 invalid; canonical and non-canonical
 sidecar encodings with empty and non-empty entries; sidecars of one part, of
