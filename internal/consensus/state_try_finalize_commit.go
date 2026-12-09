@@ -46,9 +46,8 @@ func (cs *TryFinalizeCommitAction) Execute(ctx context.Context, stateEvent State
 		return nil
 	}
 
-	// The block alone: not having it here is routine, so this returns quietly
-	// where the same question panics in finalizeCommit below. The complete
-	// BlockID is compared: a block sharing the header hash can differ in bytes.
+	// Not holding the commit block is routine here, so return quietly. Compare
+	// the complete BlockID, as finalizeCommit's invariant checks expect.
 	if !stateData.ProposalBlock.BlockID(stateData.ProposalBlockParts).Equals(blockID) {
 		// TODO: this happens every time if we're not a validator (ugly logs)
 		// TODO: ^^ wait, why does it matter that we're a validator?
