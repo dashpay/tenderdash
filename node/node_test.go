@@ -127,6 +127,7 @@ func TestNodeAsyncBroadcastLifecycleWithoutListener(t *testing.T) {
 			close(finished)
 			return ctx.Err()
 		}).Once()
+	mp.EXPECT().CheckWitness(mock.Anything, mock.Anything).Return(nil).Maybe()
 	n.rpcEnv.Mempool = mp
 	t.Cleanup(func() {
 		cancel()

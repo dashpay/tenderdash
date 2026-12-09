@@ -62,6 +62,10 @@ func (env *Environment) BroadcastTxSync(ctx context.Context, req *coretypes.Requ
 // DeliverTx result.
 // More: https://docs.tendermint.com/master/rpc/#/Tx/broadcast_tx_sync
 func (env *Environment) BroadcastTx(ctx context.Context, req *coretypes.RequestBroadcastTx) (*coretypes.ResultBroadcastTx, error) {
+	// A refused pair gets no duplicate answer, not even from the index.
+	if err := env.Mempool.CheckWitness(req.Tx, req.Witness); err != nil {
+		return nil, err
+	}
 	if height, ok := env.indexedTxHeight(req.Tx); ok {
 		return nil, types.ErrTxAlreadyCommitted{Height: height}
 	}
@@ -108,6 +112,9 @@ func (env *Environment) BroadcastTx(ctx context.Context, req *coretypes.RequestB
 // BroadcastTxCommit returns with the responses from CheckTx and DeliverTx.
 // More: https://docs.tendermint.com/master/rpc/#/Tx/broadcast_tx_commit
 func (env *Environment) BroadcastTxCommit(ctx context.Context, req *coretypes.RequestBroadcastTx) (*coretypes.ResultBroadcastTxCommit, error) {
+	if err := env.Mempool.CheckWitness(req.Tx, req.Witness); err != nil {
+		return nil, err
+	}
 	if height, ok := env.indexedTxHeight(req.Tx); ok {
 		return nil, types.ErrTxAlreadyCommitted{Height: height}
 	}
