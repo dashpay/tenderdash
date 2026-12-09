@@ -512,7 +512,7 @@ func TestBlockApplierSkipsTheLastCommitItVerified(t *testing.T) {
 	mp.On("Unlock").Return()
 	mp.On("FlushAppConn", mock.Anything).Return(nil)
 	mp.On("Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything,
-		mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 
 	skipped := metricspy.NewCounter()
 	execMetrics := sm.NopMetrics()
@@ -591,7 +591,7 @@ func TestFinalizeBlockGetsCommittedBlockID(t *testing.T) {
 	mp.On("Unlock").Return()
 	mp.On("FlushAppConn", mock.Anything).Return(nil)
 	mp.On("Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything,
-		mock.Anything, mock.Anything, mock.Anything).Return(nil)
+		mock.Anything, mock.Anything, mock.Anything, mock.Anything).Return(nil)
 	blockExec := sm.NewBlockExecutor(stateStore, app, mp, sm.EmptyEvidencePool{}, blockStore, eventBus)
 	applier := newBlockApplier(blockExec, blockStore, applierWithState(state))
 
