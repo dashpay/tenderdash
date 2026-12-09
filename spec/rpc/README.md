@@ -1104,7 +1104,10 @@ For a transaction committed with a witness, the result includes `witness`,
 read from the stored sidecar of its block. When the node does not hold that
 sidecar (omitted in sync, pruned, or deleted with its block), the result has
 `"witness_not_held": true` instead. A transaction without a witness has neither
-field. The witness is not authenticated by the node, and `prove` covers only
+field. For a pruned block whose consensus parameters are pruned too, the node
+cannot tell whether segregated witness was in force: once it is in force at the
+node's earliest block, a transaction that starts with the envelope marker is
+answered as not held. The witness is not authenticated by the node, and `prove` covers only
 the transaction: check the witness against the witness hash of the envelope.
 
 #### Parameters
@@ -1158,8 +1161,9 @@ curl -X POST https://localhost:26657 -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\
 Get the witness sidecar of a block: the encoded `WitnessData` it was committed
 with, base-64 encoded. The result has no `sidecar` when the block has none,
 which includes every block before segregated witness is in force at its
-height. A node that does not hold the sidecar of a block that has one answers
-with the error -32009, "Witness not held".
+height. A node that does not hold the sidecar of a block that has one, or does
+not hold the block, below its earliest block, answers with the error -32009,
+"Witness not held".
 
 #### Parameters
 

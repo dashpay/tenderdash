@@ -1050,8 +1050,9 @@ paths:
         no `sidecar` when the block has none, which includes every block before
         segregated witness is in force at its height. A node that does not
         hold the sidecar of a block that has one (omitted in sync, pruned, or
-        deleted with its block) answers with the error -32009, "Witness not
-        held"; another node may hold it. The witnesses are not authenticated
+        deleted with its block), or does not hold the block, below its
+        earliest block, answers with the error -32009, "Witness not held";
+        another node may hold it. The witnesses are not authenticated
         by the node: check each against the witness hash of its envelope.
       responses:
         "200":
@@ -1570,7 +1571,11 @@ paths:
         witness, read from the stored sidecar of its block. If the node does
         not hold that sidecar (omitted in sync, pruned, or deleted with its
         block), the result has `witness_not_held: true` and no witness. A
-        transaction without a witness has neither field. The witness is not
+        transaction without a witness has neither field. For a pruned block
+        whose consensus parameters are pruned too, the node cannot tell whether
+        segregated witness was in force: once it is in force at the node's
+        earliest block, a transaction that starts with the envelope marker is
+        answered as not held. The witness is not
         authenticated by the node, and `prove` covers only the transaction:
         check the witness against the witness hash of the envelope.
       responses:
