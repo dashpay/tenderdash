@@ -829,8 +829,9 @@ func (suite *BlockP2PMessageHandlerTestSuite) TestStatusRequestReportsTheWitness
 	suite.Require().NoError(suite.handleMessage(ctx, &bcproto.StatusRequest{}, "peer"))
 }
 
-// Before activation a WitnessRequest is refused as an unknown message, as
-// earlier releases refuse it, and nothing is sent: no Send expectation.
+// Before activation a WitnessRequest is dropped like a message of an unknown
+// type, as earlier releases drop it: no error, which the client would log at
+// Error, and nothing is sent: no Send expectation.
 func (suite *BlockP2PMessageHandlerTestSuite) TestWitnessRequestBeforeActivationIsRefused() {
 	for name, active := range map[string]func() bool{
 		"not wired":         nil,
@@ -839,7 +840,7 @@ func (suite *BlockP2PMessageHandlerTestSuite) TestWitnessRequestBeforeActivation
 		suite.Run(name, func() {
 			suite.handler.witnessesActive = active
 			err := suite.handleMessage(context.Background(), &bcproto.WitnessRequest{Height: 1}, "peer")
-			suite.Require().ErrorContains(err, "unknown message")
+			suite.Require().NoError(err)
 			suite.Zero(suite.handler.queuedResponses)
 		})
 	}
