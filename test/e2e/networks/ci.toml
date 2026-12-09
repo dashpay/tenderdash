@@ -4,7 +4,7 @@
 evidence = 5
 initial_height = 1000
 initial_state = { initial01 = "a", initial02 = "b", initial03 = "c" }
-queue_type = "simple-priority"
+queue_type = "priority"
 abci_protocol = "builtin"
 initial_core_chain_locked_height = 3400
 
