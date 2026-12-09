@@ -537,3 +537,22 @@ func TestArchivePeerWithAnotherWitnessBaseIsReported(t *testing.T) {
 	pool.AddPeer(peerWithWitnessBase("archive", 1, 101, 1))
 	require.Equal(t, 1, strings.Count(logs.String(), "witness-archive-peers"))
 }
+
+// A witness commitment the applier has not verified, which any peer can forge,
+// never causes a report or a rotation.
+func TestUnverifiedWitnessCommitmentCausesNoRotation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	rotator := rotatorFunc(func(types.NodeID) bool {
+		require.FailNow(t, "a peer was rotated out for an unverified commitment")
+		return false
+	})
+	applier := newBlockApplier(mocks.NewExecutor(t), mocks.NewBlockStore(t))
+	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), applier, WithPeerRotator(rotator))
+	pool.segwit = true
+	pool.AddPeer(peerWithWitnessBase("pruned", 1, 10, 5))
+	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, false)
+
+	pool.wakeWitnessRequests()
+	require.NoError(t, pool.produceWitnessJobs(ctx))
+}
