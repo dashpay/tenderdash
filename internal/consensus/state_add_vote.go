@@ -25,6 +25,11 @@ type AddVoteEvent struct {
 	Vote       *types.Vote
 	PeerID     types.NodeID
 	FromReplay bool
+	// Record is the message a peer's vote came in, written to the WAL once the
+	// vote set has verified the vote (see addVoteRecordMw). Nil for this node's
+	// own votes, which are written and synced before they are dispatched, and
+	// for votes replayed from the WAL.
+	Record WALMessage
 }
 
 // GetType returns AddVoteType event-type
@@ -41,8 +46,9 @@ type AddVoteAction struct {
 	verificationBudget types.VerificationBudget
 }
 
-func newAddVoteAction(cs *State, ctrl *Controller, statsQueue *chanQueue[msgInfo]) *AddVoteAction {
+func newAddVoteAction(cs *State, ctrl *Controller, wal WALWriter, statsQueue *chanQueue[msgInfo]) *AddVoteAction {
 	addToVoteSet := addVoteToVoteSetFunc(cs.metrics, cs.eventPublisher)
+	recordMw := addVoteRecordMw(wal, cs.logger)
 	loggingMw := addVoteLoggingMw()
 	updateValidBlockMw := addVoteUpdateValidBlockMw(cs.eventPublisher, cs.blockExecutor)
 	dispatchPrevoteMw := addVoteDispatchPrevoteMw(ctrl)
@@ -56,6 +62,7 @@ func newAddVoteAction(cs *State, ctrl *Controller, statsQueue *chanQueue[msgInfo
 		verificationBudget: cs.verificationBudget,
 		prevote: withVoterMws(
 			addToVoteSet,
+			recordMw,
 			loggingMw,
 			updateValidBlockMw,
 			dispatchPrevoteMw,
@@ -65,6 +72,7 @@ func newAddVoteAction(cs *State, ctrl *Controller, statsQueue *chanQueue[msgInfo
 		),
 		precommit: withVoterMws(
 			addToVoteSet,
+			recordMw,
 			loggingMw,
 			dispatchPrecommitMw,
 			verifyVoteExtensionMw,
@@ -81,6 +89,7 @@ func (c *AddVoteAction) Execute(ctx context.Context, stateEvent StateEvent) erro
 	event := stateEvent.Data.(*AddVoteEvent)
 	vote := event.Vote
 	ctx = ctxWithPeerVerificationBudget(ctx, event.PeerID, event.FromReplay, c.verificationBudget)
+	ctx = ctxWithVoteRecord(ctx, vote, event.Record)
 	var added bool
 	var err error
 	switch vote.Type {
@@ -132,6 +141,33 @@ func addVoteToVoteSetFunc(metrics *Metrics, ep *EventPublisher) AddVoteFunc {
 		}
 		_ = ep.PublishVoteEvent(vote)
 		return true, nil
+	}
+}
+
+// addVoteRecordMw writes a peer vote to the WAL once the vote set has verified
+// its signatures: when the set takes the vote, or finds it conflicting with one
+// it holds, which replay must report to the evidence pool again. Wrapping the
+// vote set directly puts the record ahead of every transition the vote causes,
+// including this node's own votes signed on its strength.
+//
+// A vote rejected for any other reason is not written. Replay would reject it
+// again, except one denied for want of verification budget, which replay,
+// drawing on no budget, would add although this node did not. A peer vote
+// carries no signature of this node, so it needs no fsync; one lost in a crash
+// is sent again by peers.
+func addVoteRecordMw(wal WALWriter, logger log.Logger) AddVoteMiddlewareFunc {
+	return func(next AddVoteFunc) AddVoteFunc {
+		return func(ctx context.Context, stateData *StateData, vote *types.Vote) (bool, error) {
+			added, err := next(ctx, stateData, vote)
+			record := voteRecordFromCtx(ctx, vote)
+			var conflicting *types.ErrVoteConflictingVotes
+			if record != nil && (added || errors.As(err, &conflicting)) {
+				if werr := wal.Write(record); werr != nil {
+					logger.Error("failed writing peer vote to WAL", "error", werr)
+				}
+			}
+			return added, err
+		}
 	}
 }
 
