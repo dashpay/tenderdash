@@ -89,6 +89,12 @@ paths:
         event using JSON-RPC.  See
         [transaction event subscriptions](../../docs/tenderdash-core/subscription.html).
 
+        A transaction this node knows as committed, from its cache of committed
+        transactions (`mempool.committed-cache-size`) or its transaction index,
+        is not checked again: the node returns JSON-RPC error -32006, "Tx
+        already committed", whose `data` is the commit height in decimal, for
+        example `"12345"`.
+
         See [formatting/encoding rules](../../docs/tenderdash-core/using-tenderdash.html#formatting).
       parameters:
         - in: query
@@ -123,6 +129,12 @@ paths:
         when the transaction is included in a block, check for the transaction
         event using JSON-RPC.  See
         [transaction event subscriptions](../../docs/tenderdash-core/subscription.html).
+
+        A transaction this node knows as committed, from its cache of committed
+        transactions (`mempool.committed-cache-size`) or its transaction index,
+        is not checked again: the node returns JSON-RPC error -32006, "Tx
+        already committed", whose `data` is the commit height in decimal, for
+        example `"12345"`.
 
         See [formatting/encoding rules](../../docs/tenderdash-core/using-tenderdash.html#formatting).
       parameters:
@@ -211,6 +223,12 @@ paths:
         To know when a transaction is included in a block, check for the
         transaction event using JSON-RPC.  See
         [transaction event subscriptions](../../docs/tenderdash-core/subscription.html).
+
+        A transaction this node knows as committed, from its cache of committed
+        transactions (`mempool.committed-cache-size`) or its transaction index,
+        is not checked again: the node returns JSON-RPC error -32006, "Tx
+        already committed", whose `data` is the commit height in decimal, for
+        example `"12345"`.
 
         See [formatting/encoding rules](../../docs/tenderdash-core/using-tenderdash.html#formatting).
       parameters:
