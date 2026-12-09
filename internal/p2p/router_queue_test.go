@@ -2,6 +2,9 @@ package p2p
 
 import (
 	"context"
+	"io"
+	"net"
+	"strconv"
 	"testing"
 	"time"
 
@@ -10,6 +13,9 @@ import (
 	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/require"
 
+	tmsync "github.com/dashpay/tenderdash/internal/libs/sync"
+	"github.com/dashpay/tenderdash/internal/p2p/conn"
+	dbm "github.com/dashpay/tenderdash/libs/db"
 	"github.com/dashpay/tenderdash/libs/log"
 	tmcons "github.com/dashpay/tenderdash/proto/tendermint/consensus"
 	p2pproto "github.com/dashpay/tenderdash/proto/tendermint/p2p"
@@ -172,7 +178,7 @@ func TestRouterPriorityQueueBacklogDoesNotBlockOtherPeers(t *testing.T) {
 		chDescs: map[ChannelID]*ChannelDescriptor{chID: chDesc},
 	}
 	require.NoError(t, router.setupQueueFactory(ctx))
-	slowQueue, healthyQueue := router.queueFactory(queueBufferDefault), router.queueFactory(queueBufferDefault)
+	slowQueue, healthyQueue := router.queueFactory(queueBufferDefault, overflowDrop), router.queueFactory(queueBufferDefault, overflowDrop)
 	defer slowQueue.close()
 	defer healthyQueue.close()
 	router.peerQueues = map[types.NodeID]queue{slow: slowQueue, healthy: healthyQueue}
@@ -217,4 +223,139 @@ func TestRouterPriorityQueueBacklogDoesNotBlockOtherPeers(t *testing.T) {
 		}
 	}
 	require.ElementsMatch(t, want, got)
+}
+
+func TestRouterPriorityChannelQueueAppliesEnqueueTimeout(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	const timeout = 100 * time.Millisecond
+	r, q, drops := openPriorityChannelQueue(t, ctx, timeout)
+	// The queued envelopes, both buffers and the one waiting for room.
+	held := q.maxLen + cap(q.enqueueCh) + cap(q.dequeueCh) + 1
+	const timedOut = 2
+	conn := &fakeConn{payloads: roundStepPayloads(t, held+timedOut)}
+
+	start := time.Now()
+	require.ErrorIs(t, r.receivePeer(ctx, ctx, "peer", conn, 1), io.EOF)
+	require.GreaterOrEqual(t, time.Since(start), timedOut*timeout, "receivePeer did not wait for room")
+	requireQueueDrops(t, drops, map[string]float64{"1": 0})
+	for i := range held {
+		require.Equal(t, int64(i), receivePQ(t, q).Message.(*tmcons.NewRoundStep).Height)
+	}
+	select {
+	case e := <-q.dequeue():
+		t.Fatalf("an envelope that timed out at enqueue was queued: %v", e.Message)
+	case <-time.After(50 * time.Millisecond):
+	}
+}
+
+func TestRouterPriorityChannelQueueWaitsWithoutEnqueueTimeout(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	r, q, drops := openPriorityChannelQueue(t, ctx, 0)
+	offered := q.maxLen + cap(q.enqueueCh) + cap(q.dequeueCh) + 4
+	conn := &fakeConn{payloads: roundStepPayloads(t, offered)}
+
+	done := make(chan error, 1)
+	go func() { done <- r.receivePeer(ctx, ctx, "peer", conn, 1) }()
+	select {
+	case err := <-done:
+		t.Fatalf("receivePeer returned before the channel queue had room: %v", err)
+	case <-time.After(200 * time.Millisecond):
+	}
+	for i := range offered {
+		require.Equal(t, int64(i), receivePQ(t, q).Message.(*tmcons.NewRoundStep).Height)
+	}
+	require.ErrorIs(t, <-done, io.EOF)
+	requireQueueDrops(t, drops, map[string]float64{"1": 0})
+}
+
+func TestRouterPriorityPeerQueueDropsLowestPriorityFirst(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	metrics, drops := metricsCountingDrops()
+	r := priorityQueueTestRouter(t, ctx, metrics)
+	for id, priority := range map[ChannelID]int{1: 1, 2: 2} {
+		_, err := r.OpenChannel(ctx, &ChannelDescriptor{ID: id, Name: "test", Priority: priority, RecvBufferCapacity: 1})
+		require.NoError(t, err)
+	}
+	q := r.getOrMakeQueue("peer", nil).(*pqScheduler)
+
+	// Fills the queue and its output buffer; nothing consumes them.
+	lower := q.maxLen + cap(q.dequeueCh)
+	for i := range lower {
+		enqueuePQ(t, ctx, q, Envelope{ChannelID: 1, Message: &testMessage{Value: strconv.Itoa(i)}})
+	}
+	waitPQAdmitted(t, ctx, q)
+	enqueuePQ(t, ctx, q, Envelope{ChannelID: 2, Message: &testMessage{Value: "higher"}})
+	waitPQAdmitted(t, ctx, q)
+
+	requireQueueDrops(t, drops, map[string]float64{"1": 1, "2": 0})
+	want := make([]string, 0, cap(q.dequeueCh)+2)
+	for i := range cap(q.dequeueCh) {
+		want = append(want, strconv.Itoa(i))
+	}
+	// The oldest queued lower-priority envelope made room.
+	want = append(want, "higher", strconv.Itoa(cap(q.dequeueCh)+1))
+	got := make([]string, 0, len(want))
+	for range want {
+		got = append(got, receivePQ(t, q).Message.(*testMessage).Value)
+	}
+	require.Equal(t, want, got)
+}
+
+// openPriorityChannelQueue opens channel 1 on a running router that uses the
+// priority queue and returns the channel's inbound queue.
+func openPriorityChannelQueue(t *testing.T, ctx context.Context, enqueueTimeout time.Duration) (*Router, *pqScheduler, *prometheus.CounterVec) {
+	t.Helper()
+	metrics, drops := metricsCountingDrops()
+	r := priorityQueueTestRouter(t, ctx, metrics)
+	_, err := r.OpenChannel(ctx, &ChannelDescriptor{
+		ID: 1, Name: "test", Priority: 1, RecvBufferCapacity: 1, EnqueueTimeout: enqueueTimeout,
+	})
+	require.NoError(t, err)
+	r.channelMtx.RLock()
+	defer r.channelMtx.RUnlock()
+	return r, r.channelQueues[1].(*pqScheduler), drops
+}
+
+func metricsCountingDrops() (*Metrics, *prometheus.CounterVec) {
+	drops := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "test_queue_drops"}, []string{"ch_id"})
+	metrics := NopMetrics()
+	metrics.PeerQueueDroppedMsgs = kitprometheus.NewCounter(drops)
+	return metrics, drops
+}
+
+func priorityQueueTestRouter(t *testing.T, ctx context.Context, metrics *Metrics) *Router {
+	t.Helper()
+	db := dbm.NewMemDB()
+	t.Cleanup(func() { require.NoError(t, db.Close()) })
+	manager, err := NewPeerManager(ctx, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", db, PeerManagerOptions{})
+	require.NoError(t, err)
+	transport := NewMConnTransport(log.NewNopLogger(), conn.DefaultMConnConfig(), nil, MConnTransportOptions{})
+	r, err := NewRouter(log.NewNopLogger(), metrics, nil, manager,
+		func() *types.NodeInfo {
+			return &types.NodeInfo{Channels: tmsync.NewConcurrentSlice[uint16]()}
+		}, transport, &Endpoint{Protocol: MConnProtocol, IP: net.IPv4(127, 0, 0, 1)},
+		RouterOptions{QueueType: queueTypePriority})
+	require.NoError(t, err)
+	// OpenChannel requires a running router.
+	require.NoError(t, r.Start(ctx))
+	t.Cleanup(func() { r.Stop(); r.Wait() })
+	return r
+}
+
+// roundStepPayloads returns n encoded envelopes with heights 0 to n-1.
+func roundStepPayloads(t *testing.T, n int) [][]byte {
+	t.Helper()
+	payloads := make([][]byte, 0, n)
+	for i := range n {
+		e := Envelope{Message: &tmcons.NewRoundStep{Height: int64(i)}}
+		pb, err := e.ToProto()
+		require.NoError(t, err)
+		bz, err := pb.Marshal()
+		require.NoError(t, err)
+		payloads = append(payloads, bz)
+	}
+	return payloads
 }

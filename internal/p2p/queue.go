@@ -7,6 +7,17 @@ import (
 // default capacity for the size of a queue
 const defaultCapacity uint = 16e6 // ~16MB
 
+// queueOverflow selects what a queue does with an Envelope arriving past its
+// bounds. Only the priority queue applies it.
+type queueOverflow int
+
+const (
+	// overflowDrop drops Envelopes by priority, so the producer does not wait.
+	overflowDrop queueOverflow = iota
+	// overflowWait makes the producer wait until the Envelope fits.
+	overflowWait
+)
+
 // queue does QoS scheduling for Envelopes, enqueueing and dequeueing according
 // to some policy. Queues are used at contention points, i.e.:
 //

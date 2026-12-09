@@ -81,6 +81,7 @@ type pqScheduler struct {
 	priorityFn func(ChannelID) uint
 	capacity   uint
 	maxLen     int
+	overflow   queueOverflow
 
 	size   uint
 	length int
@@ -88,6 +89,8 @@ type pqScheduler struct {
 	// in descending order.
 	fifos      map[uint]*pqFIFO
 	priorities []uint
+	// pending is the Envelope waiting for room; no input is taken meanwhile.
+	pending *pqEnvelope
 
 	enqueueCh chan Envelope
 	dequeueCh chan Envelope
@@ -99,13 +102,15 @@ type pqScheduler struct {
 
 // newPQScheduler returns a scheduler holding at most capacity bytes of
 // messages and maxLen envelopes, besides those in its enqueue and dequeue
-// buffers. priorityFn gives the priority of each envelope's channel.
+// buffers. priorityFn gives the priority of each envelope's channel; overflow
+// selects whether an envelope past these bounds is dropped or waits for room.
 func newPQScheduler(
 	m *Metrics,
 	lc *metricsLabelCache,
 	priorityFn func(ChannelID) uint,
 	enqueueBuf, dequeueBuf, capacity uint,
 	maxLen int,
+	overflow queueOverflow,
 ) *pqScheduler {
 	closeCh := make(chan struct{})
 	once := &sync.Once{}
@@ -116,6 +121,7 @@ func newPQScheduler(
 		priorityFn: priorityFn,
 		capacity:   capacity,
 		maxLen:     maxLen,
+		overflow:   overflow,
 		fifos:      make(map[uint]*pqFIFO),
 		enqueueCh:  make(chan Envelope, enqueueBuf),
 		dequeueCh:  make(chan Envelope, dequeueBuf),
@@ -132,12 +138,10 @@ func (s *pqScheduler) dequeue() <-chan Envelope  { return s.dequeueCh }
 func (s *pqScheduler) close()                    { s.closeFn() }
 func (s *pqScheduler) closed() <-chan struct{}   { return s.done }
 
-// process admits incoming Envelopes and hands queued ones to dequeueCh, so a
-// consumer that stops reading never blocks the producer. If there is
-// sufficient capacity, an incoming Envelope is enqueued; otherwise, lower
-// priority Envelopes are dropped to make room for it. If there isn't
-// sufficient capacity at lower priorities for the incoming Envelope, it is
-// dropped. Envelopes still held when the scheduler stops are released.
+// process admits incoming Envelopes and hands queued ones to dequeueCh, so the
+// producer does not wait for the consumer. While an Envelope waits for room
+// (see place), it takes no input. Envelopes still held when the scheduler
+// stops are released.
 func (s *pqScheduler) process(ctx context.Context) {
 	defer close(s.done)
 	defer s.release()
@@ -150,13 +154,21 @@ func (s *pqScheduler) process(ctx context.Context) {
 		if s.length > 0 {
 			out, next = s.dequeueCh, s.next().envelope
 		}
+		in := s.enqueueCh
+		if s.pending != nil {
+			in = nil
+		}
 
 		select {
-		case e := <-s.enqueueCh:
+		case e := <-in:
 			s.admit(e)
 
 		case out <- next:
 			s.pop()
+			if pqEnv := s.pending; pqEnv != nil {
+				s.pending = nil
+				s.place(pqEnv)
+			}
 
 		case <-ctx.Done():
 			return
@@ -166,16 +178,20 @@ func (s *pqScheduler) process(ctx context.Context) {
 	}
 }
 
-// admit enqueues e, first making room by handing Envelopes to a dequeueCh with
-// free slots, e itself once it outranks every queued one, then by dropping
-// lower-priority Envelopes, lowest priority and oldest first, if that
-// suffices; otherwise it drops e.
 func (s *pqScheduler) admit(e Envelope) {
-	pqEnv := &pqEnvelope{
+	s.place(&pqEnvelope{
 		envelope: e,
 		size:     uint(proto.Size(e.Message)),
 		priority: s.priorityFn(e.ChannelID),
-	}
+	})
+}
+
+// place enqueues pqEnv, first making room by handing Envelopes to a dequeueCh
+// with free slots, pqEnv itself once it outranks every queued one. With
+// overflowWait, pqEnv then waits for room if it fits an empty queue. Otherwise
+// lower-priority Envelopes are dropped, lowest priority and oldest first, if
+// that makes room; if not, pqEnv is dropped.
+func (s *pqScheduler) place(pqEnv *pqEnvelope) {
 	for !s.fits(pqEnv.size, 0, 0) && s.length > 0 {
 		if pqEnv.priority > s.next().priority {
 			if s.send(pqEnv) {
@@ -188,6 +204,10 @@ func (s *pqScheduler) admit(e Envelope) {
 		}
 	}
 	if !s.fits(pqEnv.size, 0, 0) {
+		if s.overflow == overflowWait && s.fits(pqEnv.size, s.size, s.length) {
+			s.pending = pqEnv
+			return
+		}
 		var lowerSize uint
 		var lowerLen int
 		for _, priority := range s.priorities {
@@ -297,6 +317,10 @@ func (s *pqScheduler) drop(pqEnv *pqEnvelope) {
 // release unblocks the senders of the Envelopes still queued or buffered.
 // Envelopes sent on enqueueCh from now on are not released.
 func (s *pqScheduler) release() {
+	if s.pending != nil {
+		s.pending.envelope.NotifyDelivery()
+		s.pending = nil
+	}
 	for _, fifo := range s.fifos {
 		for fifo.len() > 0 {
 			s.remove(fifo).envelope.NotifyDelivery()

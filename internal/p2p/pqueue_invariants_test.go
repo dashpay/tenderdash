@@ -21,7 +21,7 @@ func TestPQSchedulerAdmitInvariants(t *testing.T) {
 		capacity, maxLen := uint(50+rng.Intn(400)), 1+rng.Intn(12)
 		// Nothing reads the unbuffered output, so admit never hands off.
 		s := newPQScheduler(NopMetrics(), newMetricsLabelCache(),
-			func(chID ChannelID) uint { return priorities[chID] }, 0, 0, capacity, maxLen)
+			func(chID ChannelID) uint { return priorities[chID] }, 0, 0, capacity, maxLen, overflowDrop)
 		arrival := map[*testMessage]int{}
 		for step := range 300 {
 			if rng.Intn(4) == 0 && s.length > 0 {

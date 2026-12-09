@@ -22,7 +22,7 @@ type testMessage = gogotypes.StringValue
 
 func TestCloseWhileDequeueFull(t *testing.T) {
 	enqueueLength := 5
-	pqueue := newPQScheduler(NopMetrics(), newMetricsLabelCache(), testPQPriority, uint(enqueueLength), 1, 120, enqueueLength)
+	pqueue := newPQScheduler(NopMetrics(), newMetricsLabelCache(), testPQPriority, uint(enqueueLength), 1, 120, enqueueLength, overflowDrop)
 
 	for i := 0; i < enqueueLength; i++ {
 		pqueue.enqueue() <- Envelope{
@@ -62,7 +62,7 @@ func TestPQSchedulerPeerQueueIsBoundedWithoutBlocking(t *testing.T) {
 		chDescs: map[ChannelID]*ChannelDescriptor{0x01: {ID: 0x01, Priority: 1}},
 	}
 	require.NoError(t, r.setupQueueFactory(ctx))
-	q := r.queueFactory(queueBufferDefault).(*pqScheduler)
+	q := r.queueFactory(queueBufferDefault, overflowDrop).(*pqScheduler)
 	defer q.close()
 
 	// Nothing consumes the queue, so it must drop rather than block its producer.
@@ -219,7 +219,7 @@ func TestPQSchedulerUsesPriorityOfChannelOpenedLater(t *testing.T) {
 		chDescs: map[ChannelID]*ChannelDescriptor{0x01: {ID: 0x01, Priority: 1}},
 	}
 	require.NoError(t, r.setupQueueFactory(ctx))
-	q := r.queueFactory(queueBufferDefault).(*pqScheduler)
+	q := r.queueFactory(queueBufferDefault, overflowDrop).(*pqScheduler)
 	defer q.close()
 	r.channelMtx.Lock()
 	r.chDescs[0x02] = &ChannelDescriptor{ID: 0x02, Priority: 9}
@@ -291,7 +291,7 @@ func TestPQSchedulerDoesNotDropWhileOutputHasRoom(t *testing.T) {
 
 func TestPQSchedulerGivesFreeOutputSlotToHigherPriorityArrival(t *testing.T) {
 	// Not started: the test calls admit itself while the output has one free slot.
-	q := newPQScheduler(NopMetrics(), newMetricsLabelCache(), testPQPriority, 0, 1, defaultCapacity, 2)
+	q := newPQScheduler(NopMetrics(), newMetricsLabelCache(), testPQPriority, 0, 1, defaultCapacity, 2, overflowDrop)
 	for _, value := range []string{"l1", "l2"} {
 		q.admit(Envelope{ChannelID: 0x01, Message: &testMessage{Value: value}})
 	}
@@ -303,6 +303,50 @@ func TestPQSchedulerGivesFreeOutputSlotToHigherPriorityArrival(t *testing.T) {
 		q.handoff()
 	}
 	require.Equal(t, []string{"h", "l1", "l2"}, order)
+}
+
+func TestPQSchedulerWaitStopsInputAndReleasesOnClose(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	q := newPQScheduler(NopMetrics(), newMetricsLabelCache(), testPQPriority, 1, 0, defaultCapacity, 1, overflowWait)
+	q.start(ctx)
+
+	// One queued, one waiting for room, one buffered.
+	const held = 3
+	released := make(chan struct{}, held)
+	for range held {
+		e := Envelope{ChannelID: 0x01, Message: &testMessage{Value: "foo"}}
+		e.EnableDeliveryNotification()
+		e.delivery.setOnCompleted(func() { released <- struct{}{} })
+		enqueuePQ(t, ctx, q, e)
+	}
+	select {
+	case q.enqueue() <- Envelope{ChannelID: 0x01, Message: &testMessage{Value: "foo"}}:
+		t.Fatal("the queue took input while an envelope waited for room")
+	case <-time.After(50 * time.Millisecond):
+	}
+	require.Empty(t, released)
+
+	q.close()
+	<-q.closed()
+	require.Len(t, released, held)
+}
+
+func TestPQSchedulerWaitDropsEnvelopeLargerThanCapacity(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	metrics, drops := metricsCountingDrops()
+	msg := &testMessage{Value: "too large"}
+	q := newPQScheduler(metrics, newMetricsLabelCache(), testPQPriority, 1, 0, uint(proto.Size(msg))-1, 4, overflowWait)
+	q.start(ctx)
+	defer q.close()
+
+	e := Envelope{ChannelID: 0x01, Message: msg}
+	dropped := e.EnableDeliveryNotification()
+	enqueuePQ(t, ctx, q, e)
+	waitPQAdmitted(t, ctx, q)
+	<-dropped
+	requireQueueDrops(t, drops, map[string]float64{"1": 1})
 }
 
 func TestPQSchedulerRejectsCheaplyWhenFull(t *testing.T) {
@@ -370,7 +414,7 @@ func TestPQSchedulerDoesNotCountRejectedEnvelopeSize(t *testing.T) {
 // newTestPQScheduler returns a started scheduler. With dequeueBuf 0 every
 // dequeue takes the envelope the scheduler ranks first at that moment.
 func newTestPQScheduler(ctx context.Context, metrics *Metrics, dequeueBuf, capacity uint, maxLen int) *pqScheduler {
-	q := newPQScheduler(metrics, newMetricsLabelCache(), testPQPriority, 16, dequeueBuf, capacity, maxLen)
+	q := newPQScheduler(metrics, newMetricsLabelCache(), testPQPriority, 16, dequeueBuf, capacity, maxLen, overflowDrop)
 	q.start(ctx)
 	return q
 }
