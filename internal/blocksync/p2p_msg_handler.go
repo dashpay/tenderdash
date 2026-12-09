@@ -40,15 +40,15 @@ type (
 	}
 
 	blockP2PMessageHandler struct {
-		logger    log.Logger
-		store     sm.BlockStore
-		peerAdder PeerAdder
-		// witnessBase returns the witness base to report in a status; nil reports none.
-		witnessBase func() int64
+		logger     log.Logger
+		store      sm.BlockStore
+		peerAdder  PeerAdder
 		ctx        context.Context
 		cancel     context.CancelFunc
 		workers    sync.WaitGroup
 		deliveries sync.WaitGroup
+		// witnessBase returns the witness base to report in a status; nil reports none.
+		witnessBase func() int64
 
 		responseMtx     sync.Mutex
 		responseQueues  map[types.NodeID][]blockResponseJob
