@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -17,6 +18,7 @@ import (
 	abci "github.com/dashpay/tenderdash/abci/types"
 	abcimocks "github.com/dashpay/tenderdash/abci/types/mocks"
 	"github.com/dashpay/tenderdash/crypto"
+	"github.com/dashpay/tenderdash/dash"
 	"github.com/dashpay/tenderdash/internal/eventbus"
 	mpmocks "github.com/dashpay/tenderdash/internal/mempool/mocks"
 	"github.com/dashpay/tenderdash/internal/proxy"
@@ -469,4 +471,48 @@ func TestValidateBlockIgnoresWitnessHeaderBeforeActivation(t *testing.T) {
 	block, _ := f.witnessBlock(t, types.Txs{types.Tx("plain=1")}, nil)
 	block.WitnessPartSetHeader = &types.PartSetHeader{Total: 1 << 20, Hash: rand.Bytes(crypto.HashSize)}
 	require.NoError(t, f.blockExec.ValidateBlock(f.ctx, f.state, block, types.VerifiedCommit{}))
+}
+
+// BlockExecutor.FinalizeBlock strips the witness part set header of a block
+// processed under the parameters of version 2, also at the height whose update
+// activates version 3: the parameters in force at the block's height decide.
+func TestFinalizeBlockStripsWitnessHeaderBeforeActivation(t *testing.T) {
+	f := newWitnessExecFixture(t, 2, 0)
+	types.SetMaxConsensusVersionForTesting(t, version3)
+	activation := *types.DefaultConsensusParams()
+	activation.Version.ConsensusVersion = version3
+	activation.Timeout.ProposerHeartbeat, activation.Timeout.ProposerSilence = time.Second, 5*time.Second
+	update := activation.ToProto()
+
+	f.pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything, mock.Anything).
+		Return(types.Txs{}, types.WitnessData(nil)).Once()
+	f.pool.On("Lock").Return()
+	f.pool.On("Unlock").Return()
+	f.pool.On("FlushAppConn", mock.Anything).Return(nil)
+	f.pool.On("Update", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything,
+		mock.Anything, mock.Anything, mock.Anything).Return(nil)
+	f.app.On("PrepareProposal", mock.Anything, mock.Anything).Return(&abci.ResponsePrepareProposal{
+		AppHash:               make([]byte, crypto.DefaultAppHashSize),
+		AppVersion:            1,
+		ConsensusParamUpdates: &update,
+	}, nil).Once()
+	var finalized *abci.RequestFinalizeBlock
+	f.app.On("FinalizeBlock", mock.Anything, mock.Anything).
+		Run(func(args mock.Arguments) { finalized = args.Get(1).(*abci.RequestFinalizeBlock) }).
+		Return(&abci.ResponseFinalizeBlock{}, nil).Once()
+
+	proposer := f.state.GetProposerFromState(1, 0)
+	ctx := dash.ContextWithProTxHash(f.ctx, proposer.ProTxHash)
+	block, _, uncommitted, err := f.blockExec.CreateProposalBlock(ctx, 1, 0, f.state,
+		types.NewCommit(0, 0, types.BlockID{}, nil, nil), proposer.ProTxHash, 1)
+	require.NoError(t, err)
+	require.EqualValues(t, version3, uncommitted.NextConsensusParams.Version.ConsensusVersion)
+	// as a block loaded from the store can carry it
+	block.WitnessPartSetHeader = &types.PartSetHeader{Total: 1, Hash: rand.Bytes(crypto.HashSize)}
+
+	_, _, err = f.blockExec.FinalizeBlock(ctx, f.state, uncommitted, block.BlockID(nil), block, new(types.Commit),
+		types.VerifiedCommit{})
+	require.NoError(t, err)
+	require.NotNil(t, finalized)
+	assert.Nil(t, finalized.Block.WitnessPartSetHeader)
 }
