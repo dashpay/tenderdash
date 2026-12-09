@@ -122,7 +122,8 @@ paths:
             too large", when the witness, with the tag and length of its
             sidecar entry, exceeds `block.max_witness_bytes`, or the
             transaction and its witness together exceed `mempool.max-tx-bytes`.
-            These refusals come before any duplicate answer.
+            All but the `mempool.max-tx-bytes` refusal come before any duplicate
+            answer.
       responses:
         "200":
           description: Empty
@@ -182,7 +183,8 @@ paths:
             too large", when the witness, with the tag and length of its
             sidecar entry, exceeds `block.max_witness_bytes`, or the
             transaction and its witness together exceed `mempool.max-tx-bytes`.
-            These refusals come before any duplicate answer.
+            All but the `mempool.max-tx-bytes` refusal come before any duplicate
+            answer.
       responses:
         "200":
           description: Empty
@@ -305,7 +307,8 @@ paths:
             too large", when the witness, with the tag and length of its
             sidecar entry, exceeds `block.max_witness_bytes`, or the
             transaction and its witness together exceed `mempool.max-tx-bytes`.
-            These refusals come before any duplicate answer.
+            All but the `mempool.max-tx-bytes` refusal come before any duplicate
+            answer.
       responses:
         "200":
           description: empty answer
