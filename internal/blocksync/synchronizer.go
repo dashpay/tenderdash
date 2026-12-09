@@ -1059,7 +1059,8 @@ type BlockResponse struct {
 	// Size is the length of BlockBytes, what the response is charged in the
 	// backlog.
 	Size int
-	// WitnessHeader is the witness commitment BlockBytes carry, not verified yet.
+	// WitnessHeader is the witness commitment BlockBytes carry, not verified yet;
+	// nil when it does not decode.
 	WitnessHeader *types.PartSetHeader
 	// sidecarNeeded says the applier verified the block and needs its sidecar.
 	sidecarNeeded bool
@@ -1120,12 +1121,33 @@ func BlockResponseFromProto(resp *bcproto.BlockResponse, peerID types.NodeID) (*
 	}, nil
 }
 
-// decodeBlock decodes a serialized tendermint.types.Block received from a peer,
-// its witness commitment included. The applier skips the commitment below
-// CONSENSUS_VERSION_3, as earlier releases skip it.
+// decodeBlock decodes a serialized tendermint.types.Block received from a peer
+// before the consensus version of its height is known, its witness commitment
+// included. A commitment that does not decode is skipped instead: below
+// CONSENSUS_VERSION_3 it is skipped unparsed, as earlier releases skip it, and
+// the applier decides with decodeBlockAt once the version is known.
 func decodeBlock(blockBytes []byte) (*types.Block, error) {
+	block, err := decodeBlockAt(blockBytes, true)
+	if err != nil {
+		if legacy, legacyErr := decodeBlockAt(blockBytes, false); legacyErr == nil {
+			return legacy, nil
+		}
+	}
+	return block, err
+}
+
+// decodeBlockAt decodes a serialized tendermint.types.Block as the rules of its
+// height read it: under segwit, CONSENSUS_VERSION_3, its witness commitment
+// must decode; below, it is skipped unparsed, as earlier releases skip it.
+func decodeBlockAt(blockBytes []byte, segwit bool) (*types.Block, error) {
 	pbb := new(tmproto.Block)
-	if err := proto.Unmarshal(blockBytes, pbb); err != nil {
+	var err error
+	if segwit {
+		err = proto.Unmarshal(blockBytes, pbb)
+	} else {
+		err = pbb.UnmarshalLegacy(blockBytes)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("cannot decode block: %w", err)
 	}
 	return types.BlockFromProto(pbb)
