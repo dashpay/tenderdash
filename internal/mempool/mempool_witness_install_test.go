@@ -3,12 +3,16 @@ package mempool
 import (
 	"bytes"
 	"context"
+	"errors"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	abciclient "github.com/dashpay/tenderdash/abci/client"
 	abci "github.com/dashpay/tenderdash/abci/types"
+	"github.com/dashpay/tenderdash/libs/log"
 	"github.com/dashpay/tenderdash/types"
 )
 
@@ -87,4 +91,43 @@ func TestTxMempool_CommittedAtInstallAnswerBySender(t *testing.T) {
 			assert.Zero(t, txmp.Size())
 		})
 	}
+}
+
+// A first Update that cannot read the previous rules clears the cache and
+// removes the held pairs that the new rules refuse.
+func TestTxMempool_FirstUpdateWithUnreadableSource(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var failing atomic.Bool
+	errStore := errors.New("state store unavailable")
+	source := func() (types.ConsensusParams, error) {
+		if failing.Load() {
+			return types.ConsensusParams{}, errStore
+		}
+		return *legacyParams(), nil
+	}
+	app := &witnessApp{}
+	app.response.Store(accepted())
+	client := abciclient.NewLocalClient(log.NewNopLogger(), app)
+	require.NoError(t, client.Start(ctx))
+	t.Cleanup(client.Wait)
+	txmp := setup(t, client, 100, WithConsensusParamsSource(source))
+
+	plain, marked := types.Tx("sender=key=1"), envelope([]byte("w"), "body")
+	for _, tx := range []types.Tx{plain, marked} {
+		_, err := submitPair(ctx, txmp, tx, nil)
+		require.NoError(t, err)
+	}
+
+	failing.Store(true)
+	applyParams(ctx, t, txmp, 1, segwitParams(1000), false)
+
+	assert.False(t, txmp.cache.Has(plain), "the cache is cleared")
+	assert.Equal(t, plain, txmp.GetTxByHash(plain.Key()))
+	requireNoTrace(t, txmp, marked)
+
+	witness := []byte("signature")
+	_, err := submitPair(ctx, txmp, envelope(witness, "x"), witness)
+	require.NoError(t, err, "the source is no longer read")
 }
