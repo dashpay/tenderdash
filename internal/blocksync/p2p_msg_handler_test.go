@@ -830,7 +830,7 @@ func (suite *BlockP2PMessageHandlerTestSuite) TestStatusRequestReportsTheWitness
 }
 
 // Before activation a WitnessRequest is dropped without an answer and without
-// an error, so the requesting peer is not penalised (earlier releases refuse it
+// an error, so the requesting peer is not penalized (earlier releases refuse it
 // as an unrecognized message and mark the peer bad): no Send expectation.
 func (suite *BlockP2PMessageHandlerTestSuite) TestWitnessRequestBeforeActivationIsRefused() {
 	for name, active := range map[string]func() bool{
