@@ -144,9 +144,22 @@ func TestOwnProposalWithSidecar(t *testing.T) {
 	ownVote := subscribeToVoterBuffered(vctx, t, cs, cs.privValidator.ProTxHash)
 	newBlock := subscribe(ctx, t, cs.eventBus, types.EventQueryNewBlock)
 
-	startTestRound(ctx, cs, height, 0)
+	// The node runs on into later heights; it is stopped, and its receive
+	// routine waited for, before anything is checked.
+	runCtx, stop := context.WithCancel(vctx)
+	defer stop()
+	stateData := cs.GetStateData()
+	require.NoError(t, cs.ctrl.Dispatch(runCtx, &EnterNewRoundEvent{Height: height, Round: 0}, &stateData))
+	require.NoError(t, stateData.Save())
+	stopped := make(chan struct{})
+	go func() {
+		defer close(stopped)
+		cs.receiveRoutine(runCtx, nil)
+	}()
 	ensurePrevote(t, ownVote, height, 0)
 	ensureNewBlock(t, newBlock, height)
+	stop()
+	<-stopped
 
 	bs := cs.blockStore.(*store.BlockStore)
 	block := bs.LoadBlock(height)
@@ -164,9 +177,13 @@ func TestOwnProposalWithSidecar(t *testing.T) {
 		}
 		switch m := mi.Msg.(type) {
 		case *ProposalMessage:
-			signedHeader = m.Proposal.WitnessPartSetHeader
+			if m.Proposal.Height == height {
+				signedHeader = m.Proposal.WitnessPartSetHeader
+			}
 		case *WitnessPartMessage:
-			witnessRecords++
+			if m.Height == height {
+				witnessRecords++
+			}
 		}
 	}
 	wal.mtx.Unlock()
