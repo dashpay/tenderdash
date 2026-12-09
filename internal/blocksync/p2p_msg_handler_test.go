@@ -625,18 +625,19 @@ func TestBlockResponseWireCompatible(t *testing.T) {
 	require.Equal(t, block.Hash(), decodedBlock.Hash())
 }
 
-// A block received from a peer is seen as earlier releases see it: its witness
-// part set header is skipped.
-func TestDecodeBlockSkipsWitnessPartSetHeader(t *testing.T) {
+// A block received from a peer keeps its witness commitment: the applier skips
+// it below CONSENSUS_VERSION_3.
+func TestDecodeBlockKeepsWitnessPartSetHeader(t *testing.T) {
 	ctx := context.Background()
 	valSet, privVals := factory.MockValidatorSet()
 	state := fakeInitialState(valSet)
 	block := statefactory.MakeBlocks(ctx, t, 1, &state, privVals, 1)[0]
-	block.WitnessPartSetHeader = &types.PartSetHeader{Total: 1, Hash: bytes.Repeat([]byte{1}, 32)}
+	header := types.PartSetHeader{Total: 1, Hash: bytes.Repeat([]byte{1}, 32)}
+	block.WitnessPartSetHeader = &header
 
 	decoded, err := decodeBlock(blockBytes(t, block))
 	require.NoError(t, err)
-	require.Nil(t, decoded.WitnessPartSetHeader)
+	require.Equal(t, &header, decoded.WitnessPartSetHeader)
 	require.Equal(t, block.Hash(), decoded.Hash())
 }
 

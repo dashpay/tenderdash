@@ -36,6 +36,9 @@ type (
 		// status on. Requests go out by node ID, so a reservation's copy of it is
 		// the only generation known for a request that never gets an answer.
 		connID uint64
+		// witnessMissingThrough is the highest height whose sidecar the peer said
+		// it does not hold.
+		witnessMissingThrough int64
 	}
 )
 
@@ -130,8 +133,12 @@ func (p *InMemPeerStore) Query(spec store.QueryFunc[types.NodeID, PeerData], lim
 
 // FindPeer prefers ordinary service except when a bounded recovery probe is due.
 func (p *InMemPeerStore) FindPeer(height int64) (PeerData, bool) {
-	peers := p.Query(store.AndX(peerNumPendingCond(maxPendingRequestsPerPeer, "<"),
-		heightBetweenPeerHeightRange(height)), 0)
+	return p.findPeer(heightBetweenPeerHeightRange(height))
+}
+
+// findPeer is FindPeer for the peers that match holds.
+func (p *InMemPeerStore) findPeer(holds store.QueryFunc[types.NodeID, PeerData]) (PeerData, bool) {
+	peers := p.Query(store.AndX(peerNumPendingCond(maxPendingRequestsPerPeer, "<"), holds), 0)
 	var selected PeerData
 	priority := 0
 	for _, peer := range peers {
@@ -154,10 +161,25 @@ func (p *InMemPeerStore) reservePeer(height int64) (PeerData, bool) {
 
 // reserve is reservePeer for a peer the caller selected.
 func (p *InMemPeerStore) reserve(peer PeerData, height int64) (PeerData, bool) {
+	return p.reserveIf(peer, heightBetweenPeerHeightRange(height))
+}
+
+// reserveWitnessPeer is reservePeer for a peer that reports holding the sidecar
+// of the block at height.
+func (p *InMemPeerStore) reserveWitnessPeer(height int64) (PeerData, bool) {
+	peer, found := p.findPeer(witnessHeldBy(height))
+	if !found {
+		return PeerData{}, false
+	}
+	return p.reserveIf(peer, witnessHeldBy(height))
+}
+
+// reserveIf is reserve for a peer that still matches holds.
+func (p *InMemPeerStore) reserveIf(peer PeerData, holds store.QueryFunc[types.NodeID, PeerData]) (PeerData, bool) {
 	reserved := false
 	p.store.Update(peer.peerID, func(_ types.NodeID, current *PeerData) {
 		if current.service != peer.service || current.numPending >= maxPendingRequestsPerPeer ||
-			!heightBetweenPeerHeightRange(height)(current.peerID, *current) ||
+			!holds(current.peerID, *current) ||
 			current.service.priority(current.numPending, true) == 0 {
 			return
 		}
@@ -173,6 +195,21 @@ func (p *InMemPeerStore) reserve(peer PeerData, height int64) (PeerData, bool) {
 // so it must still count when deciding whether block sync can make progress.
 func (p *InMemPeerStore) HasPeerForHeight(height int64) bool {
 	return len(p.Query(heightBetweenPeerHeightRange(height), 1)) > 0
+}
+
+// HasWitnessPeer reports whether a peer reports holding the sidecar of the
+// block at height, busy or not.
+func (p *InMemPeerStore) HasWitnessPeer(height int64) bool {
+	return len(p.Query(witnessHeldBy(height), 1)) > 0
+}
+
+// RecordMissingWitness completes a witness request the peer answered with
+// NoWitnessResponse; it is not asked for that sidecar, or a lower one, again.
+func (p *InMemPeerStore) RecordMissingWitness(peerID types.NodeID, height int64) {
+	p.store.Update(peerID, func(_ types.NodeID, peer *PeerData) {
+		peer.addPending(-1)
+		peer.witnessMissingThrough = max(peer.witnessMissingThrough, height)
+	})
 }
 
 // AddFailure records a block request that this peer failed to answer: the
@@ -230,6 +267,16 @@ func peerNumPendingCond(val int32, op string) store.QueryFunc[types.NodeID, Peer
 func heightBetweenPeerHeightRange(height int64) store.QueryFunc[types.NodeID, PeerData] {
 	return func(peerID types.NodeID, peer PeerData) bool {
 		return height >= peer.base && height <= peer.height && height > peer.missingThrough
+	}
+}
+
+// witnessHeldBy matches the peers whose witness base and height cover height.
+// Peers prune sidecars from the bottom, so one that does not hold a sidecar
+// holds none below it either.
+func witnessHeldBy(height int64) store.QueryFunc[types.NodeID, PeerData] {
+	return func(_ types.NodeID, peer PeerData) bool {
+		return peer.witnessBase > 0 && height >= peer.witnessBase && height <= peer.height &&
+			height > peer.witnessMissingThrough
 	}
 }
 

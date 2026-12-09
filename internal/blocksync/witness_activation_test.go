@@ -62,17 +62,22 @@ func (app *processProposalRecorder) ProcessProposal(
 }
 
 // newRealApplier returns an applier at the genesis state of genDoc, backed by a
-// real block store, state store and executor, and the application app.
+// real block store, state store and executor, and the application app. adjust
+// changes the genesis state first.
 func newRealApplier(
 	ctx context.Context,
 	t *testing.T,
 	genDoc *types.GenesisDoc,
 	app abci.Application,
+	adjust ...func(*sm.State),
 ) (*blockApplier, *store.BlockStore) {
 	t.Helper()
 	logger := log.NewNopLogger()
 	state, err := sm.MakeGenesisState(genDoc)
 	require.NoError(t, err)
+	for _, fn := range adjust {
+		fn(&state)
+	}
 	stateStore := sm.NewStore(dbm.NewMemDB())
 	require.NoError(t, stateStore.Save(state))
 	blockStore := store.NewBlockStore(dbm.NewMemDB())
@@ -106,7 +111,7 @@ func TestApplyBlockCarryingWitnessFieldBeforeActivation(t *testing.T) {
 		types.NewCommit(0, 0, types.BlockID{}, nil, nil), withWitnessField)
 	served := withWitnessField(t, block)
 
-	require.NoError(t, applier.ApplyBytes(ctx, served, seenCommit))
+	require.NoError(t, applier.ApplyBytes(ctx, served, seenCommit, nil))
 
 	require.Equal(t, int64(1), blockStore.Height())
 	require.Equal(t, served, loadBlockBytes(blockStore, 1), "stored bytes")
@@ -228,7 +233,7 @@ func TestSyncBeforeActivationRequestsBlocksOnly(t *testing.T) {
 		block, _, _, seenCommit := makeNextBlockWithBytes(ctx, t, source.State(), privVals[0], height, commit,
 			withWitnessField)
 		served := withWitnessField(t, block)
-		require.NoError(t, source.ApplyBytes(ctx, served, seenCommit))
+		require.NoError(t, source.ApplyBytes(ctx, served, seenCommit, nil))
 		responses = append(responses, &bcproto.BlockResponse{Block: served, Commit: seenCommit.ToProto()})
 		commit = seenCommit
 	}
