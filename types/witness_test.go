@@ -359,34 +359,47 @@ func TestBlockWitnessPartSetHeaderEncoding(t *testing.T) {
 	}
 }
 
-// Until a version-gated decoder exists, a received block is seen as earlier
-// releases see it: field 6 is skipped, so it reaches neither validation nor
-// the application in RequestFinalizeBlock.
-func TestBlockFromProtoSkipsWitnessPartSetHeader(t *testing.T) {
-	block := legacyVectorBlock()
-	block.WitnessPartSetHeader = &PartSetHeader{Total: 2, Hash: bytes.Repeat([]byte{0xab}, 32)}
-	pb, err := block.ToProto()
-	require.NoError(t, err)
-	bz, err := proto.Marshal(pb)
-	require.NoError(t, err)
-
-	var decodedPB tmproto.Block
-	require.NoError(t, proto.Unmarshal(bz, &decodedPB))
-	require.NotNil(t, decodedPB.WitnessPartSetHeader)
-	decoded, err := BlockFromProto(&decodedPB)
-	require.NoError(t, err)
-	require.Nil(t, decoded.WitnessPartSetHeader)
-
-	reencoded, err := decoded.ToProto()
-	require.NoError(t, err)
-	reencodedBz, err := proto.Marshal(reencoded)
-	require.NoError(t, err)
+// BlockFromProto keeps the witness part set header, a zero one included, so
+// stored blocks round-trip. ReceivedBlockFromProto skips it: a block received
+// from a peer is seen as earlier releases see it, so the field reaches neither
+// validation nor the application in RequestFinalizeBlock.
+func TestBlockWitnessPartSetHeaderDecoding(t *testing.T) {
 	legacyPB, err := legacyVectorBlock().ToProto()
 	require.NoError(t, err)
 	legacyBz, err := proto.Marshal(legacyPB)
 	require.NoError(t, err)
-	require.Equal(t, legacyBz, reencodedBz)
-	require.Equal(t, legacyVectorBlock().Hash(), decoded.Hash())
+
+	for _, header := range []*PartSetHeader{{Total: 2, Hash: bytes.Repeat([]byte{0xab}, 32)}, {}} {
+		block := legacyVectorBlock()
+		block.WitnessPartSetHeader = header
+		pb, err := block.ToProto()
+		require.NoError(t, err)
+		bz, err := proto.Marshal(pb)
+		require.NoError(t, err)
+
+		var decodedPB tmproto.Block
+		require.NoError(t, proto.Unmarshal(bz, &decodedPB))
+		full, err := BlockFromProto(&decodedPB)
+		require.NoError(t, err)
+		require.NotNil(t, full.WitnessPartSetHeader)
+		require.Equal(t, header.Total, full.WitnessPartSetHeader.Total)
+		require.Equal(t, []byte(header.Hash), []byte(full.WitnessPartSetHeader.Hash))
+
+		received, err := ReceivedBlockFromProto(&decodedPB)
+		require.NoError(t, err)
+		require.Nil(t, received.WitnessPartSetHeader)
+		reencoded, err := received.ToProto()
+		require.NoError(t, err)
+		reencodedBz, err := proto.Marshal(reencoded)
+		require.NoError(t, err)
+		require.Equal(t, legacyBz, reencodedBz)
+		require.Equal(t, legacyVectorBlock().Hash(), received.Hash())
+		// The decoded proto is left as it was.
+		require.NotNil(t, decodedPB.WitnessPartSetHeader)
+	}
+
+	_, err = ReceivedBlockFromProto(nil)
+	require.Error(t, err)
 }
 
 func TestMaxWitnessPartSetHeaderBytes(t *testing.T) {
@@ -437,20 +450,23 @@ func TestProposalWitnessPartSetHeader(t *testing.T) {
 	zero.WitnessPartSetHeader = &PartSetHeader{}
 	require.NotEqual(t, legacy, ProposalBlockSignBytes("test_chain_id", zero.ToProto()))
 
-	// A received proposal is seen as earlier releases see it until a
-	// version-gated decoder exists: field 10 is skipped, so it is neither
-	// verified nor relayed, and the sign bytes are the legacy ones.
+	// ProposalFromProto keeps the field. ReceivedProposalFromProto skips it: a
+	// proposal received from a peer is verified and relayed as earlier releases
+	// do, with the legacy sign bytes.
 	proposal.Type = tmproto.ProposalType
 	proposal.Signature = []byte{1}
 	bz, err := proto.Marshal(proposal.ToProto())
 	require.NoError(t, err)
 	var decodedPB tmproto.Proposal
 	require.NoError(t, proto.Unmarshal(bz, &decodedPB))
-	require.NotNil(t, decodedPB.WitnessPartSetHeader)
 	decoded, err := ProposalFromProto(&decodedPB)
 	require.NoError(t, err)
-	require.Nil(t, decoded.WitnessPartSetHeader)
-	require.Equal(t, legacy, ProposalBlockSignBytes("test_chain_id", decoded.ToProto()))
+	require.Equal(t, proposal.WitnessPartSetHeader, decoded.WitnessPartSetHeader)
+	received, err := ReceivedProposalFromProto(&decodedPB)
+	require.NoError(t, err)
+	require.Nil(t, received.WitnessPartSetHeader)
+	require.Equal(t, legacy, ProposalBlockSignBytes("test_chain_id", received.ToProto()))
+	require.NotNil(t, decodedPB.WitnessPartSetHeader)
 
 	legacyProposal := getTestProposal(t)
 	legacyProposal.Type = tmproto.ProposalType
