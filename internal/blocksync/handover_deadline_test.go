@@ -105,7 +105,7 @@ func (r *tipRun) consume(now time.Time) bool {
 			r.h.suite.Require().NoError(err)
 		}
 		for {
-			resp, ok := sync.getPendingResponse()
+			resp, _, ok := sync.getPendingResponse()
 			if !ok {
 				break
 			}
