@@ -6,9 +6,12 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/cosmos/gogoproto/proto"
 	"github.com/stretchr/testify/require"
 
 	dbm "github.com/dashpay/tenderdash/libs/db"
+	tmcrypto "github.com/dashpay/tenderdash/proto/tendermint/crypto"
+	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	"github.com/dashpay/tenderdash/types"
 )
 
@@ -509,4 +512,52 @@ func TestReadWitnessRecords(t *testing.T) {
 		require.NotErrorIs(t, err, ErrCorruptRecord)
 		require.PanicsWithError(t, errGetFailed.Error(), func() { bs.LoadWitnessStatus(2) })
 	})
+}
+
+// The Load methods that read parts panic with the messages they always had: on
+// a record that does not unmarshal, on one that is not a valid part, and on a
+// failed database read.
+func TestLoadPartPanicMessages(t *testing.T) {
+	block, parts, seen, witnessParts, _ := witnessBlock(t, 2)
+	notProto := []byte("Tendermint")
+	unmarshalErr := proto.Unmarshal(notProto, new(tmproto.Part))
+	require.Error(t, unmarshalErr)
+	invalid := &tmproto.Part{Bytes: []byte("x"), Proof: tmcrypto.Proof{Total: -1}}
+	_, partErr := types.PartFromProto(invalid)
+	require.Error(t, partErr)
+	notPart, err := proto.Marshal(invalid)
+	require.NoError(t, err)
+
+	for _, load := range []struct {
+		name string
+		key  []byte
+		call func(*BlockStore)
+	}{
+		{"LoadWitnessData", witnessPartKey(2, 1), func(bs *BlockStore) { bs.LoadWitnessData(2) }},
+		{"LoadWitnessPart", witnessPartKey(2, 1), func(bs *BlockStore) { bs.LoadWitnessPart(2, 1) }},
+		{"LoadBlockPart", blockPartKey(2, 0), func(bs *BlockStore) { bs.LoadBlockPart(2, 0) }},
+	} {
+		newStore := func(t *testing.T) (*BlockStore, dbm.DB) {
+			t.Helper()
+			db := dbm.NewMemDB()
+			bs := NewBlockStore(db)
+			require.NoError(t, bs.SaveBlockWithWitness(block, parts, seen, witnessParts, WitnessStatusValidated))
+			return bs, db
+		}
+		t.Run(load.name+", not a proto part", func(t *testing.T) {
+			bs, db := newStore(t)
+			require.NoError(t, db.Set(load.key, notProto))
+			require.PanicsWithError(t, "unmarshal to tmproto.Part failed: "+unmarshalErr.Error(), func() { load.call(bs) })
+		})
+		t.Run(load.name+", not a valid part", func(t *testing.T) {
+			bs, db := newStore(t)
+			require.NoError(t, db.Set(load.key, notPart))
+			require.PanicsWithError(t, "error reading block part: "+partErr.Error(), func() { load.call(bs) })
+		})
+		t.Run(load.name+", read error", func(t *testing.T) {
+			_, db := newStore(t)
+			bs := NewBlockStore(getFailingDB{DB: db, fail: map[string]bool{string(load.key): true}})
+			require.PanicsWithError(t, errGetFailed.Error(), func() { load.call(bs) })
+		})
+	}
 }
