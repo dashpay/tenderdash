@@ -107,8 +107,10 @@ the forgery today, because the full-node `ConsensusHash` check
 ([`internal/state/validation.go:40`](../../internal/state/validation.go)) also
 covers only that subset. A network-wide safety impact requires many nodes or validators
 to sync from the same malicious source, such as a widely used public RPC
-endpoint. With the full commitment, state sync rejects forged parameters at
-bootstrap.
+endpoint. State sync is unsupported in Tenderdash for Dash Platform, and this
+specification does not require state sync to authenticate parameters (see
+[Light verification and history](#light-verification-and-history)); the full
+commitment gives full nodes and light clients a hash that covers every value.
 
 ## Consensus version selects the hash rule
 
@@ -145,7 +147,7 @@ Validation MUST add two checks that do not exist today:
 1. **Known versions only.** `ValidateConsensusParams`
    ([`types/params.go:354`](../../types/params.go)) does not range-check
    `Version.ConsensusVersion`. It MUST reject values outside the defined enum,
-   including negative values, for genesis, InitChain, updates and state sync.
+   including negative values, for genesis, InitChain and updates.
 2. **Never decrease.** Where an ABCI update is merged and validated
    ([`internal/state/current_round_state.go:172`](../../internal/state/current_round_state.go)),
    reject any candidate whose consensus version is lower than the current one.
@@ -374,24 +376,23 @@ unchanged hashes.
 Persist the selected current and next states atomically with their normal block
 application state; restart and replay MUST recover the original transition.
 
-## State sync, light verification and history
+## Light verification and history
 
-Both RPC and P2P state providers MUST select the hash rule from the candidate's
-consensus version, verify the result against the signed header hash, and reject
-mismatches or unknown versions before installing state. A peer's claimed version
-is authenticated only by reproducing the signed hash under the rule it selects. Authenticate the snapshot at the
-height whose `ConsensusHash` is used; if using a prior header's `NextConsensusHash`,
-bind it to the successor height. Do not infer authenticity from structural
-validation, a claimed response height or a claimed version of 3 or higher.
+State sync is unsupported in Tenderdash for Dash Platform and out of scope of this
+specification: nothing here requires the state providers to authenticate
+parameters, and a node that uses state sync gets no guarantee from the full
+commitment.
 
-For FULL, allow legitimate threshold updates only after complete-hash verification;
-do not keep the legacy genesis pin as a substitute for that authentication.
-Bootstrap may require different parameter snapshots for `LastValidators` and
-`Validators`: bind each validator set to its own height's signed parameters rather
-than applying one current threshold to both. Preserve Dash Core quorum membership,
-key and quorum-hash verification; `ValidatorSet.Hash` alone does not commit every
-member or a voting-power override. Never trust remote quorum/threshold data merely
-because it accompanies an application snapshot.
+A light client or other verifier that checks parameters MUST select the hash rule
+from the consensus version of the signed header, verify the parameters against
+that header's hash, and reject mismatches or unknown versions. A claimed version is
+authenticated only by reproducing the signed hash under the rule it selects.
+Authenticate parameters at the height whose `ConsensusHash` is used; if using a
+prior header's `NextConsensusHash`, bind it to the successor height. Do not infer
+authenticity from structural validation, a claimed response height or a claimed
+version of 3 or higher. Preserve Dash Core quorum membership, key and quorum-hash
+verification; `ValidatorSet.Hash` alone does not commit every member or a
+voting-power override.
 
 For LEGACY history, retain existing genesis-threshold and quorum-binding defenses;
 FULL is not a reason to weaken verification of old blocks. Keep each historical
@@ -469,14 +470,10 @@ The following remain for the implementation:
    [`node/setup.go:447`](../../node/setup.go) for seeds, which have no application
    and report 0). Peer compatibility checks only the block version
    ([`types/node_info.go:148`](../../types/node_info.go)).
-3. **State sync.** `verifyApp`
-   ([`internal/statesync/syncer.go:697`](../../internal/statesync/syncer.go)) MUST
-   require `ResponseInfo.app_version >= Header.Version.App` of the trusted header
-   at the snapshot height + 1 instead of equality; the state provider copies that
-   header's version into `State.Version`
-   ([`internal/statesync/stateprovider.go:177`](../../internal/statesync/stateprovider.go)).
-   Applications may report their latest supported protocol version in Info, as
-   Dash Platform does.
+
+State sync's own application-version check (`verifyApp`) is not part of this
+work: state sync is unsupported (see
+[Light verification and history](#light-verification-and-history)).
 
 ## Integration and implementation sequence
 
@@ -517,10 +514,9 @@ The following remain for the implementation:
    (the activating update included) it keeps it. `valsetUpdate` keeps the copied threshold when the merged value is
    unset ([`internal/state/current_round_state.go:329`](../../internal/state/current_round_state.go),
    `:346`); derive it from the merged parameters.
-4. Update persisted-state conversions, replay and startup handling. Update both
-   `internal/statesync/stateprovider.go` providers, `verifyConsensusParams`,
-   `applyVotingPowerThreshold` and P2P parameter-response conversion. Audit RPC,
-   light-client and SDK consumers for consensus-version transport and height binding.
+4. Update persisted-state conversions, replay and startup handling. Audit RPC,
+   light-client and SDK consumers for consensus-version transport and height
+   binding. State sync providers are out of scope.
 5. Publish cross-language vectors and run the tests below. Coordinate an explicit
    H, deploy before H-1, exercise mixed-version rejection on a test network, and
    permit activation only after all blockers and acceptance tests pass.
@@ -533,8 +529,8 @@ The following remain for the implementation:
 | Updates | Different patches reaching the same state hash equally; omitted groups/durations retain values only after activation; invalid values, unknown consensus versions, unsupported fields and any consensus-version decrease, including a present version group with 0, fail closed. |
 | Transition | Complete H-1 proposal accepted, incomplete transition rejected; current/next hashes at H-2/H-1/H agree across proposer, validators, stored state and RPC. With unchanged members, an update (activating or later) with an absent threshold keeps a positive override, `0` clears it and resets the derived threshold, and a positive value replaces it; an update without a validator group keeps it. Below version 3, a present validator group with an absent threshold still clears the override. Complete genesis at consensus version 3 works. An InitChain response raising the version from below 3 is checked for completeness on its own: complete accepted (an absent threshold keeps the genesis value), missing group or duration rejected; a response lowering the version of a version 3 genesis rejected. |
 | Encoding | Cross-language bytes and hashes for valid complete snapshots, zero-value omission, threshold presence, `max_gas = -1`, list order, UTF-8 and duration boundaries; reject duplicate/unknown fields and nonminimal encodings. |
-| Authentication | Substitute each previously unhashed field in RPC/P2P responses; correlate response height and signed header; require per-height thresholds when validator sets cross an update. |
-| Application version | Proposal with zero `app_version` rejected; committed and rolled-back state follow the header app version; legacy hashes unchanged; field 1 from an old application and in genesis JSON ignored; state sync accepts Info above the header version and rejects below. |
+| Authentication | Substitute each previously unhashed field in RPC responses that a light client verifies; correlate response height and signed header. State sync is not tested: it is unsupported. |
+| Application version | Proposal with zero `app_version` rejected; committed and rolled-back state follow the header app version; legacy hashes unchanged; field 1 from an old application and in genesis JSON ignored. |
 | Recovery | Replay and restart before/at/after H; historical signature/block-ID vectors unchanged; persisted consensus version and optional threshold survive round trips. |
 | Quorum and policy | Retain Core-backed membership/key binding and all legacy trust defenses; authenticate FULL mutable thresholds without genesis pinning; do not claim raised-threshold signer-count attestation. |
 
