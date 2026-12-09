@@ -761,3 +761,62 @@ func TestReactorCatchesUpCommittedHeightWithSidecar(t *testing.T) {
 	}
 	requireStoredSidecars(t, states[nodes-1], heights)
 }
+
+// A receiver checks a witness part against the consensus version of its own
+// height, so a node on the last height before activation refuses a part for
+// the next one as unrecognized. Gossip therefore sends a peer witness parts
+// only for the height it announced, from this node's round or from the store,
+// never for a later height.
+func TestWitnessPartsOnlyForThePeersHeight(t *testing.T) {
+	ctx := context.Background()
+	f := newWitnessGossipFixture(t)
+	const ours = int64(10)
+	meta := &types.BlockMeta{BlockID: types.BlockID{Hash: bytes.Repeat([]byte{0x11}, 32), PartSetHeader: f.parts.Header()}}
+	testCases := []struct {
+		name       string
+		peerHeight int64
+		// stored is the sidecar the store holds at the peer's height, if any.
+		stored *types.PartSet
+		sent   bool
+	}{
+		{name: "a peer on the last height before activation", peerHeight: ours - 1},
+		{name: "a peer at a stored height with a sidecar", peerHeight: ours - 1, stored: f.witness, sent: true},
+		{name: "a peer at this node's height", peerHeight: ours, sent: true},
+		{name: "a peer ahead of this node", peerHeight: ours + 1},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			// The peer collects the very sidecar this node holds for its round.
+			ps := f.peer(f.validator, tc.peerHeight, 0, f.witness.Header())
+			ps.UpdateRoundState(func(prs *cstypes.PeerRoundState) { prs.HasCommit = true })
+			blockStore := statemocks.NewBlockStore(t)
+			blockStore.On("Base").Return(int64(1)).Maybe()
+			blockStore.On("LoadBlockMeta", tc.peerHeight).Return(meta).Maybe()
+			blockStore.On("LoadWitnessPart", tc.peerHeight, mock.Anything).Return(func(_ int64, index int) *types.Part {
+				if tc.stored == nil {
+					return nil
+				}
+				return tc.stored.GetPart(index)
+			}).Maybe()
+			gossiper, sent := newRecordingGossiper(ps, blockStore)
+			stateData := f.stateData(cstypes.RoundState{ProposalBlockParts: f.parts, ProposalWitness: f.held(cstypes.WitnessValid)})
+			require.Equal(t, ours, stateData.Height)
+			handler := dataGossipHandler(ps, log.NewNopLogger(), blockStore, gossiper)
+			for range f.witness.Total() {
+				handler(ctx, stateData)
+			}
+			witnessParts := 0
+			for _, msg := range *sent {
+				if wp, ok := msg.(*tmcons.WitnessPart); ok {
+					witnessParts++
+					require.Equal(t, tc.peerHeight, wp.Height, "a part for a height the peer did not announce")
+				}
+			}
+			if tc.sent {
+				require.Equal(t, int(f.witness.Total()), witnessParts)
+			} else {
+				require.Zero(t, witnessParts)
+			}
+		})
+	}
+}
