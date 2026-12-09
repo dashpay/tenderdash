@@ -80,8 +80,12 @@ func (candidate *CurrentRoundState) UpdateBlock(target *types.Block) error {
 	}
 	target.AppHash = candidate.AppHash
 	target.ResultsHash = candidate.ResultsHash
+	nextConsensusHash, err := candidate.NextConsensusParams.Hash()
+	if err != nil {
+		return fmt.Errorf("next consensus params hash: %w", err)
+	}
 	target.NextValidatorsHash = candidate.NextValidators.Hash()
-	target.NextConsensusHash = candidate.NextConsensusParams.HashConsensusParams()
+	target.NextConsensusHash = nextConsensusHash
 	target.CoreChainLock = candidate.CoreChainLock
 	if candidate.CoreChainLock != nil {
 		target.CoreChainLockedHeight = candidate.CoreChainLock.CoreBlockHeight
