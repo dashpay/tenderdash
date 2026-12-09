@@ -54,6 +54,11 @@ func proposalWitnesses(block *types.Block, w BlockWitnesses, params types.Consen
 		return proposalWitnessFields{}, fmt.Errorf("witness parts %v do not match the block's witness part set header %v",
 			w.Parts.Header(), *header)
 	}
+	for i := range int(w.Parts.Total()) {
+		if err := types.ValidateWitnessPartLength(*header, w.Parts.GetPart(i)); err != nil {
+			return proposalWitnessFields{}, ErrInvalidBlock{err}
+		}
+	}
 	sidecar, err := io.ReadAll(w.Parts.GetReader())
 	if err != nil {
 		return proposalWitnessFields{}, fmt.Errorf("read witness sidecar: %w", err)
