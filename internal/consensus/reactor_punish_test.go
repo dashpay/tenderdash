@@ -73,6 +73,20 @@ func TestHandleMessage_UnrecognizedPayload_IsNotInvalidData(t *testing.T) {
 		"an unknown payload type must not be punished as invalid data: that is what version skew looks like")
 }
 
+// A witness part arrives on the data channel, but this build handles none yet:
+// it is refused as unrecognized, as earlier releases refuse it.
+func TestHandleMessage_WitnessPart_IsUnrecognized(t *testing.T) {
+	r := &Reactor{logger: log.NewNopLogger()}
+	envelope := &p2p.Envelope{
+		ChannelID: p2p.ConsensusDataChannel,
+		Message:   &tmcons.WitnessPart{Height: 1},
+	}
+
+	err := r.handleMessage(context.Background(), envelope, channelBundle{})
+	require.ErrorIs(t, err, p2p.ErrUnrecognizedMessage)
+	require.NotErrorIs(t, err, p2p.ErrInvalidData)
+}
+
 func TestMissingVoteWire_ClassifiedAndEvicted(t *testing.T) {
 	var wire p2pproto.Envelope
 	require.NoError(t, proto.Unmarshal([]byte{0xca, 0x01, 0x00}, &wire))
