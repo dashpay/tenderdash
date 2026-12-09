@@ -282,8 +282,9 @@ The specification of the full parameter commitment calls these two heights
      value; a present block, evidence, version or ABCI group replaces the
      whole group, so a block group without the witness parameters sets both
      to zero; a present validator group replaces `pub_key_types`, and its
-     `voting_power_threshold` is merged by presence as the full commitment
-     defines (absent keeps the previous value, `0` clears it); synchrony
+     `voting_power_threshold` is merged by presence from consensus version 3
+     on, as the full commitment defines (absent keeps the previous value, `0`
+     clears it); synchrony
      and timeout are taken one duration field at a time, and the proposer
      liveness pair as a pair. A response that raises the consensus version to 3
      or higher is treated as an activation update: it names every duration,
