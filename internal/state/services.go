@@ -58,6 +58,9 @@ type BlockStore interface {
 	// WitnessBase returns the lowest height from which the store holds the
 	// sidecar of every block that has one; ok is false when it holds no full block.
 	WitnessBase() (base int64, ok bool)
+	// LoadWitnessStatus returns the witness status recorded for the block at
+	// height, or WitnessStatusNone.
+	LoadWitnessStatus(height int64) types.WitnessStatus
 }
 
 //-----------------------------------------------------------------------------
