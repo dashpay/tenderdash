@@ -6,9 +6,11 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/cosmos/gogoproto/proto"
 	"github.com/stretchr/testify/require"
 
 	dbm "github.com/dashpay/tenderdash/libs/db"
+	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	"github.com/dashpay/tenderdash/types"
 )
 
@@ -75,7 +77,16 @@ func TestSaveBlockWithWitnessRoundTrip(t *testing.T) {
 		loaded := store.LoadBlock(2)
 		require.NotNil(t, loaded)
 		require.Equal(t, validated.Hash(), loaded.Hash())
-		require.Equal(t, witnessParts2.Header(), *loaded.WitnessPartSetHeader)
+		// BlockFromProto skips the commitment until activation; the stored bytes keep it.
+		var stored []byte
+		for i := 0; i < int(parts2.Total()); i++ {
+			stored = append(stored, store.LoadBlockPart(2, i).Bytes...)
+		}
+		pbb := new(tmproto.Block)
+		require.NoError(t, proto.Unmarshal(stored, pbb))
+		require.NotNil(t, pbb.WitnessPartSetHeader)
+		header2 := witnessParts2.Header()
+		require.Equal(t, header2.ToProto(), *pbb.WitnessPartSetHeader)
 
 		require.Equal(t, WitnessStatusOmitted, store.LoadWitnessStatus(3))
 		require.Nil(t, store.LoadWitnessData(3))
