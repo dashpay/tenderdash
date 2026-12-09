@@ -104,7 +104,7 @@ func proposeAs(
 	}
 	parts, err := block.MakePartSet(types.BlockPartSizeBytes)
 	require.NoError(t, err)
-	proposal := types.NewProposal(block.Height, block.CoreChainLockedHeight, round, -1, block.BlockID(parts), block.Header.Time)
+	proposal := types.NewProposal(block.Height, block.CoreChainLockedHeight, round, -1, block.BlockID(parts), block.Time)
 	signProposalAs(ctx, t, cs, vs, proposal)
 	return proposal, block, parts
 }

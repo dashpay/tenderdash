@@ -144,6 +144,14 @@ func (c *EnterPrecommitAction) Execute(ctx context.Context, stateEvent StateEven
 		return nil
 	}
 
+	// A block is locked and precommitted only with its valid sidecar.
+	if proposalMatches && !sidecarReady(&stateData.RoundState) {
+		logger.Debug("precommit step: +2/3 prevoted the proposal block, but its witness sidecar is not held and valid; precommitting nil",
+			"hash", blockID.Hash)
+		c.voteSigner.signAddVote(ctx, stateData, tmproto.PrecommitType, types.BlockID{})
+		return nil
+	}
+
 	// If greater than 2/3 of the voting power on the network prevoted for the
 	// proposed block, lock on it -- or, if already locked on it, update the
 	// locked round -- and precommit it.

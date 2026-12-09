@@ -196,10 +196,10 @@ func (s *StateData) isValidator(proTxHash types.ProTxHash) bool {
 	return s.state.Validators.HasProTxHash(proTxHash)
 }
 
-// Returns true if the proposal block is complete &&
-// (if POLRound was proposed, we have +2/3 prevotes from there).
+// Returns true if the proposal block is complete, with its valid sidecar if it
+// has one, && (if POLRound was proposed, we have +2/3 prevotes from there).
 func (s *StateData) isProposalComplete() bool {
-	if s.Proposal == nil || s.ProposalBlock == nil {
+	if s.Proposal == nil || s.ProposalBlock == nil || !sidecarReady(&s.RoundState) {
 		return false
 	}
 	// we have the proposal. if there's a POLRound,
@@ -551,7 +551,7 @@ func (s *StateData) readyToApplyCommit(
 	// A Proposal attests which block the round is collecting, not that it has
 	// arrived, so first check whether the block is held. The caller then checks
 	// every BlockID field against that block before processing it.
-	if s.holdsProposalBlock(commit.BlockID) {
+	if s.holdsProposalBlock(commit.BlockID) && sidecarReady(&s.RoundState) {
 		return true, nil
 	}
 
@@ -576,6 +576,7 @@ func (s *StateData) readyToApplyCommit(
 func (s *StateData) adoptCommit(commit *types.Commit) {
 	s.retargetTo(commit.BlockID, retargetOnParkCommit)
 	s.Commit = commit
+	s.haltOnInvalidCommittedBlock()
 }
 
 func (s *StateData) verifyCommitSignatures(
@@ -637,6 +638,7 @@ func (s *StateData) retargetTo(blockID types.BlockID, reason retargetReason) {
 		s.ProposalBlockParts = types.NewPartSetFromHeader(blockID.PartSetHeader)
 	} else if !s.ProposalBlockHasID(blockID) {
 		s.ProposalBlock = nil
+		s.ProposalWitness = nil
 	}
 }
 
@@ -768,6 +770,9 @@ func (s *StateData) isValidForPrevote() error {
 	}
 	if s.Proposal == nil {
 		return errPrevoteProposalNil
+	}
+	if _, err := blockWitnesses(&s.RoundState); err != nil {
+		return err
 	}
 	if !s.Proposal.Timestamp.Equal(s.ProposalBlock.Header.Time) {
 		return errPrevoteTimestampNotEqual

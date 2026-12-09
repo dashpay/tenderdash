@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"testing"
 	"time"
 
@@ -83,6 +84,8 @@ type witnessHarness struct {
 	t   *testing.T
 	ctx context.Context
 	cs  *State
+	app *recordingApp
+	vss []*validatorStub
 	// genesis is the state the node started from, before its proposer
 	// selection moved the validators' priorities.
 	genesis sm.State
@@ -92,27 +95,68 @@ type witnessHarness struct {
 	round   int32
 }
 
-func newWitnessHarness(ctx context.Context, t *testing.T) *witnessHarness {
+// recordingApp is the test application. It records the ProcessProposal
+// requests it receives and can reject every block.
+type recordingApp struct {
+	*kvstore.Application
+	mtx       sync.Mutex
+	processed []*abci.RequestProcessProposal
+	reject    bool
+}
+
+func (a *recordingApp) ProcessProposal(
+	ctx context.Context,
+	req *abci.RequestProcessProposal,
+) (*abci.ResponseProcessProposal, error) {
+	a.mtx.Lock()
+	a.processed = append(a.processed, req)
+	reject := a.reject
+	a.mtx.Unlock()
+	if reject {
+		return &abci.ResponseProcessProposal{Status: abci.ResponseProcessProposal_REJECT}, nil
+	}
+	return a.Application.ProcessProposal(ctx, req)
+}
+
+func (a *recordingApp) requests() []*abci.RequestProcessProposal {
+	a.mtx.Lock()
+	defer a.mtx.Unlock()
+	return append([]*abci.RequestProcessProposal(nil), a.processed...)
+}
+
+// newWitnessNode is a node of a CONSENSUS_VERSION_3 chain of validators
+// validators that allows witnesses, not started. Its application adds an
+// envelope to every block it builds, and the second validator proposes round 1.
+func newWitnessNode(ctx context.Context, t *testing.T, validators int) (*State, []*validatorStub, *recordingApp, sm.State) {
 	t.Helper()
 	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
-	app, err := kvstore.NewMemoryApp(kvstore.WithPrepareTxsFunc(prepareWithEnvelope(testWitnessSize)),
+	kv, err := kvstore.NewMemoryApp(kvstore.WithPrepareTxsFunc(prepareWithEnvelope(testWitnessSize)),
 		kvstore.WithDuplicateRequestDetection(false))
 	require.NoError(t, err)
+	app := &recordingApp{Application: kv}
 	cs, vss := makeState(ctx, t, makeStateArgs{
-		validators:      2,
+		validators:      validators,
 		application:     app,
 		consensusParams: factory.ConsensusParams(version3Params),
 	})
 	allowWitnesses(t, cs)
 	genesis := cs.GetStateData().state.Copy()
 	cs.config.DontAutoPropose = true
+	incrementRound(vss[1:]...)
+	return cs, vss, app, genesis
+}
+
+func newWitnessHarness(ctx context.Context, t *testing.T) *witnessHarness {
+	t.Helper()
+	cs, vss, app, genesis := newWitnessNode(ctx, t, 2)
 	wal := &recordingWAL{}
 	cs.wal = wal
-	incrementRound(vss[1:]...)
 	h := &witnessHarness{
 		t:       t,
 		ctx:     dash.ContextWithProTxHash(ctx, cs.privValidator.ProTxHash),
 		cs:      cs,
+		app:     app,
+		vss:     vss,
 		genesis: genesis,
 		vs2:     vss[1],
 		wal:     wal,
@@ -132,16 +176,31 @@ type proposal struct {
 	witnessParts *types.PartSet
 }
 
-// propose builds the second validator's proposal for the harness's round. It
-// lets mutate change the block, then the proposal, before either is cut or
-// signed; the proposal names the block's witness part set header.
+// propose builds the second validator's proposal for the harness's round.
 func (h *witnessHarness) propose(mutateBlock func(*types.Block), mutateProposal func(*types.Proposal)) proposal {
-	t := h.t
+	h.t.Helper()
+	return buildProposal(h.ctx, h.t, h.cs, &h.sd.RoundState, h.vs2, h.round, mutateBlock, mutateProposal)
+}
+
+// buildProposal builds vs's proposal for round from the next block of cs at
+// rs. It lets mutateBlock change the block, then mutateProposal the proposal,
+// before either is cut or signed; the proposal names the block's witness part
+// set header.
+func buildProposal(
+	ctx context.Context,
+	t *testing.T,
+	cs *State,
+	rs *cstypes.RoundState,
+	vs *validatorStub,
+	round int32,
+	mutateBlock func(*types.Block),
+	mutateProposal func(*types.Proposal),
+) proposal {
 	t.Helper()
-	block, witnessParts, err := h.cs.blockExecutor.create(h.ctx, &h.sd.RoundState, h.round)
+	block, witnessParts, err := cs.blockExecutor.create(ctx, rs, round)
 	require.NoError(t, err)
 	require.NotNil(t, witnessParts, "the test application adds an envelope")
-	proTxHash, err := h.vs2.GetProTxHash(h.ctx)
+	proTxHash, err := vs.GetProTxHash(ctx)
 	require.NoError(t, err)
 	block.ProposerProTxHash = proTxHash
 	if mutateBlock != nil {
@@ -149,12 +208,12 @@ func (h *witnessHarness) propose(mutateBlock func(*types.Block), mutateProposal 
 	}
 	parts, err := block.MakePartSet(types.BlockPartSizeBytes)
 	require.NoError(t, err)
-	p := types.NewProposal(block.Height, block.CoreChainLockedHeight, h.round, -1, block.BlockID(parts), block.Header.Time)
+	p := types.NewProposal(block.Height, block.CoreChainLockedHeight, round, -1, block.BlockID(parts), block.Time)
 	p.WitnessPartSetHeader = block.WitnessPartSetHeader
 	if mutateProposal != nil {
 		mutateProposal(p)
 	}
-	signProposalAs(h.ctx, t, h.cs, h.vs2, p)
+	signProposalAs(ctx, t, cs, vs, p)
 	return proposal{proposal: p, block: block, parts: parts, witnessParts: witnessParts}
 }
 
@@ -248,7 +307,7 @@ func TestWitnessPartMessageProto(t *testing.T) {
 }
 
 // From CONSENSUS_VERSION_3 a node reads the witness fields of proposals and
-// blocks, logs them, and recognises witness parts.
+// blocks, logs them, and recognizes witness parts.
 func TestWitnessFieldsReadFromActivation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -402,7 +461,7 @@ func TestWitnessPartReceipt(t *testing.T) {
 	// holds, and the first part already breaks the fixed cut.
 	nonCanonical := func(t *testing.T, p proposal) *types.PartSet {
 		t.Helper()
-		sidecar := types.WitnessData(witnessesOf(t, p.block, p.witnessParts)).Encode()
+		sidecar := witnessesOf(t, p.block, p.witnessParts).Encode()
 		cut := types.NewPartSetFromData(sidecar, 40000)
 		require.Equal(t, uint32(2), cut.Total())
 		return cut

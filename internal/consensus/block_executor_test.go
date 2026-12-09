@@ -306,6 +306,10 @@ func (suite *BlockExecutorTestSuite) TestProcessExactBlock() {
 			suite.Require().NoError(err)
 			suite.Require().False(block.BlockID(parts).Equals(replacement.BlockID(replacementParts)))
 			rs.ProposalBlock, rs.ProposalBlockParts = replacement, replacementParts
+			if header := replacement.WitnessPartSetHeader; header != nil {
+				rs.ProposalWitness = &cstypes.BlockWitness{Header: *header, Parts: types.NewPartSetFromHeader(*header),
+					Verdict: cstypes.WitnessValid, FromBlock: true}
+			}
 			suite.Require().False(processedFor(&rs, 0), "equal execution outputs do not identify the processed proposal")
 			suite.mockBlockExec.On("ProcessProposal", ctx, replacement, mock.Anything, int32(0), sm.State{}, true, types.VerifiedCommit{}).Once().Return(crs, nil)
 			suite.Require().NoError(suite.blockExec.ensureProcess(ctx, &rs, 0))

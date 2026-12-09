@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	sm "github.com/dashpay/tenderdash/internal/state"
+	"github.com/dashpay/tenderdash/internal/store"
 	"github.com/dashpay/tenderdash/libs/log"
 	"github.com/dashpay/tenderdash/types"
 )
@@ -57,13 +58,20 @@ func (c *ApplyCommitAction) Execute(ctx context.Context, stateEvent StateEvent) 
 			return errors.New("cannot apply commit without its proposal block")
 		}
 	}
+	if !sidecarReady(&stateData.RoundState) {
+		return errors.New("cannot apply commit without the valid witness sidecar of its block")
+	}
 
 	c.blockExec.mustEnsureProcess(ctx, &stateData.RoundState, round)
 	c.blockExec.mustValidate(ctx, stateData)
 
-	// Save to blockStore
+	// Save to blockStore, together with the sidecar the block was processed with.
 	if commit != nil {
-		c.blockStore.SaveBlock(block, blockParts, commit)
+		if w := stateData.proposalWitnessFor(); w != nil {
+			c.saveBlockWithWitness(block, blockParts, commit, w.Parts)
+		} else {
+			c.blockStore.SaveBlock(block, blockParts, commit)
+		}
 	}
 
 	// Write EndHeightMessage{} for this height, implying that the blockstore
@@ -130,6 +138,40 @@ func (c *ApplyCommitAction) Execute(ctx context.Context, stateEvent StateEvent) 
 	// * c.Step is now cstypes.RoundStepNewHeight
 	// * c.StartTime is set to when we will start round0.
 	return nil
+}
+
+// sidecarStore saves a block with its sidecar and witness status in one
+// atomic write.
+type sidecarStore interface {
+	SaveBlockWithWitness(
+		block *types.Block,
+		blockParts *types.PartSet,
+		seenCommit *types.Commit,
+		witnessParts *types.PartSet,
+		status store.WitnessStatus,
+	) error
+}
+
+var _ sidecarStore = (*store.BlockStore)(nil)
+
+// saveBlockWithWitness saves a block that this node processed with its valid
+// sidecar. Like a failed WAL write, a failure stops the node: the height is
+// not applied without them.
+func (c *ApplyCommitAction) saveBlockWithWitness(
+	block *types.Block,
+	blockParts *types.PartSet,
+	commit *types.Commit,
+	witnessParts *types.PartSet,
+) {
+	s, ok := c.blockStore.(sidecarStore)
+	if !ok {
+		panic(fmt.Errorf("block store %T cannot save the witness sidecar of block %X at height %d",
+			c.blockStore, block.Hash(), block.Height))
+	}
+	if err := s.SaveBlockWithWitness(block, blockParts, commit, witnessParts, store.WitnessStatusValidated); err != nil {
+		panic(fmt.Errorf("failed to save block %X at height %d with its witness sidecar: %w; check your file system and restart the node",
+			block.Hash(), block.Height, err))
+	}
 }
 
 func (c *ApplyCommitAction) RecordMetrics(stateData *StateData, height int64, block *types.Block, lastBlockMeta *types.BlockMeta) {
