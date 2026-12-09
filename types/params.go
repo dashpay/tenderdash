@@ -133,6 +133,12 @@ func (v VersionParams) FullCommitmentEnabled() bool {
 	return v.ConsensusVersion >= int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
 }
 
+// SegregatedWitnessEnabled reports whether the segregated witness rules, which
+// CONSENSUS_VERSION_3 introduced, apply.
+func (v VersionParams) SegregatedWitnessEnabled() bool {
+	return v.ConsensusVersion >= int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+}
+
 // ProposerLivenessEnabled reports whether the proposer of a round that waits for
 // transactions sends heartbeats, which CONSENSUS_VERSION_2 introduced.
 func (v VersionParams) ProposerLivenessEnabled() bool {
@@ -403,6 +409,12 @@ func (params *ConsensusParams) Complete() {
 
 func (params ConsensusParams) IsZero() bool {
 	return params.Equals(&ConsensusParams{})
+}
+
+// WitnessesAllowed reports whether blocks may have witness sidecars: the
+// segregated witness rules apply and MaxWitnessBytes is positive.
+func (params ConsensusParams) WitnessesAllowed() bool {
+	return params.Version.SegregatedWitnessEnabled() && params.Block.MaxWitnessBytes > 0
 }
 
 // Validate validates the ConsensusParams to ensure all values are within their

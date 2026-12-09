@@ -582,7 +582,7 @@ func TestBlockMaxDataBytes(t *testing.T) {
 
 	for i, tc := range testCases {
 		t.Run(fmt.Sprintf("%d:%d_%d", i, tc.maxBytes, tc.evidenceBytes), func(t *testing.T) {
-			maxDataBytes, err := MaxDataBytes(tc.maxBytes, tc.lastCommit, tc.evidenceBytes)
+			maxDataBytes, err := MaxDataBytes(tc.maxBytes, tc.lastCommit, tc.evidenceBytes, 0)
 			if tc.expectError {
 				assert.Error(t, err, "#%+v, %d", tc, maxDataBytes)
 			} else {
