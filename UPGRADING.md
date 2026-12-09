@@ -128,6 +128,23 @@ In Go, the mempool returns `types.ErrTxAlreadyCommitted`, which wraps
 **Before you upgrade:** clients that treat -32000 as "this transaction is
 already known" must also handle -32006.
 
+### RPC and mempool: transactions with witnesses
+
+`broadcast_tx`, its deprecated variants and `check_tx` take an optional
+`witness` parameter, which the mempool holds, checks (`RequestCheckTx.witness`)
+and gossips (`Txs.witnesses`) with its transaction. Witnesses are refused until
+the consensus parameters enable segregated witness (consensus version 3 with a
+positive `block.max_witness_bytes`); until then no new field is sent to the
+application or to peers. Pairs refused before `CheckTx` get their own JSON-RPC
+errors: -32007, "Tx malformed", for a witness that does not match its
+envelope; -32008, "Witnesses forbidden", while witnesses are forbidden; and
+-32001, "Tx too large", for a witness above `block.max_witness_bytes`.
+`mempool.max-tx-bytes` limits a transaction and its witness together.
+
+A copy of a transaction that `CheckTx` accepted while another copy was
+installed, or while a block committed it, is answered with -32000 or -32006
+instead of its `CheckTx` result.
+
 ## v2.0.0
 
 ### BREAKING: the `[p2p]` config section is now validated at startup

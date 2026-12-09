@@ -104,6 +104,21 @@ paths:
             type: string
           example: "456"
           description: The transaction
+        - in: query
+          name: witness
+          required: false
+          schema:
+            type: string
+          example: "0x0a0b"
+          description: |
+            The witness of the transaction, for a transaction in the witness
+            envelope of the segregated witness rules. A pair refused before
+            CheckTx is answered with JSON-RPC error -32007, "Tx malformed",
+            when the witness does not match the envelope; -32008, "Witnesses
+            forbidden", while the consensus parameters forbid witnesses; and
+            -32001, "Tx too large", when the witness, with the tag and length
+            of its sidecar entry, exceeds `block.max_witness_bytes`, or the
+            transaction and its witness together exceed `mempool.max-tx-bytes`.
       responses:
         "200":
           description: Empty
@@ -145,6 +160,21 @@ paths:
             type: string
           example: "456"
           description: The transaction
+        - in: query
+          name: witness
+          required: false
+          schema:
+            type: string
+          example: "0x0a0b"
+          description: |
+            The witness of the transaction, for a transaction in the witness
+            envelope of the segregated witness rules. A pair refused before
+            CheckTx is answered with JSON-RPC error -32007, "Tx malformed",
+            when the witness does not match the envelope; -32008, "Witnesses
+            forbidden", while the consensus parameters forbid witnesses; and
+            -32001, "Tx too large", when the witness, with the tag and length
+            of its sidecar entry, exceeds `block.max_witness_bytes`, or the
+            transaction and its witness together exceed `mempool.max-tx-bytes`.
       responses:
         "200":
           description: Empty
@@ -190,6 +220,21 @@ paths:
             type: string
             example: "123"
           description: The transaction
+        - in: query
+          name: witness
+          required: false
+          schema:
+            type: string
+          example: "0x0a0b"
+          description: |
+            The witness of the transaction, for a transaction in the witness
+            envelope of the segregated witness rules. A pair refused before
+            CheckTx is answered with JSON-RPC error -32007, "Tx malformed",
+            when the witness does not match the envelope; -32008, "Witnesses
+            forbidden", while the consensus parameters forbid witnesses; and
+            -32001, "Tx too large", when the witness, with the tag and length
+            of its sidecar entry, exceeds `block.max_witness_bytes`, or the
+            transaction and its witness together exceed `mempool.max-tx-bytes`.
       responses:
         "200":
           description: empty answer
@@ -239,6 +284,21 @@ paths:
             type: string
             example: "785"
           description: The transaction
+        - in: query
+          name: witness
+          required: false
+          schema:
+            type: string
+          example: "0x0a0b"
+          description: |
+            The witness of the transaction, for a transaction in the witness
+            envelope of the segregated witness rules. A pair refused before
+            CheckTx is answered with JSON-RPC error -32007, "Tx malformed",
+            when the witness does not match the envelope; -32008, "Witnesses
+            forbidden", while the consensus parameters forbid witnesses; and
+            -32001, "Tx too large", when the witness, with the tag and length
+            of its sidecar entry, exceeds `block.max_witness_bytes`, or the
+            transaction and its witness together exceed `mempool.max-tx-bytes`.
       responses:
         "200":
           description: empty answer
@@ -270,6 +330,21 @@ paths:
             type: string
             example: "785"
           description: The transaction
+        - in: query
+          name: witness
+          required: false
+          schema:
+            type: string
+          example: "0x0a0b"
+          description: |
+            The witness of the transaction, for a transaction in the witness
+            envelope of the segregated witness rules. A pair refused before
+            CheckTx is answered with JSON-RPC error -32007, "Tx malformed",
+            when the witness does not match the envelope; -32008, "Witnesses
+            forbidden", while the consensus parameters forbid witnesses; and
+            -32001, "Tx too large", when the witness, with the tag and length
+            of its sidecar entry, exceeds `block.max_witness_bytes`, or the
+            transaction and its witness together exceed `mempool.max-tx-bytes`.
       responses:
         "200":
           description: ABCI application's CheckTx response

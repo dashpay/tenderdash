@@ -36,7 +36,8 @@ type RequestBlockByHash struct {
 }
 
 type RequestCheckTx struct {
-	Tx types.Tx `json:"tx"`
+	Tx      types.Tx `json:"tx"`
+	Witness []byte   `json:"witness,omitempty"`
 }
 
 type RequestRemoveTx struct {
@@ -86,7 +87,8 @@ type RequestUnconfirmedTx struct {
 }
 
 type RequestBroadcastTx struct {
-	Tx types.Tx `json:"tx"`
+	Tx      types.Tx `json:"tx"`
+	Witness []byte   `json:"witness,omitempty"`
 }
 
 type RequestABCIQuery struct {
