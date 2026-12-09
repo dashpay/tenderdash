@@ -74,7 +74,7 @@ type SubscribeArgs struct {
 // the registered query.
 type UnsubscribeArgs struct {
 	Subscriber string       // subscriber ID chosen by the client (required)
-	ID         string       // subscription ID (assigned by the server)
+	ID         string       // subscription ID (assigned by the server); with Query, narrows the removal to it
 	Query      *query.Query // the query registered with the subscription
 }
 
@@ -249,6 +249,9 @@ func (s *Server) Unsubscribe(_ctx context.Context, args UnsubscribeArgs) error {
 		evict = s.subs.index.findClientID(args.Subscriber)
 		if args.Query != nil {
 			evict = evict.withQuery(args.Query.String())
+			if args.ID != "" {
+				evict = evict.withSubID(args.ID)
+			}
 		}
 	} else {
 		evict = s.subs.index.findQuery(args.Query.String())
