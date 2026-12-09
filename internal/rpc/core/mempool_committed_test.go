@@ -117,7 +117,8 @@ func TestBroadcastTxIndexedDuplicate(t *testing.T) {
 			res, err := env.BroadcastTx(t.Context(), &coretypes.RequestBroadcastTx{Tx: fresh})
 			require.NoError(t, err)
 			require.Equal(t, abci.CodeTypeOK, res.Code)
-			require.Equal(t, types.Txs{fresh}, mp.ReapMaxTxs(-1))
+			held, _ := mp.ReapMaxTxsWithWitnesses(-1)
+			require.Equal(t, types.Txs{fresh}, held)
 		})
 	}
 }
@@ -145,7 +146,8 @@ func TestBroadcastTxIndexUnavailable(t *testing.T) {
 			} else {
 				require.NoError(t, err)
 			}
-			require.Equal(t, types.Txs{tx}, mp.ReapMaxTxs(-1))
+			held, _ := mp.ReapMaxTxsWithWitnesses(-1)
+			require.Equal(t, types.Txs{tx}, held)
 		})
 	}
 }

@@ -292,59 +292,6 @@ func (_c *Mempool_FlushAppConn_Call) RunAndReturn(run func(context1 context.Cont
 	return _c
 }
 
-// GetTxByHash provides a mock function for the type Mempool
-func (_mock *Mempool) GetTxByHash(txHash types.TxKey) types.Tx {
-	ret := _mock.Called(txHash)
-
-	if len(ret) == 0 {
-		panic("no return value specified for GetTxByHash")
-	}
-
-	var r0 types.Tx
-	if returnFunc, ok := ret.Get(0).(func(types.TxKey) types.Tx); ok {
-		r0 = returnFunc(txHash)
-	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(types.Tx)
-		}
-	}
-	return r0
-}
-
-// Mempool_GetTxByHash_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetTxByHash'
-type Mempool_GetTxByHash_Call struct {
-	*mock.Call
-}
-
-// GetTxByHash is a helper method to define mock.On call
-//   - txHash types.TxKey
-func (_e *Mempool_Expecter) GetTxByHash(txHash any) *Mempool_GetTxByHash_Call {
-	return &Mempool_GetTxByHash_Call{Call: _e.mock.On("GetTxByHash", txHash)}
-}
-
-func (_c *Mempool_GetTxByHash_Call) Run(run func(txHash types.TxKey)) *Mempool_GetTxByHash_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 types.TxKey
-		if args[0] != nil {
-			arg0 = args[0].(types.TxKey)
-		}
-		run(
-			arg0,
-		)
-	})
-	return _c
-}
-
-func (_c *Mempool_GetTxByHash_Call) Return(tx types.Tx) *Mempool_GetTxByHash_Call {
-	_c.Call.Return(tx)
-	return _c
-}
-
-func (_c *Mempool_GetTxByHash_Call) RunAndReturn(run func(txHash types.TxKey) types.Tx) *Mempool_GetTxByHash_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
 // GetTxWithWitnessByHash provides a mock function for the type Mempool
 func (_mock *Mempool) GetTxWithWitnessByHash(txHash types.TxKey) (types.Tx, []byte) {
 	ret := _mock.Called(txHash)
@@ -514,59 +461,6 @@ func (_c *Mempool_ReapMaxBytesMaxGas_Call) Return(txs types.Txs, witnessData typ
 }
 
 func (_c *Mempool_ReapMaxBytesMaxGas_Call) RunAndReturn(run func(maxBytes int64, maxGas int64, maxWitnessBytes int64) (types.Txs, types.WitnessData)) *Mempool_ReapMaxBytesMaxGas_Call {
-	_c.Call.Return(run)
-	return _c
-}
-
-// ReapMaxTxs provides a mock function for the type Mempool
-func (_mock *Mempool) ReapMaxTxs(max int) types.Txs {
-	ret := _mock.Called(max)
-
-	if len(ret) == 0 {
-		panic("no return value specified for ReapMaxTxs")
-	}
-
-	var r0 types.Txs
-	if returnFunc, ok := ret.Get(0).(func(int) types.Txs); ok {
-		r0 = returnFunc(max)
-	} else {
-		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(types.Txs)
-		}
-	}
-	return r0
-}
-
-// Mempool_ReapMaxTxs_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ReapMaxTxs'
-type Mempool_ReapMaxTxs_Call struct {
-	*mock.Call
-}
-
-// ReapMaxTxs is a helper method to define mock.On call
-//   - max int
-func (_e *Mempool_Expecter) ReapMaxTxs(max any) *Mempool_ReapMaxTxs_Call {
-	return &Mempool_ReapMaxTxs_Call{Call: _e.mock.On("ReapMaxTxs", max)}
-}
-
-func (_c *Mempool_ReapMaxTxs_Call) Run(run func(max int)) *Mempool_ReapMaxTxs_Call {
-	_c.Call.Run(func(args mock.Arguments) {
-		var arg0 int
-		if args[0] != nil {
-			arg0 = args[0].(int)
-		}
-		run(
-			arg0,
-		)
-	})
-	return _c
-}
-
-func (_c *Mempool_ReapMaxTxs_Call) Return(txs types.Txs) *Mempool_ReapMaxTxs_Call {
-	_c.Call.Return(txs)
-	return _c
-}
-
-func (_c *Mempool_ReapMaxTxs_Call) RunAndReturn(run func(max int) types.Txs) *Mempool_ReapMaxTxs_Call {
 	_c.Call.Return(run)
 	return _c
 }
