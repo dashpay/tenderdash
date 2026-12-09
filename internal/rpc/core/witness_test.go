@@ -272,9 +272,12 @@ func (c *witnessChain) pruneBelow(t *testing.T, retainHeight int64) {
 // a pruned height are gone; the version at the base bounds it.
 func TestTxWitnessOfPrunedBlock(t *testing.T) {
 	testCases := []struct {
-		name        string
-		chain       []chainBlock
-		wantNotHeld bool
+		name  string
+		chain []chainBlock
+		// baseParamsPruned drops the params of the base too, as a second prune
+		// does between reading the base and loading its params.
+		baseParamsPruned bool
+		wantNotHeld      bool
 	}{
 		{
 			name: "after activation",
@@ -309,11 +312,33 @@ func TestTxWitnessOfPrunedBlock(t *testing.T) {
 			},
 			wantNotHeld: true,
 		},
+		{
+			name: "after activation, base params pruned",
+			chain: []chainBlock{
+				{version: consensusVersion3, held: validatedHeld},
+				{version: consensusVersion3, plain: []string{"plain-2"}},
+				{version: consensusVersion3, plain: []string{"plain-3"}},
+			},
+			baseParamsPruned: true,
+			wantNotHeld:      true,
+		},
+		{
+			name: "before activation, base params pruned",
+			chain: []chainBlock{
+				{version: consensusVersion2, held: legacyCommitment},
+				{version: consensusVersion2, plain: []string{"plain-2"}},
+				{version: consensusVersion2, plain: []string{"plain-3"}},
+			},
+			baseParamsPruned: true,
+		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			c := newWitnessChain(t, tc.chain)
 			c.pruneBelow(t, 2)
+			if tc.baseParamsPruned {
+				delete(c.versions, c.store.Base())
+			}
 
 			res, err := c.env.Tx(t.Context(), &coretypes.RequestTx{Hash: c.envelopes[1].Hash()})
 			require.NoError(t, err)
