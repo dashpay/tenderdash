@@ -1039,3 +1039,29 @@ func TestConsensusParamsUpdateSameStateFromDifferentPatches(t *testing.T) {
 	assert.Equal(t, direct.HashConsensusParams(), stepwise.HashConsensusParams())
 	assert.Equal(t, direct.ToProto(), stepwise.ToProto())
 }
+
+// Legacy hashes are part of signed history: blocks at consensus versions 0 to 2
+// must keep the ConsensusHash and NextConsensusHash they were signed with.
+func TestConsensusParamsHashLegacyPinned(t *testing.T) {
+	for _, tc := range []struct {
+		version            int32
+		maxGas             int64
+		heartbeat, silence time.Duration
+		want               string
+	}{
+		{0, -1, 0, 0, "048091BC7DDC283F77BFBF91D73C44DA58C3DF8A9CBC867405D8B7F3DAADA22F"},
+		{0, 0, 0, 0, "C71A56D05AC1E2D0A0D213753AEB9E5A3BB0D26124536188A753823EDBD344FA"},
+		{1, -1, 0, 0, "A76B047F0080C631C7411DB86BE5F7612704460CEDC4725103558A27DF947DF5"},
+		{1, 1000, 3 * time.Second, 20 * time.Second, "8D0FD18357939EBB40307DAF725E8ED5450E1E5200405E0DC2BB9E01E9DBC06F"},
+		{2, -1, 0, 0, "554DF4E132640EA49F8253F353621B335751AA480B463F04C2127CF742A9BCBC"},
+		{2, -1, 2 * time.Second, 10 * time.Second, "9FE27F5C6602985239E97C9A2FC72D4E05CAC1E556E40666186C515822F1923E"},
+		{2, 0, 10 * time.Second, 0, "659C2B98D9AA67FB5B8A182572A779DF3BD292DC71996693345A9EDF0F3127D2"},
+	} {
+		params := *DefaultConsensusParams()
+		params.Version.ConsensusVersion = tc.version
+		params.Block.MaxGas = tc.maxGas
+		params.Timeout.ProposerHeartbeat, params.Timeout.ProposerSilence = tc.heartbeat, tc.silence
+		assert.Equal(t, tc.want, params.HashConsensusParams().String(),
+			"version %d, max gas %d, heartbeat %v, silence %v", tc.version, tc.maxGas, tc.heartbeat, tc.silence)
+	}
+}
