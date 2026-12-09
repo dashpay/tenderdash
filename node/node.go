@@ -326,7 +326,7 @@ func makeNode(
 	node.rpcEnv.EvidencePool = evPool
 	node.evPool = evPool
 
-	mpReactor, mp := createMempoolReactor(logger, cfg, proxyApp, stateStore, state.ConsensusParams, nodeMetrics.mempool,
+	mpReactor, mp := createMempoolReactor(logger, cfg, proxyApp, stateStore, nodeMetrics.mempool,
 		peerManager.Subscribe, p2pClient)
 	node.rpcEnv.Mempool = mp
 	node.services = append(node.services, mpReactor)

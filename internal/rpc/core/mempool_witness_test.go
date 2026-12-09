@@ -52,7 +52,8 @@ func witnessTestEnvironment(t *testing.T, version tmproto.VersionParams_Consensu
 	params := types.DefaultConsensusParams()
 	params.Version.ConsensusVersion = int32(version)
 	params.Block.MaxWitnessBytes = maxWitnessBytes
-	mp := mempool.NewTxMempool(log.NewNopLogger(), config.TestMempoolConfig(), client, mempool.WithConsensusParams(*params))
+	mp := mempool.NewTxMempool(log.NewNopLogger(), config.TestMempoolConfig(), client,
+		mempool.WithConsensusParamsSource(func() (types.ConsensusParams, error) { return *params, nil }))
 	env := &Environment{Config: *config.DefaultRPCConfig(), Mempool: mp, ProxyApp: client, Logger: log.NewNopLogger()}
 	require.NoError(t, env.StartAsyncBroadcasts(t.Context()))
 	t.Cleanup(func() {
@@ -107,6 +108,10 @@ func TestBroadcastTxWitnessRefusals(t *testing.T) {
 			tx: witnessEnvelope(witness), witness: []byte("forged"), wantErr: types.ErrMalformedWitnessPair},
 		{name: "envelope without witness", version: tmproto.VersionParams_CONSENSUS_VERSION_3, max: 1000,
 			tx: witnessEnvelope(witness), wantErr: types.ErrMalformedWitnessPair},
+		{name: "witness beside a plain transaction while the limit is zero", version: tmproto.VersionParams_CONSENSUS_VERSION_3,
+			tx: types.Tx("plain"), witness: witness, wantErr: types.ErrMalformedWitnessPair},
+		{name: "transaction starting with the marker without witness", version: tmproto.VersionParams_CONSENSUS_VERSION_3,
+			tx: types.Tx{types.EnvelopeMarker, 1, 2}, wantErr: types.ErrMalformedWitnessPair},
 	}
 
 	for _, tc := range testCases {

@@ -65,6 +65,20 @@ func TxPreCheckForState(state State) mempool.PreCheckFunc {
 	}
 }
 
+// ConsensusParamsFromStore returns a function that reads the consensus
+// parameters in force from the stored state.
+func ConsensusParamsFromStore(store Store) func() (types.ConsensusParams, error) {
+	fetch := cachingStateFetcher(store)
+
+	return func() (types.ConsensusParams, error) {
+		state, err := fetch()
+		if err != nil {
+			return types.ConsensusParams{}, err
+		}
+		return state.ConsensusParams, nil
+	}
+}
+
 // TxPostCheckFromStore returns a function to filter transactions after processing.
 // The function limits the gas wanted by a transaction to the block's maximum total gas.
 func TxPostCheckFromStore(store Store) mempool.PostCheckFunc {

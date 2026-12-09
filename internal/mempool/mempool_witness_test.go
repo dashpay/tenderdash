@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -113,9 +114,13 @@ func setupWitness(
 	require.NoError(t, client.Start(ctx))
 	t.Cleanup(client.Wait)
 
-	txmp := setup(t, client, 100, WithConsensusParams(*params))
+	txmp := setup(t, client, 100, WithConsensusParamsSource(fixedParams(*params)))
 	txmp.config.KeepInvalidTxsInCache = keepInvalid
 	return txmp, app
+}
+
+func fixedParams(params types.ConsensusParams) func() (types.ConsensusParams, error) {
+	return func() (types.ConsensusParams, error) { return params, nil }
 }
 
 // envelope returns a version-1 envelope that commits to witness.
@@ -593,4 +598,122 @@ func TestTxMempool_CheckWitness(t *testing.T) {
 	require.NoError(t, txmp.CheckWitness(tx, witness))
 	require.ErrorIs(t, txmp.CheckWitness(tx, nil), types.ErrMalformedWitnessPair)
 	assert.Zero(t, app.calls())
+}
+
+// S "Mempool": a received pair is checked to be well formed before anything
+// else, so a malformed pair is answered as such whatever else it breaks.
+func TestTxMempool_WellFormedCheckedFirst(t *testing.T) {
+	witness := []byte("signature")
+	tx := envelope(witness, "body")
+	forged := []byte("forged signature")
+
+	testCases := []struct {
+		name       string
+		params     *types.ConsensusParams
+		maxTxBytes int
+		tx         types.Tx
+		witness    []byte
+	}{
+		{name: "before witnesses forbidden", params: segwitParams(0), tx: types.Tx("sender=key=1"), witness: witness},
+		{name: "before witnesses forbidden, envelope", params: segwitParams(0), tx: tx, witness: forged},
+		{name: "before max-tx-bytes", params: segwitParams(1000), maxTxBytes: len(tx) + len(forged) - 1, tx: tx, witness: forged},
+		{name: "before the witness limit", params: segwitParams(1), tx: tx, witness: forged},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			txmp, app := setupWitness(ctx, t, tc.params, true)
+			if tc.maxTxBytes > 0 {
+				txmp.config.MaxTxBytes = tc.maxTxBytes
+			}
+
+			_, err := submitPair(ctx, txmp, tc.tx, tc.witness)
+			require.ErrorIs(t, err, types.ErrMalformedWitnessPair)
+			require.ErrorIs(t, txmp.CheckWitness(tc.tx, tc.witness), types.ErrMalformedWitnessPair)
+			assert.Zero(t, app.calls())
+			requireNoTrace(t, txmp, tc.tx)
+		})
+	}
+}
+
+// Until the first Update that passes new consensus parameters, the mempool
+// reads the parameters in force from its source, as stored after a handshake
+// replay; from then on it follows Update.
+func TestTxMempool_WitnessRulesFromSourceUntilUpdate(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var (
+		mtx    sync.Mutex
+		stored = segwitParams(1000)
+		reads  int
+	)
+	source := func() (types.ConsensusParams, error) {
+		mtx.Lock()
+		defer mtx.Unlock()
+		reads++
+		return *stored, nil
+	}
+	store := func(params *types.ConsensusParams) {
+		mtx.Lock()
+		defer mtx.Unlock()
+		stored = params
+	}
+
+	app := &witnessApp{}
+	app.response.Store(accepted())
+	client := abciclient.NewLocalClient(log.NewNopLogger(), app)
+	require.NoError(t, client.Start(ctx))
+	t.Cleanup(client.Wait)
+	txmp := setup(t, client, 100, WithConsensusParamsSource(source))
+
+	witness := []byte("signature")
+	tx := envelope(witness, "body")
+	plain := types.Tx("sender=key=1")
+	require.NoError(t, txmp.CheckWitness(tx, witness))
+	_, err := submitPair(ctx, txmp, plain, nil)
+	require.NoError(t, err)
+
+	store(legacyParams())
+	require.ErrorIs(t, txmp.CheckWitness(tx, witness), types.ErrWitnessesForbidden)
+
+	// The update compares its rules with those read from the source: a
+	// positive limit that only grows keeps the cache.
+	store(segwitParams(1000))
+	applyParams(ctx, t, txmp, 1, segwitParams(2000), false)
+	assert.True(t, txmp.cache.Has(plain))
+
+	mtx.Lock()
+	readsAtUpdate := reads
+	mtx.Unlock()
+	store(legacyParams())
+	require.NoError(t, txmp.CheckWitness(tx, witness), "the source is not read after the update")
+	_, err = submitPair(ctx, txmp, tx, witness)
+	require.NoError(t, err)
+	mtx.Lock()
+	assert.Equal(t, readsAtUpdate, reads)
+	mtx.Unlock()
+}
+
+// A source that cannot be read refuses the pair without a trace.
+func TestTxMempool_WitnessRulesSourceError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	app := &witnessApp{}
+	app.response.Store(accepted())
+	client := abciclient.NewLocalClient(log.NewNopLogger(), app)
+	require.NoError(t, client.Start(ctx))
+	t.Cleanup(client.Wait)
+	errStore := errors.New("state store unavailable")
+	txmp := setup(t, client, 100, WithConsensusParamsSource(func() (types.ConsensusParams, error) {
+		return types.ConsensusParams{}, errStore
+	}))
+
+	tx := types.Tx("sender=key=1")
+	_, err := submitPair(ctx, txmp, tx, nil)
+	require.ErrorIs(t, err, errStore)
+	assert.Zero(t, app.calls())
+	requireNoTrace(t, txmp, tx)
 }

@@ -1,6 +1,8 @@
 package mempool
 
 import (
+	"fmt"
+
 	"github.com/dashpay/tenderdash/types"
 )
 
@@ -18,17 +20,18 @@ func newWitnessRules(params types.ConsensusParams) witnessRules {
 	}
 }
 
-// check returns why the pair (tx, witness) is refused under r, or nil. Before
-// the rules apply ENVELOPE_MARKER has no meaning, so only a witness is refused.
+// check returns why the pair (tx, witness) is refused under r, or nil: first
+// a pair that is not well formed, then a witness while witnesses are
+// forbidden, then a witness above the limit. Before the rules apply
+// ENVELOPE_MARKER has no meaning, so only a witness is refused.
 func (r witnessRules) check(tx types.Tx, witness []byte) error {
+	if r.enabled {
+		if err := types.ValidateWitnessPair(tx, witness); err != nil {
+			return err
+		}
+	}
 	if len(witness) != 0 && (!r.enabled || r.maxBytes <= 0) {
 		return types.ErrWitnessesForbidden
-	}
-	if !r.enabled {
-		return nil
-	}
-	if err := types.ValidateWitnessPair(tx, witness); err != nil {
-		return err
 	}
 	if len(witness) != 0 {
 		if size := types.WitnessEntrySize(witness); size > r.maxBytes {
@@ -43,6 +46,38 @@ func (r witnessRules) check(tx types.Tx, witness []byte) error {
 // zero and a positive value.
 func (r witnessRules) clearsCache(next witnessRules) bool {
 	return r.enabled != next.enabled || (r.maxBytes > 0) != (next.maxBytes > 0)
+}
+
+// checkWitness returns why the pair (tx, witness) is refused under the rules
+// in force, or nil. The caller must hold txmp.mtx.
+func (txmp *TxMempool) checkWitness(tx types.Tx, witness []byte) error {
+	rules := txmp.witnessRules
+	if txmp.paramsSource != nil {
+		params, err := txmp.paramsSource()
+		if err != nil {
+			return fmt.Errorf("cannot read the consensus parameters in force: %w", err)
+		}
+		rules = newWitnessRules(params)
+	}
+	return rules.check(tx, witness)
+}
+
+// updateWitnessRules installs the rules of params, in force for the next
+// height. The first call compares them with the rules read from paramsSource
+// and stops reading it. The caller must hold txmp.mtx exclusively.
+func (txmp *TxMempool) updateWitnessRules(params types.ConsensusParams) {
+	if txmp.paramsSource != nil {
+		if current, err := txmp.paramsSource(); err == nil {
+			txmp.witnessRules = newWitnessRules(current)
+		} else {
+			txmp.logger.Error("cannot read the consensus parameters in force; clearing the mempool cache",
+				"err", err)
+			// Unknown previous rules: force a cache clear and a sweep.
+			txmp.witnessRules = witnessRules{enabled: !params.Version.SegregatedWitnessEnabled()}
+		}
+		txmp.paramsSource = nil
+	}
+	txmp.setWitnessRules(newWitnessRules(params))
 }
 
 // setWitnessRules installs the rules in force for the next height. It clears
