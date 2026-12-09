@@ -818,6 +818,66 @@ func (_c *BlockStore_PruneBlocks_Call) RunAndReturn(run func(height int64) (uint
 	return _c
 }
 
+// PruneSidecars provides a mock function for the type BlockStore
+func (_mock *BlockStore) PruneSidecars(height int64) (uint64, error) {
+	ret := _mock.Called(height)
+
+	if len(ret) == 0 {
+		panic("no return value specified for PruneSidecars")
+	}
+
+	var r0 uint64
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(int64) (uint64, error)); ok {
+		return returnFunc(height)
+	}
+	if returnFunc, ok := ret.Get(0).(func(int64) uint64); ok {
+		r0 = returnFunc(height)
+	} else {
+		r0 = ret.Get(0).(uint64)
+	}
+	if returnFunc, ok := ret.Get(1).(func(int64) error); ok {
+		r1 = returnFunc(height)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// BlockStore_PruneSidecars_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'PruneSidecars'
+type BlockStore_PruneSidecars_Call struct {
+	*mock.Call
+}
+
+// PruneSidecars is a helper method to define mock.On call
+//   - height int64
+func (_e *BlockStore_Expecter) PruneSidecars(height any) *BlockStore_PruneSidecars_Call {
+	return &BlockStore_PruneSidecars_Call{Call: _e.mock.On("PruneSidecars", height)}
+}
+
+func (_c *BlockStore_PruneSidecars_Call) Run(run func(height int64)) *BlockStore_PruneSidecars_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 int64
+		if args[0] != nil {
+			arg0 = args[0].(int64)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *BlockStore_PruneSidecars_Call) Return(v uint64, err error) *BlockStore_PruneSidecars_Call {
+	_c.Call.Return(v, err)
+	return _c
+}
+
+func (_c *BlockStore_PruneSidecars_Call) RunAndReturn(run func(height int64) (uint64, error)) *BlockStore_PruneSidecars_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // ReadWitnessData provides a mock function for the type BlockStore
 func (_mock *BlockStore) ReadWitnessData(height int64) ([]byte, error) {
 	ret := _mock.Called(height)
