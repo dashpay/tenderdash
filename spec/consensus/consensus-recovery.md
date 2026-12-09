@@ -47,9 +47,39 @@ application's `(LastBlockHeight, LastBlockAppHash)`:
 | ---------------- | -------------- | -------- |
 | equal | behind | replay stored blocks into the application: per block `ProcessProposal(round = commit.Round)`, `VerifyCommitExtensions`, `FinalizeBlock` (`replayBlock`); the resulting app hash must equal the block's; a rejected commit vector stops replay (`commitExtensionsReplayError`) |
 | equal | equal | app hash must equal `state.LastAppHash` |
-| store = state + 1 | behind state | replay all but the last block as above, then apply the last one through `BlockExecutor.ApplyBlock` with the real application |
+| store = state + 1 | behind state | replay all but the last block as above, then apply the last one through `BlockExecutor.ApplyBlockWithWitnesses` with the real application |
 | store = state + 1 | equal state | apply the last block with the real application (`syncStateAt`) |
 | store = state + 1 | equal store | the application already finalized it: apply the last block against a **mock** application that replays the saved `ABCIResponses` (`newMockProxyApp`), so that state and store catch up without re-executing |
+
+Each replayed block is processed with the consensus parameters in force at
+its height. From `CONSENSUS_VERSION_3`, a block that has a witness sidecar is
+processed as the segregated witness specification ("ABCI handshake")
+requires (`BlockReplayer.replayWitnesses`):
+
+| Sidecar held | Witness status | Block applied (height ≤ state height) | `ProcessProposal` |
+| -------------- | ---------------- | --------------------------------------- | ------------------- |
+| yes | any | yes | with the sidecar |
+| yes | `validated` or none | no | with the sidecar |
+| yes | `omitted` | no | `witnesses_omitted` |
+| no | `validated` or `omitted` | yes | `witnesses_omitted` |
+| no | `omitted` | no | `witnesses_omitted` |
+| no | none | either | replay stops |
+| no | `validated` | no | replay stops |
+
+From `CONSENSUS_VERSION_3`, `replayBlock` also loads the validator set of
+each height and compares the `ProcessProposal` result with the stored header
+(app hash, results hash, `NextValidatorsHash`, `NextConsensusHash`,
+`ValidateHeaderWithRoundState`) before `FinalizeBlock`; for the last block,
+`FinalizeBlock` does that comparison itself before it calls the application.
+Below version 3 a loaded block's witness part set header is cleared.
+
+Replay stops, and the node does not start, when a sidecar it needs is not
+held, a stored witness status or sidecar part is corrupt, the stored sidecar
+does not match the block or is invalid, the application rejects the block,
+the `ProcessProposal` result does not match the header, or the parameters or
+validators of a height are not stored. The error names the height, the failed
+step and the remedy: check the application and the stores, or roll back and
+re-sync the node. Replay never falls back to omitting witnesses.
 
 ## Start-up: WAL catch-up
 
@@ -90,7 +120,7 @@ Then `receiveRoutine` starts and `ScheduleRound0` arms the first tock.
 | Crash point | Recovery |
 | ------------- | ---------- |
 | Before `SaveBlock` | WAL replay re-delivers the height's messages and timeouts; the node re-reaches the same step |
-| After `SaveBlock`, before `FinalizeBlock` completed (with or without `EndHeightMessage{h}`) | handshake case "store = state + 1, app = state": `ApplyBlock` with the real application. Without the marker, `catchupReplay(h + 1)` then fails with "WAL does not contain #ENDHEIGHT for h"; the error is not a corruption error, so `State.OnStart` logs it and starts without replay |
+| After `SaveBlock`, before `FinalizeBlock` completed (with or without `EndHeightMessage{h}`) | handshake case "store = state + 1, app = state": `ApplyBlockWithWitnesses` with the real application; a block with a sidecar was saved with it and its witness status in the same write. Without the marker, `catchupReplay(h + 1)` then fails with "WAL does not contain #ENDHEIGHT for h"; the error is not a corruption error, so `State.OnStart` logs it and starts without replay |
 | After `FinalizeBlock`, before `stateStore.Save` | handshake case "app = store": mock replay from saved `ABCIResponses` (`BlockExecutor.FinalizeBlock` saves them **before** calling the application) |
 
 ## Block-sync handover
