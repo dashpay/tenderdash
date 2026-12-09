@@ -82,6 +82,7 @@ func (c *EnterNewRoundAction) Execute(ctx context.Context, stateEvent StateEvent
 		} else {
 			stateData.ProposalBlock = nil
 			stateData.ProposalBlockParts = nil
+			stateData.ProposalWitness = nil
 		}
 	}
 
