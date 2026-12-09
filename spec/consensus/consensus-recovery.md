@@ -12,7 +12,7 @@ The consensus WAL (`internal/consensus/wal.go`; file layout in
 | Record | Written by | Durability |
 | -------- | ------------ | ------------ |
 | `msgInfo` — proposal, block part, vote or commit, with the peer id and receive time; a peer's vote only as in the next row | `walMiddleware` (`internal/consensus/msg_handlers.go`) | peer messages `Write` (buffered); the node's own messages `WriteSync` (fsync), **panic** on failure |
-| `msgInfo` — a peer's vote, once its signatures verify and the vote set takes it or finds it conflicting, before any transition it causes | `addVoteRecordMw` (`internal/consensus/state_add_vote.go`) | `Write`; a failure is only logged |
+| `msgInfo` — a peer's vote, once its signatures verify and the vote set takes it or finds it conflicting, before anything acts on it | `recordPeerVote` (`internal/consensus/state_add_vote.go`) | `Write`; a failure is only logged |
 | `msgInfo` — round skip certificate, once verified and news | `AddRoundSkipCertificateAction.Execute` | `Write`; a failure is only logged |
 | `timeoutInfo` — every tock | `State.receiveRoutine` | `Write` |
 | `EventDataRoundState` — every step change | `EventPublisher.PublishNewRoundStepEvent` | `Write` |

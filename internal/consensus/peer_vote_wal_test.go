@@ -3,6 +3,8 @@ package consensus
 import (
 	"bytes"
 	"context"
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -11,6 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	cstypes "github.com/dashpay/tenderdash/internal/consensus/types"
+	"github.com/dashpay/tenderdash/libs/eventemitter"
 	"github.com/dashpay/tenderdash/libs/log"
 	tmtime "github.com/dashpay/tenderdash/libs/time"
 	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
@@ -293,9 +296,10 @@ func TestEquivocatingPeerVoteIsWrittenAndReported(t *testing.T) {
 	assert.True(t, h.wal.contains(isPeerVoteRecord(second)), "the conflicting vote must be written for replay")
 }
 
-// Replaying what the log holds rebuilds the vote set the node had: every vote
-// it took, and nothing it rejected. Replay itself writes nothing.
-func TestReplayOfPeerVoteRecordsRebuildsTheVoteSet(t *testing.T) {
+// Replaying what the log holds rebuilds the vote sets the node had: every vote
+// it took, including one for a round it had not reached, a conflicting vote
+// still found conflicting, and nothing it rejected. Replay itself writes nothing.
+func TestReplayOfPeerVoteRecordsRebuildsTheVoteSets(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 
@@ -303,23 +307,33 @@ func TestReplayOfPeerVoteRecordsRebuildsTheVoteSet(t *testing.T) {
 	sd := h.stateData()
 
 	prevote := honestVote(ctx, t, h.vss[1], &sd, -1)
+	conflicting := honestVote(ctx, t, h.vss[1], &sd, -1)
 	precommit := signPrecommitWithExtensions(ctx, t, h.vss[2], &sd, 2)
-	invalidSig := honestVote(ctx, t, h.vss[3], &sd, -1)
+	invalidSig := honestVote(ctx, t, h.vss[2], &sd, -1)
 	invalidSig.BlockSignature = wellFormedWrongSignature(ctx, t, h)
 	resigned := prevote.Copy()
 	resigned.BlockSignature = wellFormedWrongSignature(ctx, t, h)
 	badExtension := precommitWithInvalidExtensionSignature(ctx, t, h, &sd)
+	incrementRound(h.vss[3])
+	catchUp := honestVote(ctx, t, h.vss[3], &sd, -1)
+	require.Greater(t, catchUp.Round, sd.Round)
 
-	delivered := []*types.Vote{prevote, precommit, invalidSig, prevote.Copy(), resigned, badExtension, precommit.Copy()}
+	delivered := []*types.Vote{
+		prevote, precommit, conflicting, catchUp, invalidSig,
+		prevote.Copy(), resigned, badExtension, precommit.Copy(),
+	}
 	for _, vote := range delivered {
 		require.NoError(t, h.dispatch(ctx, t, &VoteMessage{Vote: vote}, "peer"))
 	}
 	sd = h.stateData()
 	taken := storedVotes(&sd, delivered)
-	require.Len(t, taken, 2, "the test needs the valid votes taken")
+	require.Equal(t, []*types.Vote{prevote, precommit, catchUp}, taken, "the test needs the valid votes taken")
+	require.Nil(t, storedVote(&sd, conflicting), "a conflicting vote is not stored without a +2/3 claim")
+	live := voteSetsSnapshot(&sd, catchUp.Round)
 
 	records := h.wal.peerVoteMessages()
-	require.Len(t, records, len(taken), "exactly the votes taken must be written")
+	require.Len(t, records, len(taken)+1, "exactly the votes taken and the conflicting one must be written")
+	require.True(t, h.wal.contains(isPeerVoteRecord(conflicting)), "the conflicting vote must be written")
 
 	resetVotes(h)
 	written := h.wal.count()
@@ -327,8 +341,77 @@ func TestReplayOfPeerVoteRecordsRebuildsTheVoteSet(t *testing.T) {
 		require.NoError(t, h.dispatchReplayed(ctx, t, mi.Msg, mi.PeerID))
 	}
 	sd = h.stateData()
-	assert.Equal(t, taken, storedVotes(&sd, delivered), "replay must rebuild exactly the votes taken")
+	assert.Equal(t, live, voteSetsSnapshot(&sd, catchUp.Round), "replay must rebuild the vote sets the node had")
 	assert.Equal(t, written, h.wal.count(), "replay must not write")
+}
+
+// A different signature on a stored vote is verified before it is called
+// non-deterministic, and that verification is charged to the verification
+// budget like any other.
+func TestStoredVoteWithDifferentSignatureIsChargedToBudget(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	h := newFloodHarness(ctx, t, floodHarnessArgs{validators: 4})
+	sd := h.stateData()
+	stored := honestVote(ctx, t, h.vss[1], &sd, -1)
+	require.NoError(t, h.dispatch(ctx, t, &VoteMessage{Vote: stored}, "peer"))
+	before := len(h.budget.charges())
+
+	resigned := stored.Copy()
+	resigned.BlockSignature = wellFormedWrongSignature(ctx, t, h)
+	require.NoError(t, h.dispatch(ctx, t, &VoteMessage{Vote: resigned}, "peer"))
+
+	assert.Equal(t, []int{baseMessageCost}, h.budget.charges()[before:],
+		"verifying the different signature must be charged once to the verification budget")
+}
+
+// The record of a peer vote is written before anything acts on the vote: the
+// vote event that announces it to peers, and the evidence report of a
+// conflicting vote. Transitions and this node's own votes are covered by
+// TestPeerVoteRecordPrecedesTheTransitionItTriggers.
+func TestPeerVoteIsWrittenBeforeAnythingActsOnIt(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	t.Run("vote event", func(t *testing.T) {
+		h := newFloodHarness(ctx, t, floodHarnessArgs{validators: 4})
+		sd := h.stateData()
+		vote := honestVote(ctx, t, h.vss[1], &sd, -1)
+		announced, writtenFirst := false, false
+		h.cs.emitter.AddListener(types.EventVoteValue, func(data eventemitter.EventData) error {
+			if data.(*types.Vote) == vote {
+				announced, writtenFirst = true, h.wal.contains(isPeerVoteRecord(vote))
+			}
+			return nil
+		})
+
+		require.NoError(t, h.dispatch(ctx, t, &VoteMessage{Vote: vote}, "peer"))
+
+		require.True(t, announced, "the vote was never announced, so the test proves nothing")
+		assert.True(t, writtenFirst, "the vote must be written before it is announced to peers")
+	})
+
+	t.Run("evidence report", func(t *testing.T) {
+		logs := &lockedBuffer{}
+		h := newFloodHarness(ctx, t, floodHarnessArgs{validators: 4, logger: newBufferLogger(t, logs)})
+		sd := h.stateData()
+		first := honestVote(ctx, t, h.vss[1], &sd, -1)
+		second := honestVote(ctx, t, h.vss[1], &sd, -1)
+		const reported = "found and sent conflicting votes to the evidence pool"
+		wal := &hookedWAL{onWrite: func(msg WALMessage) {
+			if isPeerVoteRecord(second)(msg) && strings.Contains(logs.String(), reported) {
+				t.Errorf("the conflicting vote was reported before it was written")
+			}
+		}}
+		h.cs.wal = wal
+
+		require.NoError(t, h.dispatch(ctx, t, &VoteMessage{Vote: first}, "peer"))
+		require.NoError(t, h.dispatch(ctx, t, &VoteMessage{Vote: second}, "peer"))
+
+		require.Contains(t, logs.String(), reported, "the conflict was never reported, so the test proves nothing")
+		require.True(t, wal.contains(isPeerVoteRecord(second)), "the conflicting vote must be written")
+	})
 }
 
 // addPeerVote runs a peer vote through the vote path alone and returns its
@@ -362,6 +445,25 @@ func precommitWithAlteredExtension(ctx context.Context, t *testing.T, h *floodHa
 	require.NoError(t, err)
 	vote.VoteExtensions = altered
 	return vote
+}
+
+// voteSetsSnapshot lists every vote the node holds in rounds up to maxRound.
+func voteSetsSnapshot(sd *StateData, maxRound int32) []string {
+	var out []string
+	for round := int32(0); round <= maxRound; round++ {
+		for _, voteType := range []tmproto.SignedMsgType{tmproto.PrevoteType, tmproto.PrecommitType} {
+			voteSet := sd.Votes.GetVoteSet(round, voteType)
+			if voteSet == nil {
+				continue
+			}
+			out = append(out, fmt.Sprintf("%d/%v: %v", round, voteType, voteSet.BitArray()))
+			for _, vote := range voteSet.List() {
+				out = append(out, fmt.Sprintf("%d/%v/%d: %X %X", round, voteType, vote.ValidatorIndex,
+					vote.BlockID.Key(), vote.BlockSignature))
+			}
+		}
+	}
+	return out
 }
 
 // resetVotes empties the node's vote set, as a restart does before replay.
@@ -408,6 +510,17 @@ type walEntry struct {
 	msg   WALMessage
 	sync  bool
 	flush bool
+}
+
+// hookedWAL is a recordingWAL that runs onWrite before keeping each record.
+type hookedWAL struct {
+	recordingWAL
+	onWrite func(WALMessage)
+}
+
+func (w *hookedWAL) Write(msg WALMessage) error {
+	w.onWrite(msg)
+	return w.recordingWAL.Write(msg)
 }
 
 // orderedWAL keeps writes, synced writes and flushes in the order they came.

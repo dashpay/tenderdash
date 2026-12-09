@@ -270,10 +270,11 @@ See [Commit handling](./consensus-commit.md#applying-a-commit-built-from-local-p
 
 `AddVoteAction.Execute` (`internal/consensus/state_add_vote.go`) runs a
 middleware chain. Order of execution for a **prevote**: validate → add to
-vote set → write a peer vote to the WAL (`addVoteRecordMw`) →
-`addVoteUpdateValidBlockMw` → `addVoteDispatchPrevoteMw`. For a
+vote set → `addVoteUpdateValidBlockMw` → `addVoteDispatchPrevoteMw`. For a
 **precommit**: validate → `addVoteVerifyVoteExtensionMw` → add to vote set →
-`addVoteRecordMw` → `addVoteDispatchPrecommitMw`. Errors pass through `addVoteErrorMw`
+`addVoteDispatchPrecommitMw`. A peer vote the set takes, or finds conflicting,
+is written to the WAL as soon as the set returns (`recordPeerVote`), before the
+vote event, evidence reporting and any transition. Errors pass through `addVoteErrorMw`
 (evidence reporting).
 
 ### Admission (`addVoteValidateVoteMw`, `HeightVoteSet.addVote`, `VoteSet.addVote`)
