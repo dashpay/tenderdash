@@ -304,8 +304,15 @@ The specification of the full parameter commitment calls these two heights
 While witnesses are forbidden (`consensus_version < 3` or
 `max_witness_bytes == 0`):
 
-- a block with a `WitnessPartSetHeader`, or a proposal with a
-  `witness_part_set_header`, is invalid;
+- below `CONSENSUS_VERSION_3` a node ignores a block's
+  `WitnessPartSetHeader` (field 6) and a proposal's
+  `witness_part_set_header` (field 10), as earlier releases do: they skip
+  both as unknown fields, whatever the fields hold. A block that carries
+  field 6 is judged as the same block without it and keeps the block ID of
+  its committed bytes. Rejecting it would let new and old nodes judge the
+  same block differently;
+- at `CONSENSUS_VERSION_3` or higher, a block with a `WitnessPartSetHeader`,
+  or a proposal with a `witness_part_set_header`, is invalid;
 - the mempool rejects a transaction that arrives with a non-empty witness;
 - at `CONSENSUS_VERSION_3` or higher, the mempool also rejects an envelope,
   which cannot be well formed without a witness, and a block that contains
@@ -316,6 +323,9 @@ While witnesses are forbidden (`consensus_version < 3` or
 
 These checks are added to the
 [proposal-validity summary](../consensus/consensus-transitions.md#proposal-validity-summary).
+Like the other rules on this page, they apply from `CONSENSUS_VERSION_3`;
+below it a block is validated as today and its `WitnessPartSetHeader` is
+ignored ([Activation](#activation)).
 
 On the block alone, wherever a block is validated:
 
@@ -1228,7 +1238,9 @@ the second is dropped; a `TxID` refused below version 3 and cached, followed
 after activation by the matching well-formed pair, which is checked; a
 resubmitted refused pair answered with its stored `CheckTx` response; a held pair, the cache clear at activation, and a second copy of that pair, dropped at install and answered `TxAlreadyExists`; a genesis at consensus version 3 without the proposer liveness pair, which is refused; a retention window after a decrease, which stays contiguous; an effective window with `sidecar-retention` above and below `Block.WitnessRetention`; a block with an envelope and no
 `WitnessPartSetHeader`, and one with the field and no envelope, each
-invalid; canonical and non-canonical
+invalid; a block below version 3 whose field 6 is well formed, of another
+wire type, or does not decode as a `PartSetHeader`, each judged as the same
+block without it, with the block ID of its committed bytes; canonical and non-canonical
 sidecar encodings with empty and non-empty entries; sidecars of one part, of
 exactly one full part and of several parts; proposal sign bytes with and
 without `witness_part_set_header`; `HashedParamsV2` with a zero and a
