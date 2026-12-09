@@ -306,6 +306,23 @@ func TestPQSchedulerGivesFreeOutputSlotToHigherPriorityArrival(t *testing.T) {
 	require.Equal(t, []string{"h", "l1", "l2"}, order)
 }
 
+// An Envelope larger than the byte capacity is dropped even when it outranks a
+// queued one and the output has a free slot.
+func TestPQSchedulerDropsOversizedHigherPriorityArrival(t *testing.T) {
+	// Not started: the test calls admit itself while the output has one free slot.
+	q := newPQScheduler(NopMetrics(), newMetricsLabelCache(), testPQPriority, 0, 1, 10, 2, overflowDrop)
+	q.admit(Envelope{ChannelID: 0x01, Message: &testMessage{Value: "l1"}})
+	q.admit(Envelope{ChannelID: 0x02, Message: &testMessage{Value: "larger than the capacity"}})
+
+	require.Equal(t, "l1", receivePQ(t, q).Message.(*testMessage).Value)
+	require.Zero(t, q.length, "the oversized envelope must not be queued")
+	select {
+	case e := <-q.dequeue():
+		t.Fatalf("unexpected envelope %v", e.Message)
+	default:
+	}
+}
+
 func TestPQSchedulerWaitStopsInputAndReleasesOnClose(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()

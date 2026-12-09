@@ -187,13 +187,13 @@ func (s *pqScheduler) admit(e Envelope) {
 }
 
 // place enqueues pqEnv, first making room by handing Envelopes to a dequeueCh
-// with free slots, pqEnv itself once it outranks every queued one. With
-// overflowWait, pqEnv then waits for room if it fits an empty queue. Otherwise
-// lower-priority Envelopes are dropped, lowest priority and oldest first, if
-// that makes room; if not, pqEnv is dropped.
+// with free slots, pqEnv itself once it outranks every queued one and fits an
+// empty queue. With overflowWait, pqEnv then waits for room if it fits an empty
+// queue. Otherwise lower-priority Envelopes are dropped, lowest priority and
+// oldest first, if that makes room; if not, pqEnv is dropped.
 func (s *pqScheduler) place(pqEnv *pqEnvelope) {
 	for !s.fits(pqEnv.size, 0, 0) && s.length > 0 {
-		if pqEnv.priority > s.next().priority {
+		if pqEnv.priority > s.next().priority && s.fits(pqEnv.size, s.size, s.length) {
 			if s.send(pqEnv) {
 				return
 			}

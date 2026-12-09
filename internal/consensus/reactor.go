@@ -583,8 +583,8 @@ func (r *Reactor) GetPeerState(peerID types.NodeID) (*PeerState, bool) {
 // upon receiving.
 //
 // The listeners run on the consensus goroutine, which must never wait on the
-// router: with the fifo or priority queues one peer that stops reading can
-// hold up every send on the channel. They hand their messages to the reactor's
+// router: with the fifo queue one peer that stops reading can hold up every
+// send on the channel. They hand their messages to the reactor's
 // senders instead (queueState, queueLiveness).
 func (r *Reactor) subscribeToBroadcastEvents() {
 	r.state.emitter.AddListener(

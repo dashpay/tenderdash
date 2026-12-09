@@ -5,8 +5,9 @@ import (
 )
 
 // defaultCapacity is the byte capacity of a priority queue: 20 MB. It must hold
-// the largest single message, a state-sync chunk, with a quarter to spare for
-// its encoding; otherwise even an empty queue refuses it.
+// the largest single message on Dash networks, a state-sync chunk, with a
+// quarter to spare for its encoding; otherwise even an empty queue refuses it.
+// Block-sync responses for blocks larger than this are refused too.
 const defaultCapacity = uint(chunkMsgSize + chunkMsgSize/4)
 
 // queueOverflow selects what a queue does with an Envelope arriving past its
