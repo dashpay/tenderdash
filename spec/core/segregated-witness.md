@@ -305,12 +305,13 @@ While witnesses are forbidden (`consensus_version < 3` or
 `max_witness_bytes == 0`):
 
 - below `CONSENSUS_VERSION_3` a node ignores a block's
-  `WitnessPartSetHeader` (field 6) and a proposal's
-  `witness_part_set_header` (field 10), as earlier releases do: they skip
-  both as unknown fields, whatever the fields hold. A block that carries
-  field 6 is judged as the same block without it and keeps the block ID of
-  its committed bytes. Rejecting it would let new and old nodes judge the
-  same block differently;
+  `WitnessPartSetHeader` (field 6) as earlier releases do: they skip it as
+  an unknown field, whatever its wire type or content, and a field that
+  cannot be skipped makes the block undecodable, as there. A block that
+  carries field 6 is judged as the same block without it and keeps the block
+  ID of its committed bytes. Rejecting it would let new and old nodes judge
+  the same block differently. A well-formed `witness_part_set_header`
+  (field 10) of a proposal is ignored too;
 - at `CONSENSUS_VERSION_3` or higher, a block with a `WitnessPartSetHeader`,
   or a proposal with a `witness_part_set_header`, is invalid;
 - the mempool rejects a transaction that arrives with a non-empty witness;
@@ -1093,7 +1094,7 @@ contain witnesses.
 | `unconfirmed_txs`, `unconfirmed_tx` | The result includes the witness of each transaction. |
 | `tx` | The result includes the witness the transaction was committed with, read from the stored sidecar by height and index. The result distinguishes an empty witness from a sidecar the node does not hold. |
 | `tx_search` | Unchanged: it returns no witnesses, so a page of results is not enlarged by witness bytes. A client reads the witness of a result with `tx`. |
-| `block`, `block_by_hash` | They return the block, which carries `witness_part_set_header`, without witnesses. |
+| `block`, `block_by_hash` | They return the block, which carries `witness_part_set_header` from `CONSENSUS_VERSION_3`, without witnesses. |
 | `block_witness` (new) | Returns the sidecar of a height, or an error when the node does not hold it. |
 | `status` | The sync information reports the [witness base and the validated base](#storage-and-pruning). Both are absent when the node stores no full block. |
 
