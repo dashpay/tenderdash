@@ -21,7 +21,7 @@ type BlockRequestObserver interface {
 
 type blockObserverKey struct{}
 
-// WithBlockRequestObserver attaches an observer to one GetBlock call.
+// WithBlockRequestObserver attaches an observer to one GetBlock or GetWitness call.
 func WithBlockRequestObserver(ctx context.Context, observer BlockRequestObserver) context.Context {
 	return context.WithValue(ctx, blockObserverKey{}, observer)
 }
