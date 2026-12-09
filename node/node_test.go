@@ -510,7 +510,7 @@ func TestCreateProposalBlock(t *testing.T) {
 
 	proposedAppVersion := uint64(1)
 	commit := types.NewCommit(height-1, 0, types.BlockID{}, nil, nil)
-	block, _, err := blockExec.CreateProposalBlock(
+	block, _, _, err := blockExec.CreateProposalBlock(
 		ctx,
 		height,
 		0,
@@ -598,7 +598,7 @@ func TestMaxTxsProposalBlockSize(t *testing.T) {
 	)
 
 	commit := types.NewCommit(height-1, 0, types.BlockID{}, nil, nil)
-	block, _, err := blockExec.CreateProposalBlock(
+	block, _, _, err := blockExec.CreateProposalBlock(
 		ctx,
 		height,
 		0,
@@ -722,7 +722,7 @@ func TestMaxProposalBlockSize(t *testing.T) {
 		ThresholdBlockSignature: crypto.CRandBytes(bls12381.SignatureSize),
 	}
 
-	block, _, err := blockExec.CreateProposalBlock(
+	block, _, _, err := blockExec.CreateProposalBlock(
 		ctx,
 		math.MaxInt64,
 		0,

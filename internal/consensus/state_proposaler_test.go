@@ -321,7 +321,7 @@ func (suite *ProposalerTestSuite) TestDecide() {
 						suite.proposerProTxHash.Bytes(),
 						uint64(0)).
 					Once().
-					Return(suite.blockH100R0, sm.CurrentRoundState{}, nil)
+					Return(suite.blockH100R0, (*types.PartSet)(nil), sm.CurrentRoundState{}, nil)
 			},
 			wantProposal: freshProposalH100R0,
 		},
@@ -405,7 +405,7 @@ func (suite *ProposalerTestSuite) TestCreateFreshBlockOverUntimelyValidBlockHasN
 	suite.mockBlockExec.
 		On("CreateProposalBlock", mock.Anything, rs.Height, rs.Round, mock.Anything, rs.LastCommit, mock.Anything, uint64(0)).
 		Once().
-		Return(freshBlock, sm.CurrentRoundState{}, nil)
+		Return(freshBlock, (*types.PartSet)(nil), sm.CurrentRoundState{}, nil)
 
 	suite.Require().NoError(suite.proposer.Create(ctx, rs.Height, rs.Round, &rs))
 

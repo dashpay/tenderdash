@@ -81,7 +81,9 @@ func (c *blockExecutor) create(ctx context.Context, rs *cstypes.RoundState, roun
 
 	proposerProTxHash := c.privValidator.ProTxHash
 
-	ret, uncommittedState, err := c.blockExec.CreateProposalBlock(ctx, rs.Height, round, committedState, commit, proposerProTxHash, c.proposedAppVersion)
+	// The proposer does not send witness parts yet, so nothing keeps them.
+	ret, _, uncommittedState, err := c.blockExec.CreateProposalBlock(ctx, rs.Height, round, committedState, commit,
+		proposerProTxHash, c.proposedAppVersion)
 	if err != nil {
 		panic(err)
 	}
@@ -115,8 +117,8 @@ func (c *blockExecutor) ensureProcess(ctx context.Context, rs *cstypes.RoundStat
 		c.logger.Trace("CurrentRoundState is outdated, executing ProcessProposal", "crs", rs.CurrentRoundState)
 		// consensus holds no proof for the block's LastCommit, so it is verified
 		// in full
-		uncommittedState, err := c.blockExec.ProcessProposal(ctx, block, round, c.getCommittedState(), true,
-			types.VerifiedCommit{})
+		uncommittedState, err := c.blockExec.ProcessProposal(ctx, block, sm.BlockWitnesses{}, round,
+			c.getCommittedState(), true, types.VerifiedCommit{})
 		if err != nil {
 			rs.CurrentRoundState = sm.CurrentRoundState{}
 			rs.ProcessedBlockID = types.BlockID{}
@@ -133,7 +135,7 @@ func (c *blockExecutor) ensureProcess(ctx context.Context, rs *cstypes.RoundStat
 // not call it.
 func processedFor(rs *cstypes.RoundState, round int32) bool {
 	crs := &rs.CurrentRoundState
-	return rs.ProposalBlock != nil && crs.Params.Source == sm.ProcessProposalSource &&
+	return rs.ProposalBlock != nil && crs.Params.Source == sm.ProcessProposalSource && !crs.WitnessesOmitted &&
 		crs.MatchesBlock(rs.ProposalBlock.Header, round) &&
 		!rs.ProcessedBlockID.IsNil() && rs.ProcessedBlockID.Equals(rs.ProposalBlock.BlockID(rs.ProposalBlockParts))
 }

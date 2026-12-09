@@ -290,7 +290,7 @@ func (r *BlockReplayer) replayBlock(
 	state.ConsensusParams = params
 	// Extra check to ensure the app was not changed in a way it shouldn't have.
 	// The replayer holds no proof for block.LastCommit.
-	ucState, err := r.blockExec.ProcessProposal(ctx, block, commit.Round, state, false,
+	ucState, err := r.blockExec.ProcessProposal(ctx, block, sm.BlockWitnesses{}, commit.Round, state, false,
 		types.VerifiedCommit{})
 	if err != nil {
 		return sm.CurrentRoundState{}, fmt.Errorf("blockReplayer process proposal: %w", err)
@@ -303,7 +303,7 @@ func (r *BlockReplayer) replayBlock(
 	// We emit events for the index services at the final block due to the sync issue when
 	// the node shutdown during the block committing status.
 	// For all other cases, we disable emitting events by providing blockExec=nil in ExecReplayedCommitBlock
-	_, err = sm.ExecReplayedCommitBlock(ctx, r.appClient, block, commit, r.logger)
+	_, err = sm.ExecReplayedCommitBlock(ctx, r.appClient, block, commit, state.ConsensusParams, r.logger)
 	if err != nil {
 		return sm.CurrentRoundState{}, err
 	}

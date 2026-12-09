@@ -107,7 +107,7 @@ func TestBlockApplierApply(t *testing.T) {
 					Once().
 					Return(nil)
 				mockBlockExec.
-					On("ProcessProposal", mock.Anything, blockH1, commitH1.Round, initialState, true, types.VerifiedCommit{}).
+					On("ProcessProposal", mock.Anything, blockH1, mock.Anything, commitH1.Round, initialState, true, types.VerifiedCommit{}).
 					Once().
 					Return(sm.CurrentRoundState{}, nil)
 				mockBlockExec.
@@ -158,7 +158,7 @@ func TestBlockApplierApply(t *testing.T) {
 					Once().
 					Return(nil)
 				mockBlockExec.
-					On("ProcessProposal", mock.Anything, blockH1, commitH1.Round, initialState, true, types.VerifiedCommit{}).
+					On("ProcessProposal", mock.Anything, blockH1, mock.Anything, commitH1.Round, initialState, true, types.VerifiedCommit{}).
 					Once().
 					Return(sm.CurrentRoundState{}, nil)
 				mockBlockExec.
@@ -264,7 +264,7 @@ func TestBlockApplierDoesNotSaveBlockRejectedByApp(t *testing.T) {
 		Once().
 		Return(nil)
 	mockBlockExec.
-		On("ProcessProposal", mock.Anything, block, commit.Round, initialState, true, types.VerifiedCommit{}).
+		On("ProcessProposal", mock.Anything, block, mock.Anything, commit.Round, initialState, true, types.VerifiedCommit{}).
 		Once().
 		Return(sm.CurrentRoundState{}, errors.New("app rejected the block"))
 
@@ -299,7 +299,7 @@ func TestBlockApplierSavesBlockBeforeFinalize(t *testing.T) {
 		Once().
 		Return(nil)
 	mockBlockExec.
-		On("ProcessProposal", mock.Anything, block, commit.Round, initialState, true, types.VerifiedCommit{}).
+		On("ProcessProposal", mock.Anything, block, mock.Anything, commit.Round, initialState, true, types.VerifiedCommit{}).
 		Once().
 		Run(func(mock.Arguments) { calls = append(calls, "process") }).
 		Return(sm.CurrentRoundState{}, nil)
@@ -340,7 +340,7 @@ func TestBlockApplierRecordsStageMetrics(t *testing.T) {
 		Once().Return(types.VerifiedCommit{}, errors.New("bad signature"))
 	acceptCommitExtensions(mockBlockExec, mockBlockStore.On("SaveBlock", blockH1, mock.Anything, commitH1).Twice())
 	mockBlockExec.On("ValidateBlock", mock.Anything, mock.Anything, blockH1, types.VerifiedCommit{}).Twice().Return(nil)
-	mockBlockExec.On("ProcessProposal", mock.Anything, blockH1, commitH1.Round, initialState, true, types.VerifiedCommit{}).
+	mockBlockExec.On("ProcessProposal", mock.Anything, blockH1, mock.Anything, commitH1.Round, initialState, true, types.VerifiedCommit{}).
 		Twice().Return(sm.CurrentRoundState{}, nil)
 	mockBlockExec.On("FinalizeBlock", mock.Anything, initialState, sm.CurrentRoundState{}, mock.Anything, blockH1, commitH1, types.VerifiedCommit{}).
 		Twice().Return(initialState, nil, nil)
@@ -441,7 +441,7 @@ func TestBlockApplierOffersTheVerifiedCommitForward(t *testing.T) {
 		acceptCommitExtensions(blockExec, blockStore.On("SaveBlock", mock.Anything, mock.Anything, mock.Anything).Maybe())
 		blockExec.On("VerifyCommit", mock.Anything, blockH1ID, blockH1.Height, commitH1).Once().Return(verifiedH1, nil)
 		blockExec.On("ValidateBlock", mock.Anything, mock.Anything, blockH1, none).Once().Return(nil)
-		blockExec.On("ProcessProposal", mock.Anything, blockH1, commitH1.Round, mock.Anything, true, none).
+		blockExec.On("ProcessProposal", mock.Anything, blockH1, mock.Anything, commitH1.Round, mock.Anything, true, none).
 			Once().Return(sm.CurrentRoundState{}, nil)
 		blockExec.On("FinalizeBlock", mock.Anything, mock.Anything, mock.Anything, blockH1ID, blockH1, commitH1, none).
 			Once().Return(initialState, nil, nil)
@@ -453,7 +453,7 @@ func TestBlockApplierOffersTheVerifiedCommitForward(t *testing.T) {
 	expectH2 := func(blockExec *mocks.Executor, lastCommit types.VerifiedCommit) {
 		blockExec.On("VerifyCommit", mock.Anything, blockH2ID, blockH2.Height, commitH2).Once().Return(none, nil)
 		blockExec.On("ValidateBlock", mock.Anything, mock.Anything, blockH2, lastCommit).Once().Return(nil)
-		blockExec.On("ProcessProposal", mock.Anything, blockH2, commitH2.Round, mock.Anything, true, lastCommit).
+		blockExec.On("ProcessProposal", mock.Anything, blockH2, mock.Anything, commitH2.Round, mock.Anything, true, lastCommit).
 			Once().Return(sm.CurrentRoundState{}, nil)
 		blockExec.On("FinalizeBlock", mock.Anything, mock.Anything, mock.Anything, blockH2ID, blockH2, commitH2, lastCommit).
 			Once().Return(initialState, nil, nil)
@@ -603,7 +603,7 @@ func TestFinalizeBlockGetsCommittedBlockID(t *testing.T) {
 	want := seenCommit.BlockID.ToProto()
 	require.Equal(t, []*tmproto.BlockID{&want}, finalizeApp.blockIDs, "applying the block")
 
-	_, err = sm.ExecReplayedCommitBlock(ctx, localClient, block, seenCommit, logger)
+	_, err = sm.ExecReplayedCommitBlock(ctx, localClient, block, seenCommit, state.ConsensusParams, logger)
 	require.NoError(t, err)
 	require.Equal(t, []*tmproto.BlockID{&want, &want}, finalizeApp.blockIDs, "replaying the block")
 }
