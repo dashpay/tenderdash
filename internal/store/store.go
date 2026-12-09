@@ -180,6 +180,10 @@ func (bs *BlockStore) LoadBaseMeta() *types.BlockMeta {
 
 // LoadBlock returns the block with the given height.
 // If no block is found for that height, it returns nil.
+// The block keeps the Block.WitnessPartSetHeader of its stored bytes, which a
+// block saved in its received, legacy view may carry without any witness status
+// or gap keys. Callers filter a loaded block's witness fields by the consensus
+// version in force at its height.
 func (bs *BlockStore) LoadBlock(height int64) *types.Block {
 	var blockMeta = bs.LoadBlockMeta(height)
 	if blockMeta == nil {
@@ -560,6 +564,9 @@ func (bs *BlockStore) batchDelete(
 //	If all the nodes restart after committing a block,
 //	we need this to reload the precommits to catch-up nodes to the
 //	most recent height.  Otherwise they'd stall at H-1.
+//
+// Witness keys follow block.WitnessPartSetHeader of the block passed in, never
+// the bytes of blockParts.
 func (bs *BlockStore) SaveBlock(block *types.Block, blockParts *types.PartSet, seenCommit *types.Commit) {
 	if block == nil {
 		panic("BlockStore can only save a non-nil block")

@@ -14,7 +14,10 @@ import (
 )
 
 // WitnessStatus records how this node processed the witnesses of a stored block
-// that has a witness commitment. Its values are stored on disk.
+// that has a witness commitment. Its values are stored on disk. The status and
+// the gap keys follow the block passed to SaveBlock or SaveBlockWithWitness, not
+// its stored bytes: a block decoded with types.ReceivedBlockFromProto has none,
+// even when its stored bytes carry a commitment.
 type WitnessStatus uint8
 
 const (
