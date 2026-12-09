@@ -375,9 +375,13 @@ func (c *Client) BlockchainInfo(ctx context.Context, minHeight, maxHeight int64)
 		if err != nil {
 			return nil, fmt.Errorf("trusted header %d: %w", meta.Header.Height, err)
 		}
-		if bmH, tH := meta.Header.Hash(), h.Hash(); !bytes.Equal(bmH, tH) {
+		if !meta.Header.Equals(h.Header) {
 			return nil, fmt.Errorf("block meta header %X does not match with trusted header %X",
-				bmH, tH)
+				meta.Header.Hash(), h.Hash())
+		}
+		if !meta.BlockID.Equals(h.Commit.BlockID) {
+			return nil, fmt.Errorf("block meta blockID %v does not match with trusted blockID %v",
+				meta.BlockID, h.Commit.BlockID)
 		}
 	}
 
@@ -418,9 +422,13 @@ func (c *Client) Block(ctx context.Context, height *int64) (*coretypes.ResultBlo
 	}
 
 	// Verify block.
-	if bH, tH := res.Block.Hash(), l.Hash(); !bytes.Equal(bH, tH) {
+	if !res.Block.Header.Equals(l.Header) {
 		return nil, fmt.Errorf("block header %X does not match with trusted header %X",
-			bH, tH)
+			res.Block.Hash(), l.Hash())
+	}
+	if !res.BlockID.Equals(l.Commit.BlockID) {
+		return nil, fmt.Errorf("blockID %v does not match with trusted blockID %v",
+			res.BlockID, l.Commit.BlockID)
 	}
 
 	return res, nil
@@ -452,9 +460,13 @@ func (c *Client) BlockByHash(ctx context.Context, hash tmbytes.HexBytes) (*coret
 	}
 
 	// Verify block.
-	if bH, tH := res.Block.Hash(), l.Hash(); !bytes.Equal(bH, tH) {
+	if !res.Block.Header.Equals(l.Header) {
 		return nil, fmt.Errorf("block header %X does not match with trusted header %X",
-			bH, tH)
+			res.Block.Hash(), l.Hash())
+	}
+	if !res.BlockID.Equals(l.Commit.BlockID) {
+		return nil, fmt.Errorf("blockID %v does not match with trusted blockID %v",
+			res.BlockID, l.Commit.BlockID)
 	}
 
 	return res, nil
@@ -533,8 +545,8 @@ func (c *Client) HeaderByHash(ctx context.Context, hash tmbytes.HexBytes) (*core
 		return nil, err
 	}
 
-	if !bytes.Equal(lb.Header.Hash(), res.Header.Hash()) {
-		return nil, fmt.Errorf("primary header hash does not match trusted header hash. (%X != %X)",
+	if !lb.Header.Equals(res.Header) {
+		return nil, fmt.Errorf("primary header does not match trusted header. (%X != %X)",
 			lb.Header.Hash(), res.Header.Hash())
 	}
 
