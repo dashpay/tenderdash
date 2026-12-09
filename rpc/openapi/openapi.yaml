@@ -114,11 +114,15 @@ paths:
             The witness of the transaction, for a transaction in the witness
             envelope of the segregated witness rules. A pair refused before
             CheckTx is answered with JSON-RPC error -32007, "Tx malformed",
-            when the witness does not match the envelope; -32008, "Witnesses
-            forbidden", while the consensus parameters forbid witnesses; and
-            -32001, "Tx too large", when the witness, with the tag and length
-            of its sidecar entry, exceeds `block.max_witness_bytes`, or the
+            for a pair that is not well formed: a witness that does not match
+            its envelope or beside a transaction that is not one, and, from
+            consensus version 3, a transaction starting with the byte 0xff
+            without a witness; -32008, "Witnesses forbidden", for a witness
+            while the consensus parameters forbid witnesses; and -32001, "Tx
+            too large", when the witness, with the tag and length of its
+            sidecar entry, exceeds `block.max_witness_bytes`, or the
             transaction and its witness together exceed `mempool.max-tx-bytes`.
+            These refusals come before any duplicate answer.
       responses:
         "200":
           description: Empty
@@ -170,11 +174,15 @@ paths:
             The witness of the transaction, for a transaction in the witness
             envelope of the segregated witness rules. A pair refused before
             CheckTx is answered with JSON-RPC error -32007, "Tx malformed",
-            when the witness does not match the envelope; -32008, "Witnesses
-            forbidden", while the consensus parameters forbid witnesses; and
-            -32001, "Tx too large", when the witness, with the tag and length
-            of its sidecar entry, exceeds `block.max_witness_bytes`, or the
+            for a pair that is not well formed: a witness that does not match
+            its envelope or beside a transaction that is not one, and, from
+            consensus version 3, a transaction starting with the byte 0xff
+            without a witness; -32008, "Witnesses forbidden", for a witness
+            while the consensus parameters forbid witnesses; and -32001, "Tx
+            too large", when the witness, with the tag and length of its
+            sidecar entry, exceeds `block.max_witness_bytes`, or the
             transaction and its witness together exceed `mempool.max-tx-bytes`.
+            These refusals come before any duplicate answer.
       responses:
         "200":
           description: Empty
@@ -228,13 +236,8 @@ paths:
           example: "0x0a0b"
           description: |
             The witness of the transaction, for a transaction in the witness
-            envelope of the segregated witness rules. A pair refused before
-            CheckTx is answered with JSON-RPC error -32007, "Tx malformed",
-            when the witness does not match the envelope; -32008, "Witnesses
-            forbidden", while the consensus parameters forbid witnesses; and
-            -32001, "Tx too large", when the witness, with the tag and length
-            of its sidecar entry, exceeds `block.max_witness_bytes`, or the
-            transaction and its witness together exceed `mempool.max-tx-bytes`.
+            envelope of the segregated witness rules. The node returns before
+            checking the pair, so its refusal is not reported.
       responses:
         "200":
           description: empty answer
@@ -294,11 +297,15 @@ paths:
             The witness of the transaction, for a transaction in the witness
             envelope of the segregated witness rules. A pair refused before
             CheckTx is answered with JSON-RPC error -32007, "Tx malformed",
-            when the witness does not match the envelope; -32008, "Witnesses
-            forbidden", while the consensus parameters forbid witnesses; and
-            -32001, "Tx too large", when the witness, with the tag and length
-            of its sidecar entry, exceeds `block.max_witness_bytes`, or the
+            for a pair that is not well formed: a witness that does not match
+            its envelope or beside a transaction that is not one, and, from
+            consensus version 3, a transaction starting with the byte 0xff
+            without a witness; -32008, "Witnesses forbidden", for a witness
+            while the consensus parameters forbid witnesses; and -32001, "Tx
+            too large", when the witness, with the tag and length of its
+            sidecar entry, exceeds `block.max_witness_bytes`, or the
             transaction and its witness together exceed `mempool.max-tx-bytes`.
+            These refusals come before any duplicate answer.
       responses:
         "200":
           description: empty answer
@@ -340,11 +347,13 @@ paths:
             The witness of the transaction, for a transaction in the witness
             envelope of the segregated witness rules. A pair refused before
             CheckTx is answered with JSON-RPC error -32007, "Tx malformed",
-            when the witness does not match the envelope; -32008, "Witnesses
-            forbidden", while the consensus parameters forbid witnesses; and
-            -32001, "Tx too large", when the witness, with the tag and length
-            of its sidecar entry, exceeds `block.max_witness_bytes`, or the
-            transaction and its witness together exceed `mempool.max-tx-bytes`.
+            for a pair that is not well formed: a witness that does not match
+            its envelope or beside a transaction that is not one, and, from
+            consensus version 3, a transaction starting with the byte 0xff
+            without a witness; -32008, "Witnesses forbidden", for a witness
+            while the consensus parameters forbid witnesses; and -32001, "Tx
+            too large", when the witness, with the tag and length of its
+            sidecar entry, exceeds `block.max_witness_bytes`.
       responses:
         "200":
           description: ABCI application's CheckTx response
