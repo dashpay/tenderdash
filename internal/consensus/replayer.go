@@ -326,8 +326,10 @@ func (r *BlockReplayer) replayBlock(
 	return ucState, nil
 }
 
-// syncStateAt loads block's data for a height H to sync it with the application.
-// In order to sync block is used BlockExecutor.ApplyBlock method
+// syncStateAt applies the stored block at height, saved and not yet applied,
+// with BlockExecutor.ApplyBlockWithWitnesses and the witnesses replayWitnesses
+// selects; FinalizeBlock compares the ProcessProposal result with the header
+// before it calls the application.
 func (r *BlockReplayer) syncStateAt(
 	ctx context.Context,
 	state sm.State,
