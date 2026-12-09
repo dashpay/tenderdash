@@ -206,7 +206,9 @@ timeouts and the two segregated witness block limits. Durations are signed
 64-bit nanosecond counts.
 `Version.AppVersion` is removed and therefore not committed (see
 [application version](#application-version-is-not-a-consensus-parameter)).
-Tags are contiguous; the schema is not frozen yet.
+Tags 1 to 19 are contiguous. The schema is frozen once this specification
+merges: changing it afterwards needs a separate maintainer decision, applied in
+step in every repository that implements it.
 
 | Tag | Snapshot field | Protobuf type | Effective source |
 | --- | --- | --- | --- |
@@ -254,8 +256,8 @@ set. Null and zero voting thresholds remain distinct snapshots; resolving a
 threshold to a quorum default MUST NOT erase this distinction. Duration conversion
 MUST be exact and within int64 range; reject overflow and invalid effective values.
 
-The `HashedParamsV2` field meanings, tags, wire types and canonical encoding MUST
-be frozen before activation. A future parameter or changed interpretation requires
+The `HashedParamsV2` field meanings, tags, wire types and canonical encoding are
+frozen once this specification merges, and so before activation. A future parameter or changed interpretation requires
 a new consensus version with a reviewed hash rule, not silent omission or mutation
 of this snapshot. The existing `HashedParams` schema and historical bytes remain
 unchanged.
