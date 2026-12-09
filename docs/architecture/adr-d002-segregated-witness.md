@@ -378,8 +378,10 @@ they reach a live network.
 * **Q3. Version numbers.** Which of `P2PProtocol` and the ABCI version change
   is decided at release. `BlockProtocol` is compared with every header of the
   chain, so it cannot change at an activation height.
-* **Q4. Trust anchor distribution.** Is the anchor only an operator setting,
-  or should releases ship a recent one?
+* **Q4. Trust anchor distribution.** Decided: the anchor is only an operator
+  setting, and releases ship none. The first activation does not need it, since
+  a node syncs from archive nodes without one; the setting may follow in a
+  later release.
 
 ## References
 

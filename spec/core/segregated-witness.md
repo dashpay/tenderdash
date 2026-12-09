@@ -853,8 +853,8 @@ keeps looking until a peer that holds the witnesses appears. It MUST NOT
 omit witnesses because peers lack them: peers are not trusted to decide what
 a node validates.
 
-A trust anchor is an optional operator shortcut. A node syncs without one,
-from archive nodes.
+A trust anchor is an optional operator shortcut, and releases ship none. A
+node syncs without one, from archive nodes.
 
 A node omits witnesses only for the block of its **witness trust anchor** and
 for that block's ancestors. The anchor is a height and the complete `BlockID`
