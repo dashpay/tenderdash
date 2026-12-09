@@ -176,6 +176,16 @@ type (
 		// lastUnavailableReport is when a missing sidecar was last reported. Used
 		// by the witness request loop only.
 		lastUnavailableReport time.Time
+		// rotator replaces peers while no peer holds a needed sidecar; may be nil.
+		rotator PeerRotator
+		// archivePeers are the peers listed in witness-archive-peers, and
+		// initialHeight the chain's initial height, which an archive peer's
+		// witness base is. Both are set before the synchronizer starts.
+		archivePeers  map[types.NodeID]bool
+		initialHeight int64
+		// archiveWarned holds the witness base last reported for a listed peer
+		// whose witness base is not initialHeight. Guarded by mtx.
+		archiveWarned map[types.NodeID]int64
 
 		ctx context.Context
 	}
@@ -227,6 +237,7 @@ func NewSynchronizer(start int64, client client.BlockClient, blockExec *blockApp
 		pendingWitness:  map[int64]WitnessResponse{},
 		witnessInFlight: map[int64]bool{},
 		witnessWake:     make(chan struct{}, 1),
+		archiveWarned:   map[types.NodeID]int64{},
 		precision:       types.DefaultSynchronyParams().Precision,
 		asked:           map[types.NodeID]bool{},
 	}
@@ -272,6 +283,7 @@ func (s *Synchronizer) OnStart(ctx context.Context) error {
 		s.lastBlockTime = state.LastBlockTime
 		s.precision = state.ConsensusParams.Synchrony.SynchronyParamsOrDefaults().Precision
 		s.setSegwit(state.ConsensusParams.Version.SegregatedWitnessEnabled())
+		s.initialHeight = state.InitialHeight
 	}
 	s.ctx = ctx
 	applicationCtx, ok := ctx.Value(applicationContextKey{}).(context.Context)
@@ -813,6 +825,7 @@ func (s *Synchronizer) LastAdvance() time.Time {
 // range and leaves everything we know about its outstanding requests intact.
 func (s *Synchronizer) AddPeer(peer PeerData) {
 	s.peerStore.Upsert(peer)
+	s.checkArchivePeer(peer)
 }
 
 // RemovePeer removes the peer with peerID from the synchronizer. If there's no peer

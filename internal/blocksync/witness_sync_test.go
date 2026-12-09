@@ -5,9 +5,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/jonboulle/clockwork"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
@@ -234,7 +236,7 @@ func TestWrongSidecarMarksItsPeerFaulty(t *testing.T) {
 	_, found := pool.peerStore.Get("bad")
 	require.False(t, found)
 	require.Equal(t, []int64{1}, pool.witnessHeights())
-	peer, ok := pool.peerStore.reserveWitnessPeer(1)
+	peer, ok := pool.peerStore.reserveWitnessPeer(1, nil)
 	require.True(t, ok)
 	require.Equal(t, types.NodeID("good"), peer.peerID)
 
@@ -298,13 +300,13 @@ func TestReserveWitnessPeer(t *testing.T) {
 		peerWithWitnessBase("pruned", 1, 100, 50),
 		peerWithWitnessBase("behind", 1, 9, 1),
 	)
-	_, ok := peers.reserveWitnessPeer(10)
+	_, ok := peers.reserveWitnessPeer(10, nil)
 	require.False(t, ok)
 	require.False(t, peers.HasWitnessPeer(10))
 
 	peers.Upsert(peerWithWitnessBase("holder", 1, 100, 5))
 	require.True(t, peers.HasWitnessPeer(10))
-	peer, ok := peers.reserveWitnessPeer(10)
+	peer, ok := peers.reserveWitnessPeer(10, nil)
 	require.True(t, ok)
 	require.Equal(t, types.NodeID("holder"), peer.peerID)
 
@@ -329,7 +331,7 @@ func TestNoWitnessResponseAsksAnotherPeer(t *testing.T) {
 	_, found := pool.peerStore.Get("a")
 	require.True(t, found)
 	require.Equal(t, []int64{1}, pool.witnessHeights())
-	peer, ok := pool.peerStore.reserveWitnessPeer(1)
+	peer, ok := pool.peerStore.reserveWitnessPeer(1, nil)
 	require.True(t, ok)
 	require.Equal(t, types.NodeID("b"), peer.peerID)
 }
@@ -446,4 +448,92 @@ func TestAddWitness(t *testing.T) {
 
 	pool.RemovePeer("a")
 	require.Empty(t, pool.pendingWitness)
+}
+
+// rotatorFunc is a PeerRotator.
+type rotatorFunc func(peerID types.NodeID) bool
+
+func (f rotatorFunc) RotatePeer(peerID types.NodeID) bool { return f(peerID) }
+
+// Acceptance: while no peer holds the sidecar of the block to apply, the node
+// rotates out one peer that does not hold it per report.
+func TestUnavailableSidecarRotatesAPeerWithoutIt(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	clock := clockwork.NewFakeClock()
+	var rotated []types.NodeID
+	rotator := rotatorFunc(func(peerID types.NodeID) bool {
+		rotated = append(rotated, peerID)
+		return peerID != "reserved"
+	})
+	applier := newBlockApplier(mocks.NewExecutor(t), mocks.NewBlockStore(t))
+	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), applier, WithClock(clock), WithPeerRotator(rotator))
+	for _, peer := range []PeerData{
+		peerWithWitnessBase("reserved", 1, 10, 0),
+		peerWithWitnessBase("pruned", 1, 10, 5),
+	} {
+		pool.AddPeer(peer)
+	}
+	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, true)
+
+	pool.wakeWitnessRequests()
+	require.NoError(t, pool.produceWitnessJobs(ctx))
+	require.Contains(t, rotated, types.NodeID("pruned"))
+	require.Equal(t, types.NodeID("pruned"), rotated[len(rotated)-1], "one peer is rotated out per report")
+
+	rotated = nil
+	pool.wakeWitnessRequests()
+	require.NoError(t, pool.produceWitnessJobs(ctx))
+	require.Empty(t, rotated, "no rotation before the next report")
+
+	clock.Advance(sidecarReportInterval)
+	pool.wakeWitnessRequests()
+	require.NoError(t, pool.produceWitnessJobs(ctx))
+	require.NotEmpty(t, rotated)
+}
+
+// A listed archive peer whose witness base is the initial height is preferred
+// for history; one with another witness base is not.
+func TestArchivePeerPreferredForHistory(t *testing.T) {
+	applier := newBlockApplier(mocks.NewExecutor(t), mocks.NewBlockStore(t))
+	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), applier, WithArchivePeers([]types.NodeID{"archive", "partial"}))
+	pool.initialHeight = 1
+	for _, peer := range []PeerData{
+		peerWithWitnessBase("other", 1, 100, 1),
+		peerWithWitnessBase("partial", 1, 100, 5),
+		peerWithWitnessBase("archive", 1, 100, 1),
+	} {
+		pool.AddPeer(peer)
+	}
+	for range 5 {
+		peer, ok := pool.peerStore.reserveWitnessPeer(10, pool.preferredForHistory)
+		require.True(t, ok)
+		require.Equal(t, types.NodeID("archive"), peer.peerID)
+		pool.peerStore.Update(peer.peerID, AddNumPending(-1))
+	}
+	pool.peerStore.Delete("archive")
+	peer, ok := pool.peerStore.reserveWitnessPeer(10, pool.preferredForHistory)
+	require.True(t, ok)
+	require.Contains(t, []types.NodeID{"other", "partial"}, peer.peerID)
+}
+
+// A listed archive peer whose witness base is not the initial height is
+// reported to the operator, once, after activation only.
+func TestArchivePeerWithAnotherWitnessBaseIsReported(t *testing.T) {
+	var logs bytes.Buffer
+	logger, err := log.NewLogger(config.DefaultLogLevel, &logs)
+	require.NoError(t, err)
+	applier := newBlockApplier(mocks.NewExecutor(t), mocks.NewBlockStore(t))
+	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), applier, WithLogger(logger),
+		WithArchivePeers([]types.NodeID{"archive"}))
+	pool.initialHeight = 1
+
+	pool.AddPeer(peerWithWitnessBase("archive", 1, 100, 0))
+	require.Empty(t, logs.String(), "nothing is reported before activation")
+
+	pool.segwit = true
+	pool.AddPeer(peerWithWitnessBase("archive", 1, 100, 5))
+	pool.AddPeer(peerWithWitnessBase("archive", 1, 101, 5))
+	pool.AddPeer(peerWithWitnessBase("archive", 1, 101, 1))
+	require.Equal(t, 1, strings.Count(logs.String(), "witness-archive-peers"))
 }

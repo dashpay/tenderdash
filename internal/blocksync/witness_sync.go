@@ -9,6 +9,7 @@ import (
 	"github.com/dashpay/tenderdash/internal/p2p"
 	"github.com/dashpay/tenderdash/internal/p2p/client"
 	"github.com/dashpay/tenderdash/libs/workerpool"
+	"github.com/dashpay/tenderdash/types"
 )
 
 // sidecarReportInterval is how often a sidecar no peer holds is reported.
@@ -17,6 +18,60 @@ const sidecarReportInterval = statusUpdateIntervalSeconds * time.Second
 // errSidecarUnavailable is reported while no connected peer holds the sidecar of
 // the block to apply.
 var errSidecarUnavailable = errors.New("sidecar unavailable: no archive peer")
+
+// PeerRotator replaces a connected peer with one not tried yet. A peer with a
+// reserved slot is kept; RotatePeer reports whether the peer is rotated out.
+type PeerRotator interface {
+	RotatePeer(peerID types.NodeID) bool
+}
+
+// WithPeerRotator sets what block sync uses to replace peers while no connected
+// peer holds the sidecar it needs.
+func WithPeerRotator(rotator PeerRotator) OptionFunc {
+	return func(s *Synchronizer) {
+		s.rotator = rotator
+	}
+}
+
+// WithArchivePeers sets the peers listed in witness-archive-peers.
+func WithArchivePeers(peerIDs []types.NodeID) OptionFunc {
+	return func(s *Synchronizer) {
+		s.archivePeers = make(map[types.NodeID]bool, len(peerIDs))
+		for _, peerID := range peerIDs {
+			s.archivePeers[peerID] = true
+		}
+	}
+}
+
+// preferredForHistory says peer is a listed archive peer that holds every
+// sidecar from the initial height.
+func (s *Synchronizer) preferredForHistory(peer PeerData) bool {
+	return s.archivePeers[peer.peerID] && peer.witnessBase == s.initialHeight
+}
+
+// checkArchivePeer reports, once per witness base, a listed archive peer whose
+// witness base is not the initial height. It stays a persistent peer and is not
+// preferred for history.
+func (s *Synchronizer) checkArchivePeer(peer PeerData) {
+	if !s.archivePeers[peer.peerID] {
+		return
+	}
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+	if !s.segwit || peer.witnessBase == s.initialHeight {
+		delete(s.archiveWarned, peer.peerID)
+		return
+	}
+	if warned, ok := s.archiveWarned[peer.peerID]; ok && warned == peer.witnessBase {
+		return
+	}
+	s.archiveWarned[peer.peerID] = peer.witnessBase
+	s.logger.Warn("listed archive peer does not hold every sidecar, not preferring it for history",
+		"peer", peer.peerID,
+		"witness_base", peer.witnessBase,
+		"initial_height", s.initialHeight,
+		"setting", "witness-archive-peers")
+}
 
 func (s *Synchronizer) setSegwit(segwit bool) {
 	s.mtx.Lock()
@@ -82,7 +137,7 @@ func (s *Synchronizer) produceWitnessJobs(ctx context.Context) error {
 	case <-s.clock.After(time.Second):
 	}
 	for _, height := range s.witnessHeights() {
-		peer, ok := s.peerStore.reserveWitnessPeer(height)
+		peer, ok := s.peerStore.reserveWitnessPeer(height, s.preferredForHistory)
 		if !ok {
 			s.reportUnavailableSidecar(height)
 			continue
@@ -100,7 +155,8 @@ func (s *Synchronizer) produceWitnessJobs(ctx context.Context) error {
 }
 
 // reportUnavailableSidecar reports, at most once per sidecarReportInterval, that
-// no peer holds the sidecar of the block to apply, which block sync waits for.
+// no peer holds the sidecar of the block to apply, which block sync waits for,
+// and each time rotates out one peer, none of which holds it.
 func (s *Synchronizer) reportUnavailableSidecar(height int64) {
 	applyHeight, _ := s.GetStatus()
 	if height != applyHeight || s.peerStore.HasWitnessPeer(height) {
@@ -115,6 +171,18 @@ func (s *Synchronizer) reportUnavailableSidecar(height int64) {
 		"height", height,
 		"setting", "witness-archive-peers",
 		"hint", "list archive nodes, whose witness base is the initial height, in witness-archive-peers")
+	if s.rotator == nil {
+		return
+	}
+	for _, peer := range s.peerStore.All() {
+		if s.rotator.RotatePeer(peer.peerID) {
+			s.logger.Info("rotating out a peer that does not hold the sidecar needed",
+				"peer", peer.peerID,
+				"height", height,
+				"witness_base", peer.witnessBase)
+			return
+		}
+	}
 }
 
 func (s *Synchronizer) setWitnessInFlight(height int64, inFlight bool) {
