@@ -1273,6 +1273,17 @@ func (bs *mockBlockStore) SaveBlock(
 	bs.commits = append(bs.commits, seenCommit)
 }
 
+func (bs *mockBlockStore) SaveBlockWithWitness(
+	block *types.Block,
+	blockParts *types.PartSet,
+	seenCommit *types.Commit,
+	_witnessParts *types.PartSet,
+	_status types.WitnessStatus,
+) error {
+	bs.SaveBlock(block, blockParts, seenCommit)
+	return nil
+}
+
 func (bs *mockBlockStore) LoadBlockCommit(height int64) *types.Commit {
 	return bs.commits[height-1]
 }

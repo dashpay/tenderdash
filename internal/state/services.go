@@ -28,6 +28,16 @@ type BlockStore interface {
 	LoadBlock(height int64) *types.Block
 
 	SaveBlock(block *types.Block, blockParts *types.PartSet, seenCommit *types.Commit)
+	// SaveBlockWithWitness saves a block as SaveBlock does and, for a block
+	// with a witness commitment, its sidecar and witness status, all in one
+	// atomic write. Nothing is written when an error is returned.
+	SaveBlockWithWitness(
+		block *types.Block,
+		blockParts *types.PartSet,
+		seenCommit *types.Commit,
+		witnessParts *types.PartSet,
+		status types.WitnessStatus,
+	) error
 
 	PruneBlocks(height int64) (uint64, error)
 
