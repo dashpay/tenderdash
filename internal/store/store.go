@@ -182,8 +182,9 @@ func (bs *BlockStore) LoadBaseMeta() *types.BlockMeta {
 // If no block is found for that height, it returns nil.
 // The block keeps the Block.WitnessPartSetHeader of its stored bytes, which a
 // block saved in its received, legacy view may carry without any witness status
-// or gap keys. Callers filter a loaded block's witness fields by the consensus
-// version in force at its height.
+// or gap keys, unless that field does not decode: the block then has none.
+// Callers filter a loaded block's witness fields by the consensus version in
+// force at its height.
 func (bs *BlockStore) LoadBlock(height int64) *types.Block {
 	var blockMeta = bs.LoadBlockMeta(height)
 	if blockMeta == nil {
@@ -202,6 +203,12 @@ func (bs *BlockStore) LoadBlock(height int64) *types.Block {
 		buf = append(buf, part.Bytes...)
 	}
 	err := proto.Unmarshal(buf, pbb)
+	if err != nil && pbb.UnmarshalLegacy(buf) == nil {
+		// Only a block committed below CONSENSUS_VERSION_3 can carry a
+		// Block.WitnessPartSetHeader that does not decode, and the field is
+		// ignored there: the block is read as earlier releases read it.
+		err = nil
+	}
 	if err != nil {
 		// NOTE: The existence of meta should imply the existence of the
 		// block. So, make sure meta is only saved after blocks are saved.
