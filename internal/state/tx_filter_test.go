@@ -39,7 +39,7 @@ func TestTxFilter(t *testing.T) {
 			require.NoError(t, err)
 			tx := types.Tx(tmrand.Bytes(tc.bytes))
 			// Read MaxDataBytes, for debugging/logging only
-			maxDataBytes, err := types.MaxDataBytes(state.ConsensusParams.Block.MaxBytes, nil, 0)
+			maxDataBytes, err := types.MaxDataBytes(state.ConsensusParams.Block.MaxBytes, nil, 0, 0)
 			require.NoError(t, err)
 
 			f := sm.TxPreCheckForState(state)
