@@ -45,7 +45,6 @@ func (g *nodeGen) initState(t *testing.T) {
 	require.NoError(t, err, "failed to read genesis file")
 	state, err := sm.MakeGenesisState(genDoc)
 	require.NoError(t, err, "failed to make genesis state")
-	state.Version.Consensus.App = kvstore.ProtocolVersion
 	g.state = &state
 }
 

@@ -106,7 +106,7 @@ versioning that this can refer to)
 | Name  | type   | Description                                                                                                     | Validation                                                                                                                                        |
 | ----- | ------ | --------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Block | uint64 | This number represents the version of the block protocol and must be the same throughout an operational network | Must be equal to protocol version being used in a network (`block.Version.Block == state.Version.Consensus.Block`)                                |
-| App   | uint64 | Application version used for this block; `PrepareProposal` can override it.                                     | Basic block validation does not require equality with the last committed application version (`validateBlock` in `internal/state/validation.go`). |
+| App   | uint64 | Application version used for this block, set from `ResponsePrepareProposal.app_version`.                        | Basic block validation does not require equality with the last committed application version (`validateBlock` in `internal/state/validation.go`). |
 
 ## BlockID
 

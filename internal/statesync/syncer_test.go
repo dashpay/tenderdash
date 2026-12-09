@@ -77,11 +77,8 @@ func (suite *SyncerTestSuite) TestSyncAny() {
 	state := sm.State{
 		ChainID: "chain",
 		Version: sm.Version{
-			Consensus: version.Consensus{
-				Block: version.BlockProtocol,
-				App:   testAppVersion,
-			},
-			Software: version.TMCoreSemVer,
+			Consensus: sm.ConsensusVersion{Block: version.BlockProtocol},
+			Software:  version.TMCoreSemVer,
 		},
 		InitialHeight:   1,
 		LastBlockHeight: 1,
@@ -125,6 +122,10 @@ func (suite *SyncerTestSuite) TestSyncAny() {
 	suite.stateProvider.
 		On("State", mock.Anything, uint64(1)).
 		Return(state, nil)
+	// verifyApp checks the application's Info against this light-block version.
+	suite.stateProvider.
+		On("AppVersion", mock.Anything, uint64(1)).
+		Return(uint64(testAppVersion), nil)
 
 	peerAID := types.NodeID("aa")
 	peerBID := types.NodeID("bb")
