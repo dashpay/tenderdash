@@ -725,6 +725,16 @@ func TestCommitReusesTheLockedBlockOnlyForItsCompleteBlockID(t *testing.T) {
 	otherStateID := lockedID
 	otherStateID.StateID = committedID.StateID
 
+	// A twin differing only outside the header: same hash, same state ID, other bytes.
+	bodyTwin := &types.Block{Header: header, LastCommit: &types.Commit{},
+		CoreChainLock: &types.CoreChainLock{CoreBlockHeight: 1, CoreBlockHash: make([]byte, 32), Signature: make([]byte, 96)}}
+	bodyTwinParts, err := bodyTwin.MakePartSet(types.BlockPartSizeBytes)
+	require.NoError(t, err)
+	bodyTwinID := bodyTwin.BlockID(bodyTwinParts)
+	require.Equal(t, lockedID.Hash, bodyTwinID.Hash)
+	require.Equal(t, lockedID.StateID, bodyTwinID.StateID)
+	require.False(t, lockedID.PartSetHeader.Equals(bodyTwinID.PartSetHeader))
+
 	for name, tc := range map[string]struct {
 		blockID    types.BlockID
 		heldBlock  *types.Block
@@ -734,6 +744,7 @@ func TestCommitReusesTheLockedBlockOnlyForItsCompleteBlockID(t *testing.T) {
 		"complete match":         {blockID: lockedID, wantLocked: true},
 		"other part set header":  {blockID: committedID, heldBlock: committed, heldParts: committedParts},
 		"other state ID":         {blockID: otherStateID},
+		"only part set header":   {blockID: bodyTwinID, heldBlock: bodyTwin, heldParts: bodyTwinParts},
 		"other block, none held": {blockID: committedID},
 	} {
 		t.Run(name, func(t *testing.T) {
