@@ -205,7 +205,8 @@ func ResolveChannelID(msg proto.Message) ChannelID {
 		return ConsensusVoteChannel
 	case *consensus.ProposalPOL,
 		*consensus.Proposal,
-		*consensus.BlockPart:
+		*consensus.BlockPart,
+		*consensus.WitnessPart:
 		return ConsensusDataChannel
 	case *consensus.NewRoundStep, *consensus.NewValidBlock,
 		*consensus.HasCommit,
