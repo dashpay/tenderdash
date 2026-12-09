@@ -741,6 +741,7 @@ func (suite *BlockP2PMessageHandlerTestSuite) TestHandleWitnessRequest() {
 			wantResp: &bcproto.WitnessResponse{Height: height, Witness: []byte{0x0a, 1, 9}},
 		},
 	}
+	suite.handler.witnessesActive = func() bool { return true }
 	for _, tc := range testCases {
 		suite.Run(tc.name, func() {
 			suite.fakeStore.On("LoadWitnessData", height).Once().Return(tc.sidecar)
@@ -773,6 +774,7 @@ func (suite *BlockP2PMessageHandlerTestSuite) TestWitnessRequestsShareThePerPeer
 		responseWake:    make(chan struct{}, 1),
 		peerConnections: map[types.NodeID]peerConnectionState{"peer": {connID: 1, live: true}},
 		lastConnID:      1,
+		witnessesActive: func() bool { return true },
 	}
 	for i := 0; i < maxPendingRequestsPerPeer; i++ {
 		handler.enqueueBlockResponse(blockResponseJob{
@@ -825,4 +827,20 @@ func (suite *BlockP2PMessageHandlerTestSuite) TestStatusRequestReportsTheWitness
 		Run(notifyDelivery).
 		Return(nil)
 	suite.Require().NoError(suite.handleMessage(ctx, &bcproto.StatusRequest{}, "peer"))
+}
+
+// Before activation a WitnessRequest is refused as an unknown message, as
+// earlier releases refuse it, and nothing is sent: no Send expectation.
+func (suite *BlockP2PMessageHandlerTestSuite) TestWitnessRequestBeforeActivationIsRefused() {
+	for name, active := range map[string]func() bool{
+		"not wired":         nil,
+		"before activation": func() bool { return false },
+	} {
+		suite.Run(name, func() {
+			suite.handler.witnessesActive = active
+			err := suite.handleMessage(context.Background(), &bcproto.WitnessRequest{Height: 1}, "peer")
+			suite.Require().ErrorContains(err, "unknown message")
+			suite.Zero(suite.handler.queuedResponses)
+		})
+	}
 }

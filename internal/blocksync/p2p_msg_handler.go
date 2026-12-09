@@ -49,6 +49,9 @@ type (
 		deliveries sync.WaitGroup
 		// witnessBase returns the witness base to report in a status; nil reports none.
 		witnessBase func() int64
+		// witnessesActive says CONSENSUS_VERSION_3 is in force at the latest
+		// stored height; until it is, witness requests are unknown messages.
+		witnessesActive func() bool
 
 		responseMtx     sync.Mutex
 		responseQueues  map[types.NodeID][]blockResponseJob
@@ -74,9 +77,11 @@ func consumerHandler(
 	store sm.BlockStore,
 	peerAdder PeerAdder,
 	witnessBase func() int64,
+	witnessesActive func() bool,
 ) (client.ConsumerParams, *blockP2PMessageHandler) {
 	handler := newBlockP2PMessageHandler(ctx, logger, store, peerAdder)
 	handler.witnessBase = witnessBase
+	handler.witnessesActive = witnessesActive
 	return client.ConsumerParams{
 		ReadChannels: []p2p.ChannelID{p2p.BlockSyncChannel},
 		Handler: client.HandlerWithMiddlewares(
@@ -125,6 +130,9 @@ func (h *blockP2PMessageHandler) stop() {
 // Handle handles a message from a block-sync message set
 func (h *blockP2PMessageHandler) Handle(ctx context.Context, p2pClient *client.Client, envelope *p2p.Envelope) error {
 	resp := client.ResponseFuncFromEnvelope(p2pClient, envelope)
+	if _, ok := envelope.Message.(*bcproto.WitnessRequest); ok && (h.witnessesActive == nil || !h.witnessesActive()) {
+		return fmt.Errorf("received unknown message: %T", envelope.Message)
+	}
 	switch msg := envelope.Message.(type) {
 	case *bcproto.BlockRequest, *bcproto.WitnessRequest:
 		h.enqueueBlockResponse(blockResponseJob{
