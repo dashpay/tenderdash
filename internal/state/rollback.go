@@ -75,7 +75,7 @@ func Rollback(bs BlockStore, ss Store) (int64, []byte, error) {
 		Version: Version{
 			Consensus: version.Consensus{
 				Block: version.BlockProtocol,
-				App:   rollbackBlock.Header.Version.App,
+				App:   previousParams.Version.AppVersion,
 			},
 			Software: version.TMCoreSemVer,
 		},
