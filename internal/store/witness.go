@@ -42,6 +42,10 @@ func (s WitnessStatus) String() string {
 	}
 }
 
+// maxLowestFullBlockSearches bounds the retries of lowestFullBlockHeight under
+// concurrent saves and prunes.
+const maxLowestFullBlockSearches = 8
+
 // gapMarker is the value of a witness gap key. It is not empty because backends
 // disagree on whether an empty value exists.
 var gapMarker = []byte{1}
@@ -254,17 +258,25 @@ func (bs *BlockStore) witnessBase(gapPrefix int64) (int64, bool) {
 // SaveSignedHeader) and pruning deletes from the bottom, so the heights from
 // Base to Height are signed headers or pruned, then full blocks: a binary
 // search finds the first full one in O(log n) reads.
+//
+// A search that finds no full block up to Height either proves there is none,
+// or races a prune past that Height, which needs newer blocks: it is repeated
+// while Height moves, at most maxLowestFullBlockSearches times.
 func (bs *BlockStore) lowestFullBlockHeight() int64 {
-	base, height := bs.Base(), bs.Height()
-	if base == 0 || height < base {
-		return 0
+	for range maxLowestFullBlockSearches {
+		base, height := bs.Base(), bs.Height()
+		if base == 0 || height < base {
+			return 0
+		}
+		n := height - base + 1
+		if i := sort.Search(int(n), func(i int) bool { return bs.isFullBlock(base + int64(i)) }); int64(i) < n {
+			return base + int64(i)
+		}
+		if bs.Height() == height {
+			return 0
+		}
 	}
-	n := height - base + 1
-	i := sort.Search(int(n), func(i int) bool { return bs.isFullBlock(base + int64(i)) })
-	if int64(i) == n {
-		return 0
-	}
-	return base + int64(i)
+	return 0
 }
 
 // isFullBlock reports whether a full block, not only a signed header, is stored
