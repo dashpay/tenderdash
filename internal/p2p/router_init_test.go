@@ -1,8 +1,10 @@
 package p2p
 
 import (
+	"bytes"
 	"context"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -118,6 +120,29 @@ func TestRouter_ConstructQueueFactory(t *testing.T) {
 		q, ok := r.queueFactory(1).(*pqScheduler)
 		require.True(t, ok)
 		defer q.close()
+	})
+	t.Run("SimplePriorityUsesPriorityWithWarning", func(t *testing.T) {
+		var logs bytes.Buffer
+		logger, err := log.NewLogger(log.LogLevelDebug, &logs)
+		require.NoError(t, err)
+		opts := RouterOptions{QueueType: "simple-priority"}
+		r, err := NewRouter(logger, nil, nil, nil, func() *types.NodeInfo { return &types.NodeInfo{} }, nil, nil, opts)
+		require.NoError(t, err)
+		require.NoError(t, r.setupQueueFactory(ctx))
+
+		require.Equal(t, queueTypePriority, r.options.QueueType)
+		q, ok := r.queueFactory(1).(*pqScheduler)
+		require.True(t, ok)
+		defer q.close()
+
+		var warnings []string
+		for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+			if strings.Contains(line, "queue-type simple-priority is deprecated") {
+				warnings = append(warnings, line)
+			}
+		}
+		require.Len(t, warnings, 1, "logs: %s", logs.String())
+		require.Contains(t, warnings[0], `"level":"warn"`)
 	})
 	t.Run("NonExistant", func(t *testing.T) {
 		opts := RouterOptions{QueueType: "fast"}

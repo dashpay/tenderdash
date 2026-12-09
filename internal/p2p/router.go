@@ -38,7 +38,7 @@ type RouterOptions struct {
 	HandshakeTimeout time.Duration
 
 	// QueueType must be, "priority", or "fifo". Defaults to
-	// "fifo".
+	// "fifo". NewRouter maps the deprecated "simple-priority" to "priority".
 	QueueType string
 
 	// MaxIncomingConnectionAttempts rate limits the number of incoming connection
@@ -75,9 +75,10 @@ type RouterOptions struct {
 }
 
 const (
-	queueTypeFifo           = "fifo"
-	queueTypePriority       = "priority"
-	queueTypeSimplePriority = "simple-priority"
+	queueTypeFifo     = "fifo"
+	queueTypePriority = "priority"
+
+	deprecatedQueueTypeSimplePriority = "simple-priority"
 )
 
 // Validate validates router options.
@@ -85,7 +86,7 @@ func (o *RouterOptions) Validate() error {
 	switch o.QueueType {
 	case "":
 		o.QueueType = queueTypeFifo
-	case queueTypeFifo, queueTypePriority, queueTypeSimplePriority:
+	case queueTypeFifo, queueTypePriority:
 		// pass
 	default:
 		return fmt.Errorf("queue type %q is not supported", o.QueueType)
@@ -196,6 +197,11 @@ func NewRouter(
 	options RouterOptions,
 ) (*Router, error) {
 
+	if options.QueueType == deprecatedQueueTypeSimplePriority {
+		logger.Warn("p2p queue-type simple-priority is deprecated, using priority instead; " +
+			"set queue-type to priority in the [p2p] section of config.toml")
+		options.QueueType = queueTypePriority
+	}
 	if err := options.Validate(); err != nil {
 		return nil, err
 	}
@@ -243,23 +249,9 @@ func (r *Router) createQueueFactory(ctx context.Context) (func(size int) queue, 
 			return q
 		}, nil
 
-	case queueTypeSimplePriority:
-		return func(size int) queue {
-			return newSimplePriorityQueue(ctx, size, r.metrics, r.channelPriority)
-		}, nil
-
 	default:
 		return nil, fmt.Errorf("cannot construct queue of type %q", r.options.QueueType)
 	}
-}
-
-func (r *Router) channelPriority(chID ChannelID) uint {
-	r.channelMtx.RLock()
-	defer r.channelMtx.RUnlock()
-	if desc := r.chDescs[chID]; desc != nil {
-		return uint(desc.Priority)
-	}
-	return 0
 }
 
 // ChannelCreator allows routers to construct their own channels,

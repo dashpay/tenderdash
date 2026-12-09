@@ -59,11 +59,13 @@ func TestRouterWaitDrainsAcceptedConnection(t *testing.T) {
 	}
 }
 
-func TestSimpleQueueClosedDrainsDeliveryCallback(t *testing.T) {
-	q := newSimplePriorityQueue(context.Background(), 0, NopMetrics(), func(ChannelID) uint { return 0 })
+func TestPriorityQueueClosedDrainsDeliveryCallback(t *testing.T) {
+	// With no byte capacity, the queue drops every non-empty envelope.
+	q := newPQScheduler(log.NewNopLogger(), NopMetrics(), newMetricsLabelCache(), nil, 0, 0, 0)
+	q.start(context.Background())
 	entered, release := make(chan struct{}), make(chan struct{})
 	defer func() { close(release); q.close(); <-q.closed() }()
-	envelope := Envelope{Message: &p2pproto.PexRequest{}}
+	envelope := Envelope{Message: &p2pproto.PexResponse{Addresses: []p2pproto.PexAddress{{URL: "x"}}}}
 	envelope.EnableDeliveryNotification()
 	envelope.delivery.setOnCompleted(func() { close(entered); <-release })
 	q.enqueue() <- envelope

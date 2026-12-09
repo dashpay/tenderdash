@@ -43,6 +43,17 @@ dependency context until reactors have been joined, then releases them and the
 stores. After a node startup failure past RPC listener reservation, construct a
 fresh node graph.
 
+### P2P: `simple-priority` queue removed, `priority` is the default
+
+The `[p2p] queue-type` option now has one priority queue implementation:
+`priority`, which is also the new default. The options are `fifo` and
+`priority`.
+
+A node whose configuration still sets `queue-type = "simple-priority"` starts
+and uses `priority`, logging a warning at startup. Set
+`queue-type = "priority"`, or remove the key, to keep the same behaviour
+without the warning. Any other unknown value still fails node startup.
+
 ## v2.0.0
 
 ### BREAKING: the `[p2p]` config section is now validated at startup
@@ -740,8 +751,8 @@ queue-type = wdrr
 ...
 ```
 
-Later releases removed `wdrr` and added `simple-priority`, which is now the
-default. The current options are `fifo`, `priority` and `simple-priority`.
+Later releases removed `wdrr` and added `simple-priority`, which was the
+default until it was removed in favour of `priority` (see Unreleased).
 
 
 ### Support for Custom Reactor and Mempool Implementations
