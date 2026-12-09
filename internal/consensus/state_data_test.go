@@ -149,6 +149,64 @@ func TestIsValidForPrevote(t *testing.T) {
 	}
 }
 
+// TestIsValidForPrevoteExemptsOnlyTheValidBlockFromTimeliness pins which proposal
+// skips the timeliness check: the valid block itself, found timely in an earlier
+// round. A block sharing its header hash but not its bytes is another block and
+// must be timely on its own.
+func TestIsValidForPrevoteExemptsOnlyTheValidBlockFromTimeliness(t *testing.T) {
+	proposed := time.Now().Add(-time.Hour)
+	header := *factory.MakeHeader(t, &types.Header{Height: 10, CoreChainLockedHeight: 1, Time: proposed})
+	valid := &types.Block{Header: header, LastCommit: &types.Commit{}}
+	validParts, err := valid.MakePartSet(types.BlockPartSizeBytes)
+	require.NoError(t, err)
+
+	twinHeader := header
+	twinHeader.CoreChainLockedHeight = 2
+	twin := &types.Block{Header: twinHeader, LastCommit: &types.Commit{},
+		CoreChainLock: &types.CoreChainLock{CoreBlockHeight: 2, CoreBlockHash: make([]byte, 32), Signature: make([]byte, 96)}}
+	twinParts, err := twin.MakePartSet(types.BlockPartSizeBytes)
+	require.NoError(t, err)
+	require.Equal(t, valid.Hash(), twin.Hash(), "the header hash does not cover CoreChainLockedHeight")
+
+	for name, tc := range map[string]struct {
+		validBlock    *types.Block
+		validParts    *types.PartSet
+		proposal      *types.Block
+		proposalParts *types.PartSet
+		wantErr       error
+	}{
+		"the valid block":                 {validBlock: valid, validParts: validParts, proposal: valid, proposalParts: validParts},
+		"a block sharing its header hash": {validBlock: valid, validParts: validParts, proposal: twin, proposalParts: twinParts, wantErr: errPrevoteProposalNotTimely},
+		"no valid block":                  {proposal: valid, proposalParts: validParts, wantErr: errPrevoteProposalNotTimely},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stateData := StateData{
+				state: sm.State{InitialHeight: 1, LastCoreChainLockedBlockHeight: 1},
+				RoundState: cstypes.RoundState{
+					Height:              10,
+					Round:               1,
+					ProposalBlock:       tc.proposal,
+					ProposalBlockParts:  tc.proposalParts,
+					Proposal:            &types.Proposal{Height: 10, Round: 1, POLRound: 0, Timestamp: proposed},
+					ProposalReceiveTime: time.Now(),
+					ValidRound:          0,
+					ValidBlock:          tc.validBlock,
+					ValidBlockParts:     tc.validParts,
+					LockedRound:         -1,
+				},
+			}
+
+			err := stateData.isValidForPrevote()
+
+			if tc.wantErr == nil {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, tc.wantErr)
+		})
+	}
+}
+
 // newReadyToApplyCommitStateData wraps the round state readyToApplyCommit reads in the
 // minimal StateData it needs to run.
 func newReadyToApplyCommitStateData(chainID string, rs cstypes.RoundState) StateData {

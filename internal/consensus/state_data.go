@@ -771,8 +771,10 @@ func (s *StateData) isValidForPrevote() error {
 		return errPrevoteTimestampNotEqual
 	}
 
-	// if this block was not validated yet, we check if it's timely
-	if !s.ProposalBlock.HashesTo(s.ValidBlock.Hash()) {
+	// if this block was not validated yet, we check if it's timely; only the
+	// complete BlockID tells the valid block apart from one sharing its hash
+	if s.ValidBlock == nil ||
+		!s.ProposalBlock.BlockID(s.ProposalBlockParts).Equals(s.ValidBlock.BlockID(s.ValidBlockParts)) {
 		if err := s.proposalIsTimely(); err != nil {
 			return err
 		}
