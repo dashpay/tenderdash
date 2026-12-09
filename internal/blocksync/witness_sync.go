@@ -57,15 +57,17 @@ func (s *Synchronizer) checkArchivePeer(peer PeerData) {
 		return
 	}
 	s.mtx.Lock()
-	defer s.mtx.Unlock()
 	if !s.segwit || peer.witnessBase == s.initialHeight {
 		delete(s.archiveWarned, peer.peerID)
+		s.mtx.Unlock()
 		return
 	}
-	if warned, ok := s.archiveWarned[peer.peerID]; ok && warned == peer.witnessBase {
-		return
-	}
+	warned, ok := s.archiveWarned[peer.peerID]
 	s.archiveWarned[peer.peerID] = peer.witnessBase
+	s.mtx.Unlock()
+	if ok && warned == peer.witnessBase {
+		return
+	}
 	s.logger.Warn("listed archive peer does not hold every sidecar, not preferring it for history",
 		"peer", peer.peerID,
 		"witness_base", peer.witnessBase,
@@ -158,8 +160,7 @@ func (s *Synchronizer) produceWitnessJobs(ctx context.Context) error {
 // no peer holds the sidecar of the block to apply, which block sync waits for,
 // and each time rotates out one peer, none of which holds it.
 func (s *Synchronizer) reportUnavailableSidecar(height int64) {
-	applyHeight, _ := s.GetStatus()
-	if height != applyHeight || s.peerStore.HasWitnessPeer(height) {
+	if !s.awaitsSidecar(height) || s.peerStore.HasWitnessPeer(height) {
 		return
 	}
 	now := s.clock.Now()
@@ -183,6 +184,15 @@ func (s *Synchronizer) reportUnavailableSidecar(height int64) {
 			return
 		}
 	}
+}
+
+// awaitsSidecar says height is the height to apply and the applier verified its
+// block and needs its sidecar. An unverified witness commitment, which any peer
+// can forge, never causes a report or a rotation.
+func (s *Synchronizer) awaitsSidecar(height int64) bool {
+	s.mtx.RLock()
+	defer s.mtx.RUnlock()
+	return height == s.height && s.pendingToApply[height].sidecarNeeded
 }
 
 func (s *Synchronizer) setWitnessInFlight(height int64, inFlight bool) {
