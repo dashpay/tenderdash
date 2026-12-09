@@ -232,6 +232,12 @@ func (blockExec *BlockExecutor) Copy(opts ...func(e *BlockExecutor)) *BlockExecu
 	return copied
 }
 
+// SidecarPruning reports whether the executor prunes sidecars, and the number
+// of the latest blocks whose sidecars it keeps beyond the retention window.
+func (blockExec *BlockExecutor) SidecarPruning() (enabled bool, retention int64) {
+	return blockExec.sidecarPruning, blockExec.sidecarRetention
+}
+
 func (blockExec *BlockExecutor) Store() Store {
 	return blockExec.store
 }
