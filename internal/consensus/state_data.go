@@ -655,8 +655,11 @@ func (s *StateData) holdsProposalBlock(blockID types.BlockID) bool {
 	return s.ProposalBlock.HashesTo(blockID.Hash) && s.ProposalBlockParts.HasHeader(blockID.PartSetHeader)
 }
 
+// isLockedBlockEqual reports whether blockID names the locked block. It compares the
+// complete BlockID: the header hash does not cover every byte of the block, so
+// another block can share it.
 func (s *StateData) isLockedBlockEqual(blockID types.BlockID) bool {
-	return s.LockedBlock.HashesTo(blockID.Hash)
+	return s.LockedBlock != nil && s.LockedBlock.BlockID(s.LockedBlockParts).Equals(blockID)
 }
 
 // replaceProposalBlockOnLockedBlock repoints the round state at blockID using the
@@ -667,7 +670,7 @@ func (s *StateData) isLockedBlockEqual(blockID types.BlockID) bool {
 // with the block, which is dropping a Proposal describing something else.
 func (s *StateData) replaceProposalBlockOnLockedBlock(blockID types.BlockID) {
 	// The Locked* fields no longer matter.
-	// Move them over to ProposalBlock if they match the commit hash,
+	// Move them over to ProposalBlock if they are the committed block,
 	// otherwise they'll be cleared in updateToState.
 	if !s.isLockedBlockEqual(blockID) {
 		return

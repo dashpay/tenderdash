@@ -702,6 +702,62 @@ func TestCommitForALockedBlockStillDropsAStaleProposal(t *testing.T) {
 		"the receive time goes with the proposal it measures")
 }
 
+// TestCommitReusesTheLockedBlockOnlyForItsCompleteBlockID pins when a commit is
+// served from the locked block. The header hash does not cover every byte of the
+// block, so a block sharing it can still be another block: one the round state
+// already holds must not be swapped for the locked block and then discarded.
+func TestCommitReusesTheLockedBlockOnlyForItsCompleteBlockID(t *testing.T) {
+	header := *factory.MakeHeader(t, &types.Header{Height: 10, CoreChainLockedHeight: 1})
+	locked := &types.Block{Header: header, LastCommit: &types.Commit{}}
+	lockedParts, err := locked.MakePartSet(types.BlockPartSizeBytes)
+	require.NoError(t, err)
+	lockedID := locked.BlockID(lockedParts)
+
+	other := header
+	other.CoreChainLockedHeight = 2
+	committed := &types.Block{Header: other, LastCommit: &types.Commit{}}
+	committedParts, err := committed.MakePartSet(types.BlockPartSizeBytes)
+	require.NoError(t, err)
+	committedID := committed.BlockID(committedParts)
+	require.Equal(t, locked.Hash(), committed.Hash(), "the header hash does not cover CoreChainLockedHeight")
+	require.False(t, lockedID.Equals(committedID))
+
+	otherStateID := lockedID
+	otherStateID.StateID = committedID.StateID
+
+	for name, tc := range map[string]struct {
+		blockID    types.BlockID
+		heldBlock  *types.Block
+		heldParts  *types.PartSet
+		wantLocked bool
+	}{
+		"complete match":         {blockID: lockedID, wantLocked: true},
+		"other part set header":  {blockID: committedID, heldBlock: committed, heldParts: committedParts},
+		"other state ID":         {blockID: otherStateID},
+		"other block, none held": {blockID: committedID},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stateData := newReadyToApplyCommitStateData("locked-block-id", cstypes.RoundState{
+				Height:             10,
+				LockedBlock:        locked,
+				LockedBlockParts:   lockedParts,
+				ProposalBlock:      tc.heldBlock,
+				ProposalBlockParts: tc.heldParts,
+			})
+
+			stateData.replaceProposalBlockOnLockedBlock(tc.blockID)
+
+			if tc.wantLocked {
+				assert.Same(t, locked, stateData.ProposalBlock)
+				assert.Same(t, lockedParts, stateData.ProposalBlockParts)
+				return
+			}
+			assert.Same(t, tc.heldBlock, stateData.ProposalBlock, "the locked block replaced the held block")
+			assert.Same(t, tc.heldParts, stateData.ProposalBlockParts, "the locked parts replaced the held parts")
+		})
+	}
+}
+
 // TestRetargetToRestartsTheGossipClockOnlyWhenTheSetIsReplaced pins when the
 // block-gossip latency clock restarts. There is one such clock, so restarting it
 // on a retarget that keeps the part set would discard the time a fetch already
