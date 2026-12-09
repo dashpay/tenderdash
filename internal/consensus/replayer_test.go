@@ -392,4 +392,3 @@ func TestBlockReplayerReplayAcrossConsensusVersionRaise(t *testing.T) {
 		assert.Equal(t, final.LastBlockID, restarted.LastBlockID)
 	})
 }
-
