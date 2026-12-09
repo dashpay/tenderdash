@@ -3,7 +3,9 @@ package consensus
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"sync"
 	"testing"
@@ -12,6 +14,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/dashpay/tenderdash/abci/example/kvstore"
+	"github.com/dashpay/tenderdash/dash"
 	cstypes "github.com/dashpay/tenderdash/internal/consensus/types"
 	"github.com/dashpay/tenderdash/libs/eventemitter"
 	"github.com/dashpay/tenderdash/libs/log"
@@ -294,6 +298,61 @@ func TestEquivocatingPeerVoteIsWrittenAndReported(t *testing.T) {
 
 	assert.Contains(t, logs.String(), "found and sent conflicting votes to the evidence pool")
 	assert.True(t, h.wal.contains(isPeerVoteRecord(second)), "the conflicting vote must be written for replay")
+}
+
+// After a restart, replaying the record of a conflicting vote, as encoded on
+// disk, reports the equivocation to the evidence pool again and rebuilds the
+// same vote sets.
+func TestReplayedConflictingVoteIsReportedAgain(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	h := newFloodHarness(ctx, t, floodHarnessArgs{validators: 4})
+	sd := h.stateData()
+	first := honestVote(ctx, t, h.vss[1], &sd, -1)
+	second := honestVote(ctx, t, h.vss[1], &sd, -1)
+	for _, vote := range []*types.Vote{first, second} {
+		require.NoError(t, h.dispatch(ctx, t, &VoteMessage{Vote: vote}, "peer"))
+	}
+	sd = h.stateData()
+	live := voteSetsSnapshot(&sd, 0)
+
+	var walBytes bytes.Buffer
+	enc := NewWALEncoder(&walBytes)
+	for _, mi := range h.wal.peerVoteMessages() {
+		require.NoError(t, enc.Encode(&TimedWALMessage{Time: tmtime.Now(), Msg: mi}))
+	}
+
+	app, err := kvstore.NewMemoryApp()
+	require.NoError(t, err)
+	pool := &conflictRecordingPool{}
+	restarted := newState(ctx, t, consensusLogger(t), sd.state, h.cs.privValidator.PrivValidator, app,
+		func(cs *State) { cs.evpool = pool })
+	runCtx := dash.ContextWithProTxHash(ctx, restarted.privValidator.ProTxHash)
+	dec := NewWALDecoder(&walBytes)
+	for {
+		timed, err := dec.Decode()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		require.NoError(t, err)
+		stateData := restarted.GetStateData()
+		require.NoError(t, restarted.msgDispatcher.dispatch(runCtx, &stateData, timed.Msg.(msgInfo), msgFromReplay()))
+		require.NoError(t, stateData.Save())
+	}
+
+	require.Len(t, pool.pairs, 1, "replay must report the equivocation once")
+	assert.Equal(t, first.BlockSignature, pool.pairs[0][0].BlockSignature)
+	assert.Equal(t, second.BlockSignature, pool.pairs[0][1].BlockSignature)
+	replayed := restarted.GetStateData()
+	assert.Equal(t, live, voteSetsSnapshot(&replayed, 0), "replay must rebuild the vote sets the node had")
+}
+
+// conflictRecordingPool keeps the conflicting-vote pairs reported to it.
+type conflictRecordingPool struct{ pairs [][2]*types.Vote }
+
+func (p *conflictRecordingPool) ReportConflictingVotes(a, b *types.Vote) {
+	p.pairs = append(p.pairs, [2]*types.Vote{a, b})
 }
 
 // Replaying what the log holds rebuilds the vote sets the node had: every vote
