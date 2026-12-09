@@ -143,6 +143,11 @@ type BlockExecutor struct {
 	// detect non-deterministic prepare proposal responses
 	lastRequestPrepareProposalHash  []byte
 	lastResponsePrepareProposalHash []byte
+
+	// sidecarPruning lets the executor delete sidecars outside the effective
+	// window, which sidecarRetention widens by a number of the latest blocks.
+	sidecarPruning   bool
+	sidecarRetention int64
 }
 
 // BlockExecWithLogger is an option function to set a logger to BlockExecutor
@@ -163,6 +168,16 @@ func BockExecWithMetrics(metrics *Metrics) func(e *BlockExecutor) {
 func BlockExecWithAppClient(appClient abciclient.Client) func(e *BlockExecutor) {
 	return func(e *BlockExecutor) {
 		e.appClient = appClient
+	}
+}
+
+// BlockExecWithSidecarPruning turns sidecar pruning on: after each block the
+// executor deletes the sidecars below its effective window, the retention
+// window widened to at least the latest retention blocks.
+func BlockExecWithSidecarPruning(retention int64) func(e *BlockExecutor) {
+	return func(e *BlockExecutor) {
+		e.sidecarPruning = true
+		e.sidecarRetention = retention
 	}
 }
 
@@ -207,6 +222,9 @@ func (blockExec *BlockExecutor) Copy(opts ...func(e *BlockExecutor)) *BlockExecu
 		logger:         blockExec.logger,
 		metrics:        blockExec.metrics,
 		appHashSize:    blockExec.appHashSize,
+
+		sidecarPruning:   blockExec.sidecarPruning,
+		sidecarRetention: blockExec.sidecarRetention,
 	}
 	for _, opt := range opts {
 		opt(copied)
@@ -715,8 +733,8 @@ func (blockExec *BlockExecutor) FinalizeBlock(
 	}
 	stages.done("finalize_save_state")
 
-	// Prune old heights, if requested by ABCI app
-	blockExec.pruneBlocks(fbResp.RetainHeight)
+	// Prune old heights, if requested by ABCI app, and sidecars, if enabled
+	blockExec.pruneBlocks(state, fbResp.RetainHeight)
 	stages.done("finalize_prune")
 
 	// reset the verification cache
@@ -1033,25 +1051,65 @@ func execBlockWithoutState(
 	return execBlock(ctx, appConn, block, commit, params, logger)
 }
 
-func (blockExec *BlockExecutor) pruneBlocks(retainHeight int64) {
-	if retainHeight <= 0 {
+// pruneBlocks prunes the blocks below the application's retain height and,
+// with sidecar pruning on, the sidecars below the effective window. Neither
+// reaches into the retention window. state is the state after its latest block.
+func (blockExec *BlockExecutor) pruneBlocks(state State, retainHeight int64) {
+	if retainHeight <= 0 && !blockExec.sidecarPruning {
 		return
 	}
 	base := blockExec.blockStore.Base()
-	if retainHeight <= base {
+	if retainHeight <= base && !blockExec.sidecarPruning {
 		return
 	}
-	pruned, err := blockExec.blockStore.PruneBlocks(retainHeight)
+	height := blockExec.blockStore.Height()
+	if height != state.LastBlockHeight {
+		// The window of a block that is saved and not yet applied is unknown.
+		blockExec.logger.Debug("skipped pruning until the stored blocks are applied",
+			"store_height", height, "state_height", state.LastBlockHeight)
+		return
+	}
+	windowStart, err := blockExec.store.LoadRetentionWindowStart(height, max(base, 1))
 	if err != nil {
-		blockExec.logger.Error("failed to prune blocks", "retain_height", retainHeight, "err", err)
+		blockExec.logger.Error("failed to find the retention window, nothing pruned", "height", height, "err", err)
 		return
 	}
-	err = blockExec.Store().PruneStates(retainHeight)
-	if err != nil {
-		blockExec.logger.Error("failed to prune state store", "retain_height", retainHeight, "err", err)
-		return
+
+	if retainHeight = min(retainHeight, windowStart); retainHeight > base {
+		pruned, err := blockExec.blockStore.PruneBlocks(retainHeight)
+		if err != nil {
+			blockExec.logger.Error("failed to prune blocks", "retain_height", retainHeight, "err", err)
+			return
+		}
+		err = blockExec.Store().PruneStates(retainHeight)
+		if err != nil {
+			blockExec.logger.Error("failed to prune state store", "retain_height", retainHeight, "err", err)
+			return
+		}
+		blockExec.logger.Debug("pruned blocks", "pruned", pruned, "retain_height", retainHeight)
 	}
-	blockExec.logger.Debug("pruned blocks", "pruned", pruned, "retain_height", retainHeight)
+
+	if blockExec.sidecarPruning {
+		below := effectiveWindowStart(windowStart, height, state.InitialHeight, blockExec.sidecarRetention)
+		pruned, err := blockExec.blockStore.PruneSidecars(below)
+		if err != nil {
+			blockExec.logger.Error("failed to prune sidecars", "below_height", below, "err", err)
+			return
+		}
+		if pruned > 0 {
+			blockExec.logger.Debug("pruned sidecars", "pruned", pruned, "below_height", below)
+		}
+	}
+}
+
+// effectiveWindowStart returns the lowest height of the effective window: the
+// lower of windowStart, the start of the retention window, and the start of
+// the local range of the latest retention blocks, which is empty for 0.
+func effectiveWindowStart(windowStart, height, initialHeight, retention int64) int64 {
+	if retention <= 0 {
+		return windowStart
+	}
+	return min(windowStart, max(initialHeight, height-retention+1))
 }
 
 func validatePubKey(pk crypto.PubKey) error {
