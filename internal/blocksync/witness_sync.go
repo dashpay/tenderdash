@@ -263,21 +263,24 @@ func (s *Synchronizer) refusedBeforeVerification(height int64) bool {
 // false for any other result; apply is true when a sidecar arrived.
 //
 // A peer that does not hold the sidecar of a verified block is not at fault and
-// is not asked for it, or a lower one, again; a refusal, or a sidecar above its
-// reservation, before the block is verified only defers the request until it
-// is. A malformed response makes the peer faulty; other failures count toward
+// is not asked for it, or a lower one, again; a refusal before the block is
+// verified only defers the request until it is. A sidecar above its
+// reservation was held by the peer: it is fetched again, after verification. A malformed response makes the peer faulty; other failures count toward
 // maxConsecutiveFailures, as for blocks.
 func (s *Synchronizer) consumeWitnessResult(ctx context.Context, res workerpool.Result) (handled, apply bool) {
 	var wErr *errWitnessFetch
 	if errors.As(res.Err, &wErr) {
 		s.setWitnessInFlight(wErr.height, false)
 		s.wakeWitnessRequests()
-		var missing *client.ErrWitnessNotFound
-		refused := errors.As(wErr.err, &missing) || errors.Is(wErr.err, errSidecarAboveReservation)
+		var notFound *client.ErrWitnessNotFound
+		missing := errors.As(wErr.err, &notFound)
 		switch {
-		case refused && s.refusedBeforeVerification(wErr.height):
+		case errors.Is(wErr.err, errSidecarAboveReservation):
+			s.refusedBeforeVerification(wErr.height)
 			s.peerStore.Update(wErr.peerID, AddNumPending(-1))
-		case refused:
+		case missing && s.refusedBeforeVerification(wErr.height):
+			s.peerStore.Update(wErr.peerID, AddNumPending(-1))
+		case missing:
 			s.peerStore.RecordMissingWitness(wErr.peerID, wErr.height)
 		case wErr.faulty:
 			s.logger.Error("removing peer that served a malformed sidecar",
