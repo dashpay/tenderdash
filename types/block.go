@@ -390,7 +390,7 @@ func MaxDataBytes(maxBytes int64, commit *Commit, evidenceBytes int64, maxWitnes
 }
 
 // MaxDataBytesNoEvidence returns the maximum size of block's data when
-// no evidence is used.
+// no evidence is used and witnesses are forbidden.
 func MaxDataBytesNoEvidence(maxBytes int64) (int64, error) {
 	return MaxDataBytes(maxBytes, nil, 0, 0)
 

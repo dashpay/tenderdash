@@ -475,3 +475,15 @@ func TestProposalWitnessPartSetHeader(t *testing.T) {
 	require.NoError(t, err)
 	require.Nil(t, decoded.WitnessPartSetHeader)
 }
+
+// The size of a witness in a sidecar counts its tag and length.
+func TestWitnessEntrySize(t *testing.T) {
+	for _, tc := range []struct {
+		witnessLen int
+		want       int64
+	}{{0, 2}, {1, 3}, {127, 129}, {128, 131}, {16384, 16388}} {
+		witness := make([]byte, tc.witnessLen)
+		assert.Equal(t, tc.want, WitnessEntrySize(witness), tc.witnessLen)
+		assert.Equal(t, tc.want, int64(len(WitnessData{witness}.Encode())), tc.witnessLen)
+	}
+}

@@ -70,7 +70,7 @@ func TestBroadcastTxCommittedDuplicate(t *testing.T) {
 			require.Equal(t, abci.CodeTypeOK, res.Code)
 
 			mp.Lock()
-			err = mp.Update(t.Context(), 4, types.Txs{tx}, []*abci.ExecTxResult{{Code: 1}}, nil, nil, false)
+			err = mp.Update(t.Context(), 4, types.Txs{tx}, []*abci.ExecTxResult{{Code: 1}}, nil, nil, nil, false)
 			mp.Unlock()
 			require.NoError(t, err)
 

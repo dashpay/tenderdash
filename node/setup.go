@@ -156,6 +156,7 @@ func createMempoolReactor(
 	cfg *config.Config,
 	appClient abciclient.Client,
 	store sm.Store,
+	params types.ConsensusParams,
 	memplMetrics *mempool.Metrics,
 	peerEvents p2p.PeerEventSubscriber,
 	p2pClient *client.Client,
@@ -169,6 +170,7 @@ func createMempoolReactor(
 		mempool.WithMetrics(memplMetrics),
 		mempool.WithPreCheck(sm.TxPreCheckFromStore(store)),
 		mempool.WithPostCheck(sm.TxPostCheckFromStore(store)),
+		mempool.WithConsensusParams(params),
 	)
 
 	reactor := mempool.NewReactor(

@@ -102,8 +102,8 @@ type (
 	}
 	// TxSender is the interface that wraps SendTxs method
 	TxSender interface {
-		// SendTxs sends a transaction to a peer
-		SendTxs(ctx context.Context, peerID types.NodeID, tx types.Tx) error
+		// SendTxs sends a transaction and its witness to a peer
+		SendTxs(ctx context.Context, peerID types.NodeID, tx types.Tx, witness []byte) error
 	}
 	// Client is a stateful implementation of a client, which means that the client stores a request ID
 	// in order to be able to resolve the response once it is received from the peer
@@ -284,16 +284,17 @@ func (c *Client) GetSyncStatus(ctx context.Context) error {
 	})
 }
 
-// SendTxs sends a transaction to the peer
-func (c *Client) SendTxs(ctx context.Context, peerID types.NodeID, tx ...types.Tx) error {
-	txs := make([][]byte, len(tx))
-	for i := 0; i < len(tx); i++ {
-		txs[i] = tx[i]
+// SendTxs sends a transaction and its witness to the peer. A transaction
+// without a witness is sent without the witnesses field, as before witnesses.
+func (c *Client) SendTxs(ctx context.Context, peerID types.NodeID, tx types.Tx, witness []byte) error {
+	msg := &protomem.Txs{Txs: [][]byte{tx}}
+	if len(witness) != 0 {
+		msg.Witnesses = [][]byte{witness}
 	}
 
 	return c.Send(ctx, p2p.Envelope{
 		To:      peerID,
-		Message: &protomem.Txs{Txs: txs},
+		Message: msg,
 	})
 }
 

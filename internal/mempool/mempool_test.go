@@ -200,7 +200,7 @@ func TestTxMempool_TxsAvailable(t *testing.T) {
 
 	// commit half the transactions and ensure we fire an event
 	txmp.Lock()
-	require.NoError(t, txmp.Update(ctx, 1, rawTxs[:50], responses, nil, nil, true))
+	require.NoError(t, txmp.Update(ctx, 1, rawTxs[:50], responses, nil, nil, nil, true))
 	txmp.Unlock()
 	ensureTxFire()
 	ensureNoTxFire()
@@ -237,7 +237,7 @@ func TestTxMempool_Size(t *testing.T) {
 	}
 
 	txmp.Lock()
-	require.NoError(t, txmp.Update(ctx, 1, rawTxs[:50], responses, nil, nil, true))
+	require.NoError(t, txmp.Update(ctx, 1, rawTxs[:50], responses, nil, nil, nil, true))
 	txmp.Unlock()
 
 	require.Equal(t, len(rawTxs)/2, txmp.Size())
@@ -351,7 +351,7 @@ func TestTxMempool_Flush(t *testing.T) {
 	}
 
 	txmp.Lock()
-	require.NoError(t, txmp.Update(ctx, 1, rawTxs[:50], responses, nil, nil, true))
+	require.NoError(t, txmp.Update(ctx, 1, rawTxs[:50], responses, nil, nil, nil, true))
 	txmp.Unlock()
 
 	txmp.Flush()
@@ -613,7 +613,7 @@ func TestTxMempool_ConcurrentTxs(t *testing.T) {
 				}
 
 				txmp.Lock()
-				require.NoError(t, txmp.Update(ctx, height, reapedTxs, responses, nil, nil, true))
+				require.NoError(t, txmp.Update(ctx, height, reapedTxs, responses, nil, nil, nil, true))
 				txmp.Unlock()
 
 				height++
@@ -658,7 +658,7 @@ func TestTxMempool_ExpiredTxs_NumBlocks(t *testing.T) {
 	}
 
 	txmp.Lock()
-	require.NoError(t, txmp.Update(ctx, txmp.height+1, reapedTxs, responses, nil, nil, true))
+	require.NoError(t, txmp.Update(ctx, txmp.height+1, reapedTxs, responses, nil, nil, nil, true))
 	txmp.Unlock()
 
 	require.Equal(t, 95, txmp.Size())
@@ -682,7 +682,7 @@ func TestTxMempool_ExpiredTxs_NumBlocks(t *testing.T) {
 	}
 
 	txmp.Lock()
-	require.NoError(t, txmp.Update(ctx, txmp.height+10, reapedTxs, responses, nil, nil, true))
+	require.NoError(t, txmp.Update(ctx, txmp.height+10, reapedTxs, responses, nil, nil, nil, true))
 	txmp.Unlock()
 
 	require.GreaterOrEqual(t, txmp.Size(), 45)
@@ -966,7 +966,7 @@ func TestTxMempool_ResubmitHeldTxAfterCacheEviction(t *testing.T) {
 
 		txmp.Lock()
 		require.NoError(t, txmp.Update(ctx, 1, types.Txs{txA},
-			[]*abci.ExecTxResult{{Code: abci.CodeTypeOK}}, nil, nil, false))
+			[]*abci.ExecTxResult{{Code: abci.CodeTypeOK}}, nil, nil, nil, false))
 		txmp.Unlock()
 
 		require.Equal(t, 1, txmp.Size())
@@ -991,15 +991,16 @@ func TestTxMempool_ResubmitHeldTxAfterCacheEviction(t *testing.T) {
 	t.Run("two in-flight checks insert once", func(t *testing.T) {
 		txmp := setup(t, client, 1)
 		txmp.config.Size = 2
-		add := func(tx types.Tx, priority int64, peer uint16) {
+		add := func(tx types.Tx, priority int64, peer uint16) error {
 			wtx := &WrappedTx{tx: tx, hash: tx.Key(), timestamp: time.Now().UTC()}
 			wtx.SetPeer(peer)
 			rsp := &abci.ResponseCheckTx{Code: abci.CodeTypeOK, GasWanted: 1, Priority: priority}
-			require.NoError(t, txmp.addNewTransaction(wtx, rsp))
+			return txmp.addNewTransaction(wtx, rsp)
 		}
-		add(txC, 10, 1)
-		add(txA, 50, 1)
-		add(txA, 50, 2) // the full mempool must not evict txC for this copy
+		require.NoError(t, add(txC, 10, 1))
+		require.NoError(t, add(txA, 50, 1))
+		// the full mempool must not evict txC for this copy
+		require.ErrorIs(t, add(txA, 50, 2), types.ErrTxInCache)
 
 		require.Equal(t, 2, txmp.Size())
 		require.Equal(t, int64(len(txA)+len(txC)), txmp.SizeBytes())
@@ -1037,6 +1038,7 @@ func TestTxMempool_SimultaneousDuplicateResponses(t *testing.T) {
 
 				start := make(chan struct{})
 				var wg sync.WaitGroup
+				var inserted atomic.Int32
 				for peer := uint16(1); peer <= 8; peer++ {
 					wtx := &WrappedTx{tx: held, hash: held.Key(), timestamp: time.Now().UTC()}
 					wtx.SetPeer(peer)
@@ -1044,12 +1046,19 @@ func TestTxMempool_SimultaneousDuplicateResponses(t *testing.T) {
 					go func() {
 						defer wg.Done()
 						<-start
-						assert.NoError(t, txmp.addNewTransaction(wtx,
-							&abci.ResponseCheckTx{Code: abci.CodeTypeOK, GasWanted: 1, Priority: 50}))
+						err := txmp.addNewTransaction(wtx,
+							&abci.ResponseCheckTx{Code: abci.CodeTypeOK, GasWanted: 1, Priority: 50})
+						if err == nil {
+							inserted.Add(1)
+						} else {
+							assert.ErrorIs(t, err, types.ErrTxInCache)
+						}
 					}()
 				}
 				close(start)
 				wg.Wait()
+
+				require.Equal(t, int32(1), inserted.Load(), "iteration %d", iter)
 
 				require.NotNil(t, txmp.GetTxByHash(held.Key()))
 				require.Equal(t, want, txmp.Size(), "iteration %d", iter)

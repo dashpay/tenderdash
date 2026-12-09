@@ -162,15 +162,15 @@ func (r *Reactor) processPeerUpdates(ctx context.Context, peerUpdates *p2p.PeerU
 	}
 }
 
-// sendTxs sends the given txs to the given peer.
+// sendTx sends the given tx and its witness to the given peer.
 //
 // Sending txs to a peer is rate limited to prevent spamming the network.
 // Each peer has its own rate limiter.
 //
 // As we will wait for confirmation of the txs being delivered, it is generally safe to
 // drop the txs if the send fails.
-func (r *Reactor) sendTxs(ctx context.Context, peerID types.NodeID, txs ...types.Tx) error {
-	return r.p2pClient.SendTxs(ctx, peerID, txs...)
+func (r *Reactor) sendTx(ctx context.Context, peerID types.NodeID, tx types.Tx, witness []byte) error {
+	return r.p2pClient.SendTxs(ctx, peerID, tx, witness)
 }
 
 func (r *Reactor) broadcastTxRoutine(ctx context.Context, peerID types.NodeID) {
@@ -221,7 +221,7 @@ func (r *Reactor) broadcastTxRoutine(ctx context.Context, peerID types.NodeID) {
 		if !memTx.HasPeer(peerMempoolID) {
 			// Send the mempool tx to the corresponding peer. Note, the peer may be
 			// behind and thus would not be able to process the mempool tx correctly.
-			err := r.sendTxs(ctx, peerID, memTx.tx)
+			err := r.sendTx(ctx, peerID, memTx.tx, memTx.witness)
 			if err != nil {
 				r.logger.Error("failed to gossip transaction", "peerID", peerID, "error", err)
 				return

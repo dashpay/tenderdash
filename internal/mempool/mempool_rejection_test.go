@@ -175,7 +175,7 @@ func TestTxMempool_RejectedThenCommittedTx(t *testing.T) {
 
 	// Another proposer includes the transaction and it executes successfully.
 	txmp.Lock()
-	err = txmp.Update(ctx, 1, types.Txs{tx}, []*abci.ExecTxResult{{Code: abci.CodeTypeOK}}, nil, nil, false)
+	err = txmp.Update(ctx, 1, types.Txs{tx}, []*abci.ExecTxResult{{Code: abci.CodeTypeOK}}, nil, nil, nil, false)
 	txmp.Unlock()
 	require.NoError(t, err)
 
@@ -196,7 +196,7 @@ func TestTxMempool_CommittedWhileCheckTxInFlight(t *testing.T) {
 	commit := func(*abci.ResponseCheckTx) {
 		txmp.Lock()
 		defer txmp.Unlock()
-		err := txmp.Update(ctx, 1, types.Txs{tx}, []*abci.ExecTxResult{{Code: abci.CodeTypeOK}}, nil, nil, false)
+		err := txmp.Update(ctx, 1, types.Txs{tx}, []*abci.ExecTxResult{{Code: abci.CodeTypeOK}}, nil, nil, nil, false)
 		assert.NoError(t, err)
 	}
 	require.NoError(t, txmp.CheckTx(ctx, tx, commit, TxInfo{}))
