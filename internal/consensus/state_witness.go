@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 
+	"github.com/cosmos/gogoproto/proto"
+
 	cstypes "github.com/dashpay/tenderdash/internal/consensus/types"
 	sm "github.com/dashpay/tenderdash/internal/state"
 	"github.com/dashpay/tenderdash/libs/log"
@@ -37,13 +39,21 @@ func receivedProposal(stateData *StateData, proposal *types.Proposal) *types.Pro
 	return &legacy
 }
 
-// receivedBlockFromProto decodes a block assembled from parts at the node's
-// height, as the rules in force there read it.
-func receivedBlockFromProto(stateData *StateData, pb *tmproto.Block) (*types.Block, error) {
-	if witnessRulesAt(stateData, stateData.Height) {
+// receivedBlockFromBytes decodes a block assembled from parts at the node's
+// height, as the rules in force there read it: below CONSENSUS_VERSION_3 its
+// witness part set header is skipped unparsed, as earlier releases skip it.
+func receivedBlockFromBytes(stateData *StateData, bz []byte) (*types.Block, error) {
+	pb := new(tmproto.Block)
+	if !witnessRulesAt(stateData, stateData.Height) {
+		if err := pb.UnmarshalLegacy(bz); err != nil {
+			return nil, err
+		}
 		return types.BlockFromProto(pb)
 	}
-	return types.ReceivedBlockFromProto(pb)
+	if err := proto.Unmarshal(bz, pb); err != nil {
+		return nil, err
+	}
+	return types.BlockFromProto(pb)
 }
 
 // witnessHeadersEqual reports whether two witness part set headers are equal,
