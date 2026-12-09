@@ -640,7 +640,7 @@ func TestReplayStopsOnHeaderMismatch(t *testing.T) {
 	}{
 		{"app hash", func(r *abci.ResponseProcessProposal) {
 			r.AppHash = crypto.Checksum([]byte("another app hash"))
-		}, "AppHash"},
+		}, "AppHash of the block at height 2"},
 		{"results", func(r *abci.ResponseProcessProposal) {
 			r.TxResults[0].Data = []byte("other result")
 		}, "ResultsHash"},

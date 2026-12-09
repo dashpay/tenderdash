@@ -604,9 +604,9 @@ func ValidateHeaderWithRoundState(uncommittedState CurrentRoundState, block *typ
 func validateResultHashes(uncommittedState CurrentRoundState, block *types.Block) error {
 	if uncommittedState.AppHash != nil && !bytes.Equal(block.AppHash, uncommittedState.AppHash) {
 		return fmt.Errorf(
-			"wrong Block.Header.AppHash at state height %d, block %d. Expected %X, got %X",
-			uncommittedState.GetHeight(),
+			"wrong Block.Header.AppHash of the block at height %d, checked against the round state for height %d. Expected %X, got %X",
 			block.Height,
+			uncommittedState.GetHeight(),
 			uncommittedState.AppHash,
 			block.AppHash,
 		)
