@@ -1012,6 +1012,11 @@ paths:
         - Info
       description: |
         Get Block.
+
+        A block with a witness sidecar carries `witness_part_set_header`, its
+        commitment to the sidecar, but not the witnesses: read them with
+        `block_witness` or `tx`. Before segregated witness is in force at the
+        block's height, the field is never returned.
       responses:
         "200":
           description: Block information.
@@ -1019,6 +1024,42 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/BlockResponse"
+        "500":
+          description: Error
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+  /block_witness:
+    get:
+      summary: Get the witness sidecar of a block
+      operationId: block_witness
+      parameters:
+        - in: query
+          name: height
+          schema:
+            type: integer
+            default: 0
+            example: 1
+          description: height to return. If no height is provided, it will fetch the sidecar of the latest block.
+      tags:
+        - Info
+      description: |
+        Get the witness sidecar of a block: the encoded `WitnessData` the
+        block was committed with, one witness per transaction. The result has
+        no `sidecar` when the block has none, which includes every block before
+        segregated witness is in force at its height. A node that does not
+        hold the sidecar of a block that has one (omitted in sync, pruned, or
+        deleted with its block) answers with the error -32009, "Witness not
+        held"; another node may hold it. The witnesses are not authenticated
+        by the node: check each against the witness hash of its envelope.
+      responses:
+        "200":
+          description: Witness sidecar.
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BlockWitnessResponse"
         "500":
           description: Error
           content:
@@ -1523,7 +1564,15 @@ paths:
       tags:
         - Info
       description: |
-        Get a transaction
+        Get a transaction.
+
+        For a transaction committed with a witness, the result includes the
+        witness, read from the stored sidecar of its block. If the node does
+        not hold that sidecar (omitted in sync, pruned, or deleted with its
+        block), the result has `witness_not_held: true` and no witness. A
+        transaction without a witness has neither field. The witness is not
+        authenticated by the node, and `prove` covers only the transaction:
+        check the witness against the witness hash of the envelope.
       responses:
         "200":
           description: Get a transaction
@@ -1830,6 +1879,21 @@ components:
           type: string
           description: Number of light blocks the backfill is expected to fetch.
           example: "100"
+        witness_base:
+          type: string
+          description: |
+            Witness base: from this height up to the latest block, the node
+            holds the witness sidecar of every block that has one. Absent
+            before segregated witness is in force at the latest block, and when
+            the node stores no full block.
+          example: "1262000"
+        validated_base:
+          type: string
+          description: |
+            Validated base: from this height up to the latest block, the node
+            processed every block that has a sidecar with its witnesses. Absent
+            like `witness_base`.
+          example: "1262000"
     ValidatorInfo:
       type: object
       properties:
@@ -2068,6 +2132,16 @@ components:
               type: array
               items:
                 $ref: "#/components/schemas/Commit"
+        witness_part_set_header:
+          type: object
+          description: Part count and Merkle root of the parts of the block's witness sidecar. Absent when the block has no sidecar.
+          properties:
+            total:
+              type: integer
+              example: 1
+            hash:
+              type: string
+              example: "38D4B26B5B725C4F13571EFE022C030390E4C33C8CF6F88EDD142EA769642DBD"
 
     Evidence:
       type: object
@@ -2870,6 +2944,17 @@ components:
                 nullable: true
               example:
                 - "gAPwYl3uCjCMTXENChSMnIkb5ZpYHBKIZqecFEV2tuZr7xIUA75/FmYq9WymsOBJ0XSJ8yV8zmQKMIxNcQ0KFIyciRvlmlgcEohmp5wURXa25mvvEhQbrvwbvlNiT+Yjr86G+YQNx7kRVgowjE1xDQoUjJyJG+WaWBwSiGannBRFdrbma+8SFK2m+1oxgILuQLO55n8mWfnbIzyPCjCMTXENChSMnIkb5ZpYHBKIZqecFEV2tuZr7xIUQNGfkmhTNMis4j+dyMDIWXdIPiYKMIxNcQ0KFIyciRvlmlgcEohmp5wURXa25mvvEhS8sL0D0wwgGCItQwVowak5YB38KRIUCg4KBXVhdG9tEgUxMDA1NBDoxRgaagom61rphyECn8x7emhhKdRCB2io7aS/6Cpuq5NbVqbODmqOT3jWw6kSQKUresk+d+Gw0BhjiggTsu8+1voW+VlDCQ1GRYnMaFOHXhyFv7BCLhFWxLxHSAYT8a5XqoMayosZf9mANKdXArA="
+            witnesses:
+              type: array
+              description: |
+                Base-64 encoded witness of each transaction of `txs`, at the
+                same index; an empty string for a transaction without one.
+                Absent when no transaction of `txs` has a witness.
+              items:
+                type: string
+              example:
+                - ""
+                - "d2l0bmVzcw=="
           type: object
 
     UnconfirmedTransactionResponse:
@@ -2893,6 +2978,10 @@ components:
               type: string
               example: "EjQSNFZ4kKvN7wmHZUMhAAA="
               description: Base-64 encoded transaction
+            witness:
+              type: string
+              example: "d2l0bmVzcw=="
+              description: Base-64 encoded witness of the transaction. Absent when it has none.
           type: object
 
     TxSearchResponse:
@@ -3044,6 +3133,40 @@ components:
             tx:
               type: string
               example: "5wHwYl3uCkaoo2GaChQmSIu8hxpJxLcCuIi8fiHN4TMwrRIU/Af1cEG7Rcs/6LjTl7YjRSymJfYaFAoFdWF0b20SCzE0OTk5OTk1MDAwEhMKDQoFdWF0b20SBDUwMDAQwJoMGmoKJuta6YchAwswBShaB1wkZBctLIhYqBC3JrAI28XGzxP+rVEticGEEkAc+khTkKL9CDE47aDvjEHvUNt+izJfT4KVF2v2JkC+bmlH9K08q3PqHeMI9Z5up+XMusnTqlP985KF+SI5J3ZOIhhNYWRlIGJ5IENpcmNsZSB3aXRoIGxvdmU="
+            witness:
+              type: string
+              description: Base-64 encoded witness the transaction was committed with. Absent when it has none or the node does not hold it.
+              example: "d2l0bmVzcw=="
+            witness_not_held:
+              type: boolean
+              description: True when the transaction has a witness that the node does not hold. Absent otherwise.
+              example: true
+          type: object
+
+    BlockWitnessResponse:
+      type: object
+      required:
+        - "jsonrpc"
+        - "id"
+        - "result"
+      properties:
+        jsonrpc:
+          type: string
+          example: "2.0"
+        id:
+          type: integer
+          example: 0
+        result:
+          required:
+            - "height"
+          properties:
+            height:
+              type: string
+              example: "1000"
+            sidecar:
+              type: string
+              description: Base-64 encoded `WitnessData`, as committed. Absent when the block has no sidecar.
+              example: "CgAKB3dpdG5lc3M="
           type: object
 
     ABCIInfoResponse:
