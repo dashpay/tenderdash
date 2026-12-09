@@ -289,6 +289,22 @@ func TestPQSchedulerDoesNotDropWhileOutputHasRoom(t *testing.T) {
 	}
 }
 
+func TestPQSchedulerGivesFreeOutputSlotToHigherPriorityArrival(t *testing.T) {
+	// Not started: the test calls admit itself while the output has one free slot.
+	q := newPQScheduler(NopMetrics(), newMetricsLabelCache(), testPQPriority, 0, 1, defaultCapacity, 2)
+	for _, value := range []string{"l1", "l2"} {
+		q.admit(Envelope{ChannelID: 0x01, Message: &testMessage{Value: value}})
+	}
+	q.admit(Envelope{ChannelID: 0x02, Message: &testMessage{Value: "h"}})
+
+	var order []string
+	for range 3 {
+		order = append(order, receivePQ(t, q).Message.(*testMessage).Value)
+		q.handoff()
+	}
+	require.Equal(t, []string{"h", "l1", "l2"}, order)
+}
+
 func TestPQSchedulerRejectsCheaplyWhenFull(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()

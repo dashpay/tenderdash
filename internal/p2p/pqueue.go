@@ -166,16 +166,26 @@ func (s *pqScheduler) process(ctx context.Context) {
 	}
 }
 
-// admit enqueues e, first making room by handing queued Envelopes to a
-// dequeueCh with free slots, then by dropping lower-priority Envelopes, lowest
-// priority and oldest first, if that suffices; otherwise it drops e.
+// admit enqueues e, first making room by handing Envelopes to a dequeueCh with
+// free slots, e itself once it outranks every queued one, then by dropping
+// lower-priority Envelopes, lowest priority and oldest first, if that
+// suffices; otherwise it drops e.
 func (s *pqScheduler) admit(e Envelope) {
 	pqEnv := &pqEnvelope{
 		envelope: e,
 		size:     uint(proto.Size(e.Message)),
 		priority: s.priorityFn(e.ChannelID),
 	}
-	for !s.fits(pqEnv.size, 0, 0) && s.handoff() {
+	for !s.fits(pqEnv.size, 0, 0) && s.length > 0 {
+		if pqEnv.priority > s.next().priority {
+			if s.send(pqEnv) {
+				return
+			}
+			break
+		}
+		if !s.handoff() {
+			break
+		}
 	}
 	if !s.fits(pqEnv.size, 0, 0) {
 		var lowerSize uint
@@ -246,9 +256,24 @@ func (s *pqScheduler) handoff() bool {
 	}
 }
 
+// send hands pqEnv, which was never queued, to dequeueCh if it has room.
+func (s *pqScheduler) send(pqEnv *pqEnvelope) bool {
+	select {
+	case s.dequeueCh <- pqEnv.envelope:
+		s.metrics.PeerQueueMsgSize.With("ch_id", strconv.Itoa(int(pqEnv.envelope.ChannelID))).Add(float64(pqEnv.size))
+		s.countSent(pqEnv)
+		return true
+	default:
+		return false
+	}
+}
+
 // pop removes the Envelope next returned, once it was sent on dequeueCh.
 func (s *pqScheduler) pop() {
-	pqEnv := s.remove(s.fifos[s.next().priority])
+	s.countSent(s.remove(s.fifos[s.next().priority]))
+}
+
+func (s *pqScheduler) countSent(pqEnv *pqEnvelope) {
 	s.metrics.PeerSendBytesTotal.With(
 		"chID", strconv.Itoa(int(pqEnv.envelope.ChannelID)),
 		"peer_id", string(pqEnv.envelope.To),
