@@ -606,6 +606,15 @@ func (r *Reactor) subscribeToBroadcastEvents() {
 	)
 
 	r.state.emitter.AddListener(
+		witnessSetEventName,
+		func(data eventemitter.EventData) error {
+			rs := data.(*cstypes.RoundState)
+			r.queueState(rs.NewValidBlockMessage())
+			return nil
+		},
+	)
+
+	r.state.emitter.AddListener(
 		types.EventVoteValue,
 		func(data eventemitter.EventData) error {
 			vote := data.(*types.Vote)
@@ -1232,7 +1241,7 @@ func (r *Reactor) handleDataMessage(ctx context.Context, envelope *p2p.Envelope,
 	case *tmcons.Proposal:
 		pMsg := msgI.(*ProposalMessage)
 
-		ps.SetHasProposal(pMsg.Proposal)
+		ps.SetHasProposal(r.peerProposal(pMsg.Proposal))
 		laneCtx, ok := r.laneCtx(ctx, ps, envelope)
 		if !ok {
 			return nil
@@ -1251,6 +1260,10 @@ func (r *Reactor) handleDataMessage(ctx context.Context, envelope *p2p.Envelope,
 		}
 		return r.state.sendMessage(laneCtx, bpMsg, envelope.From)
 	case *tmcons.WitnessPart:
+		wpMsg := msgI.(*WitnessPartMessage)
+
+		ps.SetHasWitnessPart(wpMsg.Height, wpMsg.Round, int(wpMsg.Part.Index))
+		r.Metrics.WitnessParts.With("peer_id", string(envelope.From)).Add(1)
 		laneCtx, ok := r.laneCtx(ctx, ps, envelope)
 		if !ok {
 			return nil
@@ -1405,7 +1418,7 @@ func (r *Reactor) handleMessage(ctx context.Context, envelope *p2p.Envelope, cha
 		}
 	}()
 
-	msg, err := MsgFromProto(envelope.Message)
+	msg, err := MsgFromProto(r.receivedWitnessFields(envelope.Message))
 	if err != nil {
 		if errors.Is(err, ErrUnrecognizedMessage) {
 			// Unknown types may reflect version skew; retain ordinary error policy.
@@ -1439,6 +1452,41 @@ func (r *Reactor) handleMessage(ctx context.Context, envelope *p2p.Envelope, cha
 	}
 
 	return err
+}
+
+// receivedWitnessFields returns msg as this node reads it: before
+// CONSENSUS_VERSION_3, a NewValidBlock without its witness fields, which
+// earlier releases skip, well formed or not.
+func (r *Reactor) receivedWitnessFields(msg proto.Message) proto.Message {
+	nvb, ok := msg.(*tmcons.NewValidBlock)
+	if !ok || (nvb.WitnessPartSetHeader == nil && nvb.WitnessParts == nil) {
+		return msg
+	}
+	stateData := r.state.stateDataStore.Get()
+	if stateData.state.ConsensusParams.Version.SegregatedWitnessEnabled() {
+		return msg
+	}
+	legacy := *nvb
+	legacy.WitnessPartSetHeader, legacy.WitnessParts = nil, nil
+	return &legacy
+}
+
+// peerProposal returns a proposal received from a peer as a record of what the
+// peer holds: without a witness part set header this node does not read, or
+// one outside the bounds of its height, for which the peer state would
+// allocate.
+func (r *Reactor) peerProposal(proposal *types.Proposal) *types.Proposal {
+	if proposal.WitnessPartSetHeader == nil {
+		return proposal
+	}
+	stateData := r.state.stateDataStore.Get()
+	proposal = receivedProposal(&stateData, proposal)
+	if types.ValidateWitnessPartSetHeader(proposal.WitnessPartSetHeader, stateData.state.ConsensusParams) == nil {
+		return proposal
+	}
+	legacy := *proposal
+	legacy.WitnessPartSetHeader = nil
+	return &legacy
 }
 
 // witnessPartsRecognized reports whether the node recognizes witness parts. It

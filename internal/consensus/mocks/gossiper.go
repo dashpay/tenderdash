@@ -8,6 +8,7 @@ import (
 	"context"
 
 	"github.com/dashpay/tenderdash/internal/consensus/types"
+	types0 "github.com/dashpay/tenderdash/types"
 	mock "github.com/stretchr/testify/mock"
 )
 
@@ -355,6 +356,116 @@ func (_c *Gossiper_GossipVoteSetMaj23_Call) Return() *Gossiper_GossipVoteSetMaj2
 }
 
 func (_c *Gossiper_GossipVoteSetMaj23_Call) RunAndReturn(run func(ctx context.Context, rs types.RoundState, prs *types.PeerRoundState)) *Gossiper_GossipVoteSetMaj23_Call {
+	_c.Run(run)
+	return _c
+}
+
+// GossipWitnessPart provides a mock function for the type Gossiper
+func (_mock *Gossiper) GossipWitnessPart(ctx context.Context, rs types.RoundState, prs *types.PeerRoundState, parts *types0.PartSet) {
+	_mock.Called(ctx, rs, prs, parts)
+	return
+}
+
+// Gossiper_GossipWitnessPart_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GossipWitnessPart'
+type Gossiper_GossipWitnessPart_Call struct {
+	*mock.Call
+}
+
+// GossipWitnessPart is a helper method to define mock.On call
+//   - ctx context.Context
+//   - rs types.RoundState
+//   - prs *types.PeerRoundState
+//   - parts *types0.PartSet
+func (_e *Gossiper_Expecter) GossipWitnessPart(ctx any, rs any, prs any, parts any) *Gossiper_GossipWitnessPart_Call {
+	return &Gossiper_GossipWitnessPart_Call{Call: _e.mock.On("GossipWitnessPart", ctx, rs, prs, parts)}
+}
+
+func (_c *Gossiper_GossipWitnessPart_Call) Run(run func(ctx context.Context, rs types.RoundState, prs *types.PeerRoundState, parts *types0.PartSet)) *Gossiper_GossipWitnessPart_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 types.RoundState
+		if args[1] != nil {
+			arg1 = args[1].(types.RoundState)
+		}
+		var arg2 *types.PeerRoundState
+		if args[2] != nil {
+			arg2 = args[2].(*types.PeerRoundState)
+		}
+		var arg3 *types0.PartSet
+		if args[3] != nil {
+			arg3 = args[3].(*types0.PartSet)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+		)
+	})
+	return _c
+}
+
+func (_c *Gossiper_GossipWitnessPart_Call) Return() *Gossiper_GossipWitnessPart_Call {
+	_c.Call.Return()
+	return _c
+}
+
+func (_c *Gossiper_GossipWitnessPart_Call) RunAndReturn(run func(ctx context.Context, rs types.RoundState, prs *types.PeerRoundState, parts *types0.PartSet)) *Gossiper_GossipWitnessPart_Call {
+	_c.Run(run)
+	return _c
+}
+
+// GossipWitnessPartForCatchup provides a mock function for the type Gossiper
+func (_mock *Gossiper) GossipWitnessPartForCatchup(ctx context.Context, rs types.RoundState, prs *types.PeerRoundState) {
+	_mock.Called(ctx, rs, prs)
+	return
+}
+
+// Gossiper_GossipWitnessPartForCatchup_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GossipWitnessPartForCatchup'
+type Gossiper_GossipWitnessPartForCatchup_Call struct {
+	*mock.Call
+}
+
+// GossipWitnessPartForCatchup is a helper method to define mock.On call
+//   - ctx context.Context
+//   - rs types.RoundState
+//   - prs *types.PeerRoundState
+func (_e *Gossiper_Expecter) GossipWitnessPartForCatchup(ctx any, rs any, prs any) *Gossiper_GossipWitnessPartForCatchup_Call {
+	return &Gossiper_GossipWitnessPartForCatchup_Call{Call: _e.mock.On("GossipWitnessPartForCatchup", ctx, rs, prs)}
+}
+
+func (_c *Gossiper_GossipWitnessPartForCatchup_Call) Run(run func(ctx context.Context, rs types.RoundState, prs *types.PeerRoundState)) *Gossiper_GossipWitnessPartForCatchup_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 types.RoundState
+		if args[1] != nil {
+			arg1 = args[1].(types.RoundState)
+		}
+		var arg2 *types.PeerRoundState
+		if args[2] != nil {
+			arg2 = args[2].(*types.PeerRoundState)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *Gossiper_GossipWitnessPartForCatchup_Call) Return() *Gossiper_GossipWitnessPartForCatchup_Call {
+	_c.Call.Return()
+	return _c
+}
+
+func (_c *Gossiper_GossipWitnessPartForCatchup_Call) RunAndReturn(run func(ctx context.Context, rs types.RoundState, prs *types.PeerRoundState)) *Gossiper_GossipWitnessPartForCatchup_Call {
 	_c.Run(run)
 	return _c
 }

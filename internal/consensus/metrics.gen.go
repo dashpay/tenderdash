@@ -142,6 +142,12 @@ func PrometheusMetrics(namespace string, labelsAndValues ...string) *Metrics {
 			Name:      "block_parts",
 			Help:      "Number of block parts transmitted by each peer.",
 		}, append(labels, "peer_id")).With(labelsAndValues...),
+		WitnessParts: prometheus.NewCounterFrom(stdprometheus.CounterOpts{
+			Namespace: namespace,
+			Subsystem: MetricsSubsystem,
+			Name:      "witness_parts",
+			Help:      "Number of witness parts transmitted by each peer.",
+		}, append(labels, "peer_id")).With(labelsAndValues...),
 		StepDuration: prometheus.NewHistogramFrom(stdprometheus.HistogramOpts{
 			Namespace: namespace,
 			Subsystem: MetricsSubsystem,
@@ -163,6 +169,12 @@ func PrometheusMetrics(namespace string, labelsAndValues ...string) *Metrics {
 			Subsystem: MetricsSubsystem,
 			Name:      "block_gossip_parts_received",
 			Help:      "Number of block parts received by the node, separated by whether the part was relevant to the block the node is trying to gather or not.",
+		}, append(labels, "matches_current")).With(labelsAndValues...),
+		WitnessGossipPartsReceived: prometheus.NewCounterFrom(stdprometheus.CounterOpts{
+			Namespace: namespace,
+			Subsystem: MetricsSubsystem,
+			Name:      "witness_gossip_parts_received",
+			Help:      "Number of witness parts received by the node, separated by whether the part was relevant to the sidecar the node is collecting or not.",
 		}, append(labels, "matches_current")).With(labelsAndValues...),
 		QuorumPrevoteDelay: prometheus.NewGaugeFrom(stdprometheus.GaugeOpts{
 			Namespace: namespace,
@@ -334,9 +346,11 @@ func NopMetrics() *Metrics {
 		BlockSyncing:                 discard.NewGauge(),
 		StateSyncing:                 discard.NewGauge(),
 		BlockParts:                   discard.NewCounter(),
+		WitnessParts:                 discard.NewCounter(),
 		StepDuration:                 discard.NewHistogram(),
 		BlockGossipReceiveLatency:    discard.NewHistogram(),
 		BlockGossipPartsReceived:     discard.NewCounter(),
+		WitnessGossipPartsReceived:   discard.NewCounter(),
 		QuorumPrevoteDelay:           discard.NewGauge(),
 		FullPrevoteDelay:             discard.NewGauge(),
 		ProposalTimestampDifference:  discard.NewHistogram(),

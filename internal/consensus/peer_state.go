@@ -232,6 +232,7 @@ func (ps *PeerState) UpdateProposalBlockParts(partSet *types.PartSet) {
 	header := partSet.Header()
 	ps.PRS.ProposalBlockPartSetHeader = header
 	ps.PRS.ProposalBlockParts = bits.NewBitArray(int(header.Total))
+	ps.PRS.WitnessPartSetHeader, ps.PRS.WitnessParts = nil, nil
 }
 
 // ToJSON returns a json of PeerState.
@@ -269,12 +270,18 @@ func (ps *PeerState) SetHasProposal(proposal *types.Proposal) {
 
 	// A NewValidBlockMessage may already have told us which parts the peer
 	// holds; the proposal's POL round is recorded above regardless.
-	if ps.PRS.ProposalBlockParts != nil {
-		return
+	if ps.PRS.ProposalBlockParts == nil {
+		ps.PRS.ProposalBlockPartSetHeader = proposal.BlockID.PartSetHeader
+		ps.PRS.ProposalBlockParts = bits.NewBitArray(int(proposal.BlockID.PartSetHeader.Total))
 	}
 
-	ps.PRS.ProposalBlockPartSetHeader = proposal.BlockID.PartSetHeader
-	ps.PRS.ProposalBlockParts = bits.NewBitArray(int(proposal.BlockID.PartSetHeader.Total))
+	// The peer collects the sidecar the proposal names, unless it told us of
+	// another, or collects another block.
+	if h := proposal.WitnessPartSetHeader; h != nil && ps.PRS.WitnessParts == nil &&
+		ps.PRS.ProposalBlockPartSetHeader.Equals(proposal.BlockID.PartSetHeader) {
+		ps.PRS.WitnessPartSetHeader = &types.PartSetHeader{Total: h.Total, Hash: h.Hash.Copy()}
+		ps.PRS.WitnessParts = bits.NewBitArray(int(h.Total))
+	}
 }
 
 // InitProposalBlockParts initializes the peer's proposal block parts header
@@ -302,6 +309,16 @@ func (ps *PeerState) SetHasProposalBlockPart(height int64, round int32, index in
 	ps.mtx.Lock()
 	ps.PRS.ProposalBlockParts.SetIndex(index, true)
 	ps.mtx.Unlock()
+}
+
+// SetHasWitnessPart sets the given witness part index as known for the peer.
+func (ps *PeerState) SetHasWitnessPart(height int64, round int32, index int) {
+	ps.mtx.Lock()
+	defer ps.mtx.Unlock()
+	if ps.PRS.Height != height || ps.PRS.Round != round {
+		return
+	}
+	ps.PRS.WitnessParts.SetIndex(index, true)
 }
 
 // PickVoteToSend picks a vote to send to the peer. It will return true if a
@@ -846,6 +863,7 @@ func (ps *PeerState) markHasCommit(commit *types.Commit) {
 	if ps.PRS.Height < commit.Height || (ps.PRS.Height == commit.Height && ps.PRS.Round < commit.Round) {
 		ps.PRS.ProposalBlockPartSetHeader = commit.BlockID.PartSetHeader
 		ps.PRS.ProposalBlockParts = bits.NewBitArray(int(commit.BlockID.PartSetHeader.Total))
+		ps.PRS.WitnessPartSetHeader, ps.PRS.WitnessParts = nil, nil
 		ps.PRS.ProposalPOLRound = -1
 		ps.PRS.ProposalPOL = nil
 	}
@@ -897,6 +915,7 @@ func (ps *PeerState) ApplyNewRoundStepMessage(msg *NewRoundStepMessage) {
 		ps.PRS.Proposal = false
 		ps.PRS.ProposalBlockPartSetHeader = types.PartSetHeader{}
 		ps.PRS.ProposalBlockParts = nil
+		ps.PRS.WitnessPartSetHeader, ps.PRS.WitnessParts = nil, nil
 		ps.PRS.ProposalPOLRound = -1
 		ps.PRS.ProposalPOL = nil
 
@@ -925,11 +944,12 @@ func (ps *PeerState) ApplyNewRoundStepMessage(msg *NewRoundStepMessage) {
 
 // ApplyNewValidBlockMessage updates the peer state for the new valid block.
 //
-// The header and holdings replace what is held, with no ordering guard: the
-// message carries no sequence, and the peer repeats it every gossip pass, so a
-// stale copy that lands after a newer one is corrected within one pass. A
-// guard that only let holdings grow would instead make a wrong bit permanent,
-// and a part the peer is marked as holding is never sent to it.
+// The headers and holdings, of the block and of its sidecar, replace what is
+// held, with no ordering guard: the message carries no sequence, and the peer
+// repeats it every gossip pass, so a stale copy that lands after a newer one is
+// corrected within one pass. A guard that only let holdings grow would instead
+// make a wrong bit permanent, and a part the peer is marked as holding is never
+// sent to it.
 func (ps *PeerState) ApplyNewValidBlockMessage(msg *NewValidBlockMessage) {
 	ps.mtx.Lock()
 	defer ps.mtx.Unlock()
@@ -944,6 +964,8 @@ func (ps *PeerState) ApplyNewValidBlockMessage(msg *NewValidBlockMessage) {
 
 	ps.PRS.ProposalBlockPartSetHeader = msg.BlockPartSetHeader
 	ps.PRS.ProposalBlockParts = msg.BlockParts
+	ps.PRS.WitnessPartSetHeader = msg.WitnessPartSetHeader
+	ps.PRS.WitnessParts = msg.WitnessParts
 }
 
 // ApplyProposalPOLMessage updates the peer state for the new proposal POL.

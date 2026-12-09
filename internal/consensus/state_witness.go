@@ -100,12 +100,13 @@ func collectProposalWitness(rs *cstypes.RoundState, blockID types.BlockID, heade
 // restored, otherwise parts collected for that header — together with any
 // block-backed collecting parts retained for the same block and commitment —
 // are kept and any others dropped. A block whose commitment is not valid gets
-// the invalid verdict at once, with nothing allocated for it.
-func (s *StateData) adoptBlockWitness() {
+// the invalid verdict at once, with nothing allocated for it. It reports
+// whether it began collecting a sidecar, which peers then have to be told of.
+func (s *StateData) adoptBlockWitness() bool {
 	block := s.ProposalBlock
 	if block == nil || !witnessRulesAt(s, s.Height) {
 		s.ProposalWitness = nil
-		return
+		return false
 	}
 	header := block.WitnessPartSetHeader
 	if err := block.ValidateWitnessCommitment(s.state.ConsensusParams); err != nil {
@@ -121,27 +122,28 @@ func (s *StateData) adoptBlockWitness() {
 		}
 		s.ProposalWitness = invalid
 		s.syncBlockWitnessSlots(invalid)
-		return
+		return false
 	}
 	if header == nil {
 		s.ProposalWitness = nil
-		return
+		return false
 	}
 	if s.ProposalBlockParts != nil {
 		blockID := block.BlockID(s.ProposalBlockParts)
 		if reused := reusableBlockWitness(&s.RoundState, blockID, *header); reused != nil {
 			s.updateProposalWitness(reused)
-			return
+			return false
 		}
 		if verifiedValidWitness(block, s.ProposalWitness) == nil {
 			if invalid := retainedInvalidBlockWitness(&s.RoundState, blockID, *header); invalid != nil {
 				s.updateProposalWitness(invalid)
-				return
+				return false
 			}
 		}
 	}
 	w := s.ProposalWitness
-	if w.Holds(*header) {
+	created := !w.Holds(*header)
+	if !created {
 		adopted := *w
 		adopted.FromBlock = true
 		if adopted.Verdict == cstypes.WitnessCollecting {
@@ -163,6 +165,7 @@ func (s *StateData) adoptBlockWitness() {
 		s.syncBlockWitnessSlots(adopted)
 	}
 	s.validateSidecar()
+	return created
 }
 
 // validateSidecar checks the sidecar against ProposalBlock once both are held,
