@@ -2,6 +2,7 @@ package core
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/dashpay/tenderdash/internal/store"
@@ -24,16 +25,27 @@ type RPCWitness interface {
 	BlockWitness(ctx context.Context, req *coretypes.RequestBlockInfo) (*coretypes.ResultBlockWitness, error)
 }
 
-// witnessesInForce reports whether the segregated witness rules apply to the
-// block at height. When the consensus parameters of height are unknown, it
-// reports false.
+// witnessesInForce reports whether the segregated witness rules apply, or may
+// apply, to the block at height. Pruning a block prunes the consensus params
+// of its height; the consensus version never decreases, so the version at the
+// lowest stored block bounds it then: below 3 there means below 3 at height,
+// and 3 or higher means the rules may have applied.
 func (env *Environment) witnessesInForce(height int64) bool {
 	if env.StateStore == nil {
 		return false
 	}
 	params, err := env.StateStore.LoadConsensusParams(height)
 	if err != nil {
-		env.Logger.Debug("witness fields of a block hidden: its consensus params are unavailable",
+		later := env.BlockStore.Base()
+		if later <= height {
+			later = env.BlockStore.Height()
+		}
+		if later > height {
+			params, err = env.StateStore.LoadConsensusParams(later)
+		}
+	}
+	if err != nil {
+		env.Logger.Debug("witness fields hidden: no consensus params at or above the height",
 			"height", height, "err", err)
 		return false
 	}
@@ -90,16 +102,20 @@ func (env *Environment) setTxWitness(res *coretypes.ResultTx) error {
 
 // BlockWitness gets the witness sidecar of a block, as it was committed: the
 // encoded WitnessData. The result has no sidecar for a block without one. It
-// returns ErrWitnessNotHeld for a sidecar the node does not hold.
+// returns ErrWitnessNotHeld for a sidecar the node does not hold, including
+// that of a block it does not hold, below its base.
 // If no height is provided, it gets the sidecar of the latest block.
 func (env *Environment) BlockWitness(_ context.Context, req *coretypes.RequestBlockInfo) (*coretypes.ResultBlockWitness, error) {
 	height, err := env.getHeight(env.BlockStore.Height(), (*int64)(req.Height))
+	if errors.Is(err, coretypes.ErrHeightNotAvailable) {
+		return nil, fmt.Errorf("%w: %w", coretypes.ErrWitnessNotHeld, err)
+	}
 	if err != nil {
 		return nil, err
 	}
 	block := env.blockView(env.BlockStore.LoadBlock(height))
 	if block == nil {
-		return nil, fmt.Errorf("%w (requested height: %d)", coretypes.ErrHeightNotAvailable, height)
+		return nil, fmt.Errorf("%w: no block (requested height: %d)", coretypes.ErrWitnessNotHeld, height)
 	}
 	result := &coretypes.ResultBlockWitness{Height: height}
 	if block.WitnessPartSetHeader == nil {

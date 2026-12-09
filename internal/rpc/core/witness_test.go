@@ -82,6 +82,7 @@ type witnessChain struct {
 	blocks    map[int64]*types.Block
 	envelopes map[int64]types.Tx
 	witnesses map[int64][]byte
+	versions  map[int64]int32
 }
 
 // witnessHeld describes how a block with a sidecar is saved.
@@ -113,6 +114,7 @@ func newWitnessChain(t *testing.T, chain []chainBlock) *witnessChain {
 	c.store = store.NewBlockStore(c.db)
 	sink := kv.NewEventSink(dbm.NewMemDB())
 	versions := map[int64]int32{}
+	c.versions = versions
 
 	for i, cb := range chain {
 		height := int64(i + 1)
@@ -253,18 +255,78 @@ func TestTxWitness(t *testing.T) {
 }
 
 // A sidecar deleted with its block is not held either.
-func TestTxWitnessOfPrunedBlock(t *testing.T) {
-	c := newWitnessChain(t, []chainBlock{
-		{version: consensusVersion3, held: validatedHeld},
-		{version: consensusVersion3, plain: []string{"plain-2"}},
-	})
-	_, err := c.store.PruneBlocks(2)
+// pruneBelow prunes the blocks and the consensus params of every height below
+// retainHeight, as the application's retain_height does.
+func (c *witnessChain) pruneBelow(t *testing.T, retainHeight int64) {
+	t.Helper()
+	_, err := c.store.PruneBlocks(retainHeight)
 	require.NoError(t, err)
+	for h := range c.versions {
+		if h < retainHeight {
+			delete(c.versions, h)
+		}
+	}
+}
 
-	res, err := c.env.Tx(t.Context(), &coretypes.RequestTx{Hash: c.envelopes[1].Hash()})
-	require.NoError(t, err)
-	assert.Nil(t, res.Witness)
-	assert.True(t, res.WitnessNotHeld)
+// A sidecar deleted with its block is not held either. The consensus params of
+// a pruned height are gone; the version at the base bounds it.
+func TestTxWitnessOfPrunedBlock(t *testing.T) {
+	testCases := []struct {
+		name        string
+		chain       []chainBlock
+		wantNotHeld bool
+	}{
+		{
+			name: "after activation",
+			chain: []chainBlock{
+				{version: consensusVersion3, held: validatedHeld},
+				{version: consensusVersion3, plain: []string{"plain-2"}},
+			},
+			wantNotHeld: true,
+		},
+		{
+			name: "before activation",
+			chain: []chainBlock{
+				{version: consensusVersion2, held: legacyCommitment},
+				{version: consensusVersion2, plain: []string{"plain-2"}},
+			},
+		},
+		{
+			name: "activation above the base",
+			chain: []chainBlock{
+				{version: consensusVersion2, held: legacyCommitment},
+				{version: consensusVersion2, plain: []string{"plain-2"}},
+				{version: consensusVersion3, plain: []string{"plain-3"}},
+			},
+		},
+		{
+			// The pruned height may precede activation; a transaction that may
+			// be an envelope is never answered as having no witness.
+			name: "activation pruned",
+			chain: []chainBlock{
+				{version: consensusVersion2, held: legacyCommitment},
+				{version: consensusVersion3, plain: []string{"plain-2"}},
+			},
+			wantNotHeld: true,
+		},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newWitnessChain(t, tc.chain)
+			c.pruneBelow(t, 2)
+
+			res, err := c.env.Tx(t.Context(), &coretypes.RequestTx{Hash: c.envelopes[1].Hash()})
+			require.NoError(t, err)
+			assert.Nil(t, res.Witness)
+			assert.Equal(t, tc.wantNotHeld, res.WitnessNotHeld)
+			_, hasNotHeld := jsonKeys(t, res)["witness_not_held"]
+			assert.Equal(t, tc.wantNotHeld, hasNotHeld)
+
+			h := coretypes.Int64(1)
+			_, err = c.env.BlockWitness(t.Context(), &coretypes.RequestBlockInfo{Height: &h})
+			require.ErrorIs(t, err, coretypes.ErrWitnessNotHeld)
+		})
+	}
 }
 
 // block_witness returns the committed sidecar of a height, nothing for a
