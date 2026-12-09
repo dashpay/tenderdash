@@ -361,3 +361,35 @@ func TestPolkaBlockWaitsForSidecar(t *testing.T) {
 	require.Len(t, h.app.requests(), 1)
 	require.Nil(t, exec.polkaRetry)
 }
+
+// completedRecorder records the heights of the ProposalCompletedEvents it
+// handles before passing them on.
+type completedRecorder struct {
+	ActionHandler
+	heights []int64
+}
+
+func (r *completedRecorder) Execute(ctx context.Context, event StateEvent) error {
+	r.heights = append(r.heights, event.Data.(*ProposalCompletedEvent).Height)
+	return r.ActionHandler.Execute(ctx, event)
+}
+
+// A sidecar that lets a parked commit apply completes no proposal: the height
+// it belongs to is closed.
+func TestAppliedCommitCompletesNoProposal(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	h := newWitnessHarness(ctx, t)
+	recorder := &completedRecorder{ActionHandler: h.cs.ctrl.actions[ProposalCompletedType]}
+	h.cs.ctrl.actions[ProposalCompletedType] = recorder
+	p := h.propose(nil, nil)
+	h.recvProposal(p.proposal)
+	h.recvBlock(p.parts)
+	height := h.sd.Height
+	h.recv(&CommitMessage{Commit: h.commit(p.block.BlockID(p.parts))})
+	recorder.heights = nil
+
+	h.recvWitness(p.witnessParts)
+	require.Equal(t, height+1, h.sd.Height, "applied")
+	require.Empty(t, recorder.heights)
+}

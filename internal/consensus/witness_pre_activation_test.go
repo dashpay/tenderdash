@@ -255,7 +255,7 @@ func TestReactorRefusesWitnessPartBeforeActivation(t *testing.T) {
 	cs, _, _ := newPreActivationState(ctx, t)
 	height := cs.GetStateData().Height
 	r := &Reactor{logger: log.NewNopLogger(), state: cs}
-	for _, h := range []int64{height - 1, height} {
+	for _, h := range []int64{height - 1, height, height + 1} {
 		envelope := &p2p.Envelope{
 			ChannelID: p2p.ConsensusDataChannel,
 			Message:   &tmcons.WitnessPart{Height: h, Part: *mustPartProto(t)},

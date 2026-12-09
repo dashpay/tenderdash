@@ -33,14 +33,13 @@ func TestWitnessPartNotLoggedBeforeActivation(t *testing.T) {
 	defer cancel()
 	cs, _, wal := newPreActivationState(ctx, t)
 	sd := cs.GetStateData()
-	part := types.NewPartSetFromData([]byte("witness"), types.BlockPartSizeBytes).GetPart(0)
 
 	r := &Reactor{logger: log.NewNopLogger(), state: cs}
-	if !r.witnessPartsRecognized(sd.Height + 1) {
-		t.Skip("the reactor refuses the part; nothing reaches the state machine")
+	envelope := &p2p.Envelope{
+		ChannelID: p2p.ConsensusDataChannel,
+		Message:   &tmcons.WitnessPart{Height: sd.Height + 1, Part: *mustPartProto(t)},
 	}
-	msg := &WitnessPartMessage{Height: sd.Height + 1, Round: 0, Part: part}
-	require.NoError(t, cs.msgDispatcher.dispatch(ctx, &sd, msgInfo{Msg: msg, PeerID: "peer", ReceiveTime: time.Now()}))
+	require.ErrorIs(t, r.handleMessage(ctx, envelope, channelBundle{}), p2p.ErrUnrecognizedMessage)
 	require.False(t, wal.contains(isWitnessPartRecord),
 		"a pre-activation WAL must stay readable by releases without WitnessPart")
 }
