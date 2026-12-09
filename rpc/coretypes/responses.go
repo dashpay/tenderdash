@@ -26,6 +26,9 @@ var (
 	ErrInvalidRequest                   = errors.New("invalid request")
 	ErrBroadcastConfirmationNotReceived = errors.New("broadcast confirmation not received")
 	ErrTooManyRequests                  = errors.New("too_many_requests")
+	// ErrWitnessNotHeld is returned for a witness sidecar that the node does not
+	// hold: it was omitted, pruned, or deleted with its block.
+	ErrWitnessNotHeld = errors.New("witness sidecar not held by this node")
 )
 
 // List of blocks
@@ -118,6 +121,12 @@ type SyncInfo struct {
 	SnapshotChunksCount int64         `json:"snapshot_chunks_count,string"`
 	BackFilledBlocks    int64         `json:"backfilled_blocks,string"`
 	BackFillBlocksTotal int64         `json:"backfill_blocks_total,string"`
+
+	// WitnessBase and ValidatedBase are the witness base and the validated
+	// base; 0, and omitted, before segregated witness is in force at the latest
+	// block or when the node stores no full block.
+	WitnessBase   int64 `json:"witness_base,omitempty,string"`
+	ValidatedBase int64 `json:"validated_base,omitempty,string"`
 }
 
 type ApplicationInfo struct {
@@ -295,6 +304,12 @@ type ResultTx struct {
 	TxResult abci.ExecTxResult `json:"tx_result"`
 	Tx       types.Tx          `json:"tx"`
 	Proof    types.TxProof     `json:"proof,omitempty"`
+	// Witness is the witness the transaction was committed with; nil when it
+	// has none or the node does not hold it.
+	Witness []byte `json:"witness,omitempty"`
+	// WitnessNotHeld reports a transaction that has a witness the node does
+	// not hold.
+	WitnessNotHeld bool `json:"witness_not_held,omitempty"`
 }
 
 // Result of searching for txs
@@ -315,11 +330,22 @@ type ResultUnconfirmedTxs struct {
 	Total      int        `json:"total,string"`
 	TotalBytes int64      `json:"total_bytes,string"`
 	Txs        []types.Tx `json:"txs"`
+	// Witnesses holds the witness of each of Txs, empty for none; nil when no
+	// transaction of Txs has one.
+	Witnesses [][]byte `json:"witnesses,omitempty"`
 }
 
 // Fetch transaction from mempool
 type ResultUnconfirmedTx struct {
-	Tx types.Tx `json:"tx"`
+	Tx      types.Tx `json:"tx"`
+	Witness []byte   `json:"witness,omitempty"`
+}
+
+// ResultBlockWitness is the witness sidecar of a block: the encoded
+// WitnessData it was committed with, nil when the block has none.
+type ResultBlockWitness struct {
+	Height  int64  `json:"height,string"`
+	Sidecar []byte `json:"sidecar,omitempty"`
 }
 
 // Info abci msg
