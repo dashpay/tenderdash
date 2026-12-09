@@ -27,6 +27,8 @@ type (
 		numFailures int32
 		height      int64
 		base        int64
+		// witnessBase is the witness base the peer reports; 0 when it reports none.
+		witnessBase int64
 		// missingThrough records unavailable history independently of advertised status.
 		missingThrough int64
 		peerID         types.NodeID
@@ -86,6 +88,7 @@ func (p *InMemPeerStore) Upsert(newPeer PeerData) {
 	p.store.Upsert(newPeer.peerID, newPeer, func(_ types.NodeID, peer *PeerData) {
 		peer.base = newPeer.base
 		peer.height = newPeer.height
+		peer.witnessBase = newPeer.witnessBase
 		peer.connID = max(peer.connID, newPeer.connID)
 	})
 }

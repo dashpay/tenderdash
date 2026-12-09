@@ -255,3 +255,44 @@ func TestSyncBeforeActivationRequestsBlocksOnly(t *testing.T) {
 		require.Nil(t, req.WitnessPartSetHeader)
 	}
 }
+
+// The witness base is reported once CONSENSUS_VERSION_3 is in force at the
+// latest stored height, and from then on.
+func TestWitnessBaseReportedFromActivation(t *testing.T) {
+	version := int32(2)
+	blockStore := mocks.NewBlockStore(t)
+	height := int64(10)
+	blockStore.On("Height").Return(func() int64 { return height })
+	blockStore.On("WitnessBase").Return(int64(4), true)
+	lookups := 0
+	report := &witnessBaseReport{store: blockStore, params: func(h int64) (types.ConsensusParams, error) {
+		lookups++
+		require.Equal(t, height, h)
+		params := *types.DefaultConsensusParams()
+		params.Version.ConsensusVersion = version
+		return params, nil
+	}}
+
+	require.Zero(t, report.base())
+	require.Zero(t, report.base())
+	require.Equal(t, 1, lookups, "the version is looked up once per height")
+
+	version, height = 3, 11
+	require.Equal(t, int64(4), report.base())
+	version, height = 2, 12
+	require.Equal(t, int64(4), report.base(), "the version never goes down")
+	require.Equal(t, 2, lookups)
+}
+
+// A store that holds no full block reports no witness base.
+func TestWitnessBaseNotReportedWithoutFullBlock(t *testing.T) {
+	blockStore := mocks.NewBlockStore(t)
+	blockStore.On("Height").Return(int64(10))
+	blockStore.On("WitnessBase").Return(int64(0), false)
+	report := &witnessBaseReport{store: blockStore, params: func(int64) (types.ConsensusParams, error) {
+		params := *types.DefaultConsensusParams()
+		params.Version.ConsensusVersion = 3
+		return params, nil
+	}}
+	require.Zero(t, report.base())
+}
