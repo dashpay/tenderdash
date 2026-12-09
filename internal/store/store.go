@@ -678,6 +678,10 @@ func (bs *BlockStore) SaveSeenCommit(seenCommit *types.Commit) error {
 	return bs.db.Set(seenCommitKey(), seenCommitBytes)
 }
 
+// SaveSignedHeader saves a signed header without its block, as state sync
+// backfill does. Callers save signed headers only below every full block:
+// backfill runs downward from the snapshot height before the first block is
+// saved. WitnessBase and ValidatedBase rely on this to find the lowest full block.
 func (bs *BlockStore) SaveSignedHeader(sh *types.SignedHeader, blockID types.BlockID) error {
 	// first check that the block store doesn't already have the block
 	bz, err := bs.db.Get(blockMetaKey(sh.Height))
