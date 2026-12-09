@@ -55,8 +55,9 @@ type Block struct {
 	Evidence      EvidenceList   `json:"evidence"`
 	LastCommit    *Commit        `json:"last_commit"`
 	// WitnessPartSetHeader commits to the block's witness sidecar; nil when no
-	// transaction is a witness envelope. Decoding does not validate it; a block
-	// received from a peer is decoded with ReceivedBlockFromProto, which skips it.
+	// transaction is a witness envelope. BlockFromProto keeps it without
+	// validating it; ReceivedBlockFromProto skips it, as releases without
+	// segregated witness read the block.
 	WitnessPartSetHeader *PartSetHeader `json:"witness_part_set_header,omitempty"`
 }
 
