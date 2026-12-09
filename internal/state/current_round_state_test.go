@@ -192,7 +192,11 @@ func TestVotingPowerThresholdUpdateWithUnchangedMembers(t *testing.T) {
 		return &tmproto.ValidatorParams_VotingPowerThreshold{VotingPowerThreshold: v}
 	}
 	keys := []string{types.ABCIPubKeyTypeBLS12381}
-	v3 := &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_CONSENSUS_VERSION_3}
+	activate := func(validator *tmproto.ValidatorParams) *tmproto.ConsensusParams {
+		update := completeVersion3Update(*types.DefaultConsensusParams())
+		update.Validator = validator
+		return update
+	}
 	vals, _ := types.RandValidatorSet(5)
 	quorumDefault := vals.QuorumTypeThresholdVotingPower()
 	require.NotEqual(t, int64(override), quorumDefault)
@@ -211,12 +215,12 @@ func TestVotingPowerThresholdUpdateWithUnchangedMembers(t *testing.T) {
 			&tmproto.ConsensusParams{Validator: &tmproto.ValidatorParams{PubKeyTypes: keys, XVotingPowerThreshold: threshold(replacement)}},
 			ptr(replacement), replacement},
 		{"activating, absent keeps", 2, ptr(override),
-			&tmproto.ConsensusParams{Version: v3, Validator: &tmproto.ValidatorParams{PubKeyTypes: keys}}, ptr(override), override},
+			activate(&tmproto.ValidatorParams{PubKeyTypes: keys}), ptr(override), override},
 		{"activating, 0 clears", 2, ptr(override),
-			&tmproto.ConsensusParams{Version: v3, Validator: &tmproto.ValidatorParams{PubKeyTypes: keys, XVotingPowerThreshold: threshold(0)}},
+			activate(&tmproto.ValidatorParams{PubKeyTypes: keys, XVotingPowerThreshold: threshold(0)}),
 			ptr(0), 0},
 		{"activating, unset parameter resets a stale override", 2, nil,
-			&tmproto.ConsensusParams{Version: v3}, nil, 0},
+			activate(&tmproto.ValidatorParams{PubKeyTypes: keys}), nil, 0},
 		{"from 3, absent keeps", 3, ptr(override),
 			&tmproto.ConsensusParams{Validator: &tmproto.ValidatorParams{PubKeyTypes: keys}}, ptr(override), override},
 		{"from 3, 0 clears", 3, ptr(override),
@@ -345,4 +349,66 @@ func TestInitChainParamsAreStoredForTheInitialHeight(t *testing.T) {
 	got, err = store.LoadConsensusParams(initial + 1)
 	require.NoError(t, err)
 	require.Equal(t, second.ConsensusParams, got)
+}
+
+// completeVersion3Update returns params raised to consensus version 3 as an
+// update that names every group and duration, without a voting threshold.
+func completeVersion3Update(params types.ConsensusParams) *tmproto.ConsensusParams {
+	params.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+	params.Validator.VotingPowerThreshold = nil
+	params.Timeout.ProposerHeartbeat, params.Timeout.ProposerSilence = time.Second, 5*time.Second
+	update := params.ToProto()
+	return &update
+}
+
+// The update that raises the consensus version to 3 names every group and
+// duration itself, in proposals and in the InitChain response alike: the legacy
+// params it is merged into cannot fill a gap. Once at version 3, partial updates
+// merge as before.
+func TestConsensusVersion3ActivationRequiresCompleteUpdate(t *testing.T) {
+	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
+	const incomplete = "must name every parameter group and duration"
+	for _, source := range []string{InitChainSource, PrepareProposalSource, ProcessProposalSource} {
+		for _, tc := range []struct {
+			name    string
+			current int32
+			mutate  func(*tmproto.ConsensusParams)
+			wantErr string
+		}{
+			{"complete from 2", 2, func(*tmproto.ConsensusParams) {}, ""},
+			{"complete from 0", 0, func(*tmproto.ConsensusParams) {}, ""},
+			{"missing group", 2, func(u *tmproto.ConsensusParams) { u.Synchrony = nil }, "missing: synchrony"},
+			{"missing duration", 2, func(u *tmproto.ConsensusParams) { u.Timeout.ProposerSilence = nil },
+				"missing: timeout.proposer_silence"},
+			{"partial update at 3", 3, func(u *tmproto.ConsensusParams) {
+				*u = tmproto.ConsensusParams{Block: &tmproto.BlockParams{MaxBytes: 4 << 20, MaxGas: -1}}
+			}, ""},
+		} {
+			t.Run(source+"/"+tc.name, func(t *testing.T) {
+				params := *types.DefaultConsensusParams()
+				params.Version.ConsensusVersion = tc.current
+				vals, _ := factory.MockValidatorSet()
+				base := State{InitialHeight: 1, LastBlockHeight: 10, ConsensusParams: params, Validators: vals}
+				if source == InitChainSource {
+					base.LastBlockHeight = 0
+				}
+				update := completeVersion3Update(params)
+				tc.mutate(update)
+
+				candidate, err := NewCurrentRoundState(nil, RoundParams{
+					Source:                source,
+					ConsensusParamUpdates: update,
+				}, base)
+				if tc.wantErr != "" {
+					require.ErrorContains(t, err, incomplete)
+					assert.ErrorContains(t, err, tc.wantErr)
+					return
+				}
+				require.NoError(t, err)
+				want := params.UpdateConsensusParams(update)
+				assert.Equal(t, want, candidate.NextConsensusParams)
+				assert.EqualValues(t, 3, candidate.NextConsensusParams.Version.ConsensusVersion)
+			})
+		}
+	}
 }

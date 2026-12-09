@@ -549,9 +549,11 @@ func TestValidateBlockConsensusHashesAcrossVersion3(t *testing.T) {
 	}
 
 	t.Run("activating block", func(t *testing.T) {
-		state, changes, block, blockExec := setup(t, 2, &tmproto.ConsensusParams{
-			Version: &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_CONSENSUS_VERSION_3},
-		})
+		activation := *types.DefaultConsensusParams()
+		activation.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+		activation.Timeout.ProposerHeartbeat, activation.Timeout.ProposerSilence = time.Second, 5*time.Second
+		update := activation.ToProto()
+		state, changes, block, blockExec := setup(t, 2, &update)
 		next := changes.NextConsensusParams
 		require.EqualValues(t, 3, next.Version.ConsensusVersion)
 		assert.EqualValues(t, legacyConsensusHash(t, state.ConsensusParams), block.ConsensusHash)

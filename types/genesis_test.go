@@ -16,6 +16,7 @@ import (
 	"github.com/dashpay/tenderdash/crypto"
 	"github.com/dashpay/tenderdash/crypto/bls12381"
 	tmtime "github.com/dashpay/tenderdash/libs/time"
+	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 )
 
 func TestGenesisBad(t *testing.T) {
@@ -449,6 +450,48 @@ func TestGenesisDocProposerLivenessRequiredFromVersion3(t *testing.T) {
 				assert.Zero(t, genDoc.ConsensusParams.Timeout.ProposerHeartbeat)
 				assert.Zero(t, genDoc.ConsensusParams.Timeout.ProposerSilence)
 			}
+		})
+	}
+}
+
+// A complete genesis at consensus version 3 loads, commits its params by the
+// full hash, and InitChain carries every group and duration of it. A synchrony
+// group left out is filled with defaults when the genesis loads.
+func TestGenesisDocCompleteVersion3(t *testing.T) {
+	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
+	genesis := func(synchrony string) []byte {
+		return []byte(`{
+			"chain_id": "test-chain-version-3",
+			"validator_quorum_type": 100,
+			"consensus_params": {
+				"version": {"consensus": "3"},` + synchrony + `
+				"timeout": {"propose": "3000000000", "propose_delta": "500000000", "vote": "1000000000", "vote_delta": "500000000",
+					"proposer_heartbeat": "1000000000", "proposer_silence": "5000000000"},
+				"validator": {"pub_key_types":["bls12381"]},
+				"block": {"max_bytes": "100"},
+				"evidence": {"max_age_num_blocks": "100", "max_age_duration": "10"}
+			}
+		}`)
+	}
+	for name, synchrony := range map[string]string{
+		"every group":        `"synchrony": {"precision": "1", "message_delay": "10"},`,
+		"synchrony left out": "",
+	} {
+		t.Run(name, func(t *testing.T) {
+			genDoc, err := GenesisDocFromJSON(genesis(synchrony))
+			require.NoError(t, err)
+			params := *genDoc.ConsensusParams
+			require.EqualValues(t, 3, params.Version.ConsensusVersion)
+
+			hash, err := params.Hash()
+			require.NoError(t, err)
+			legacy, err := params.legacyHash()
+			require.NoError(t, err)
+			assert.NotEqual(t, legacy, hash, "version 3 params are committed by the full hash")
+
+			request := params.ToProto()
+			assert.NoError(t, ConsensusParams{}.ValidateActivation(&request),
+				"InitChain carries every group and duration")
 		})
 	}
 }

@@ -502,3 +502,120 @@ func TestBlockReplayerReplayAcrossSameQuorumValsetShrink(t *testing.T) {
 	assert.Equal(t, final.LastAppHash, tmbytes.HexBytes(got))
 	assert.Equal(t, chainSize, replayer.nBlocks)
 }
+
+// initChainState runs InitChain through the block replayer for a genesis of
+// factory.MockValidatorSet with params, the application answering with update,
+// and returns the stored state and the error of the replay.
+func initChainState(t *testing.T, params tmtypes.ConsensusParams, update *tmproto.ConsensusParams) (sm.State, error) {
+	t.Helper()
+	ctx := t.Context()
+	logger := log.NewNopLogger()
+	eventBus := eventbus.NewDefault(logger)
+	require.NoError(t, eventBus.Start(ctx))
+
+	app := mocks.NewApplication(t)
+	app.On("InitChain", mock.Anything, mock.Anything).Return(&abci.ResponseInitChain{
+		AppHash:         make([]byte, crypto.DefaultAppHashSize),
+		ConsensusParams: update,
+	}, nil)
+	proxyApp := proxy.New(abciclient.NewLocalClient(logger, app), logger, proxy.NopMetrics())
+
+	vset, _ := factory.MockValidatorSet()
+	genDoc := tmtypes.GenesisDoc{
+		ChainID:            "init-chain-params",
+		QuorumType:         btcjson.LLMQType_100_67,
+		QuorumHash:         vset.QuorumHash,
+		ThresholdPublicKey: vset.ThresholdPublicKey,
+		Validators:         tmtypes.MakeGenesisValsFromValidatorSet(vset),
+		ConsensusParams:    &params,
+	}
+	require.NoError(t, genDoc.ValidateAndComplete())
+	genesisState, err := sm.MakeGenesisState(&genDoc)
+	require.NoError(t, err)
+
+	stateStore := sm.NewStore(dbm.NewMemDB())
+	replayer := newBlockReplayer(stateStore, store.NewBlockStore(dbm.NewMemDB()), &genDoc, eventBus, proxyApp,
+		vset.GetByIndex(0).ProTxHash)
+	_, replayErr := replayer.Replay(ctx, genesisState, make([]byte, crypto.DefaultAppHashSize), 0)
+	stored, err := stateStore.Load()
+	require.NoError(t, err)
+	return stored, replayErr
+}
+
+// The InitChain response is merged into the genesis params like any update: it
+// never lowers the genesis consensus version, whatever that version is, and a
+// response raising it from below 3 to 3 or later names every group and duration
+// itself. A complete genesis at version 3 starts a chain committed by the full
+// hash; a response to it is an ordinary update.
+func TestInitChainConsensusParams(t *testing.T) {
+	tmtypes.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
+	const (
+		decrease   = "consensus version must not decrease"
+		incomplete = "must name every parameter group and duration"
+	)
+	version := func(v int32) *tmproto.ConsensusParams {
+		return &tmproto.ConsensusParams{Version: &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_ConsensusVersion(v)}}
+	}
+	complete := func(mutate func(*tmproto.ConsensusParams)) *tmproto.ConsensusParams {
+		params := *tmtypes.DefaultConsensusParams()
+		params.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+		params.Block.MaxBytes++
+		params.Timeout.ProposerHeartbeat, params.Timeout.ProposerSilence = 2*time.Second, 7*time.Second
+		update := params.ToProto()
+		mutate(&update)
+		return &update
+	}
+	keep := func(*tmproto.ConsensusParams) {}
+	vset, _ := factory.MockValidatorSet()
+	threshold := vset.VotingPowerThreshold
+
+	for _, tc := range []struct {
+		name    string
+		genesis int32
+		update  *tmproto.ConsensusParams
+		wantErr string
+	}{
+		{"1, present version group with 0", 1, version(0), decrease},
+		{"2 to 1", 2, version(1), decrease},
+		{"3 to 2", 3, version(2), decrease},
+		{"3, present version group with 0", 3, version(0), decrease},
+		{"3 to 0 in a complete update", 3, complete(func(u *tmproto.ConsensusParams) { u.Version.ConsensusVersion = 0 }), decrease},
+		{"0 keeps 0", 0, version(0), ""},
+		{"2 keeps 2", 2, version(2), ""},
+		{"1 to 2", 1, version(2), ""},
+		{"2 to 3, complete", 2, complete(keep), ""},
+		{"0 to 3, complete", 0, complete(keep), ""},
+		{"2 to 3, version group only", 2, version(3), incomplete},
+		{"2 to 3, missing group", 2, complete(func(u *tmproto.ConsensusParams) { u.Abci = nil }), "missing: abci"},
+		{"2 to 3, missing duration", 2, complete(func(u *tmproto.ConsensusParams) { u.Timeout.ProposerHeartbeat = nil }),
+			"missing: timeout.proposer_heartbeat"},
+		{"3, no update", 3, nil, ""},
+		{"3 keeps 3", 3, version(3), ""},
+		{"3, partial update", 3, &tmproto.ConsensusParams{Block: &tmproto.BlockParams{MaxBytes: 4 << 20, MaxGas: -1}}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			genesis := *tmtypes.DefaultConsensusParams()
+			genesis.Version.ConsensusVersion = tc.genesis
+			genesis.Timeout.ProposerHeartbeat, genesis.Timeout.ProposerSilence = time.Second, 5*time.Second
+			genesis.Validator.VotingPowerThreshold = &threshold
+
+			state, err := initChainState(t, genesis, tc.update)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				assert.True(t, state.IsEmpty(), "a refused InitChain response stores no state")
+				return
+			}
+			require.NoError(t, err)
+
+			want := genesis.UpdateConsensusParams(tc.update)
+			assert.Equal(t, want, state.ConsensusParams)
+			require.NotNil(t, state.ConsensusParams.Validator.VotingPowerThreshold)
+			assert.Equal(t, threshold, *state.ConsensusParams.Validator.VotingPowerThreshold,
+				"an absent threshold keeps the genesis value")
+			wantHash, err := want.Hash()
+			require.NoError(t, err)
+			block := state.MakeBlock(state.InitialHeight, nil, nil, nil, state.Validators.GetByIndex(0).ProTxHash, 1)
+			assert.Equal(t, wantHash, block.ConsensusHash)
+		})
+	}
+}
