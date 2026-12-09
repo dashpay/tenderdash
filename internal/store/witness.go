@@ -13,34 +13,18 @@ import (
 	"github.com/dashpay/tenderdash/types"
 )
 
-// WitnessStatus records how this node processed the witnesses of a stored block
-// that has a witness commitment. Its values are stored on disk. The status and
-// the gap keys follow the block passed to SaveBlock or SaveBlockWithWitness, not
-// its stored bytes: a block decoded with types.ReceivedBlockFromProto has none,
-// even when its stored bytes carry a commitment.
-type WitnessStatus uint8
+// WitnessStatus records how this node processed the witnesses of a stored
+// block; see types.WitnessStatus. The status and the gap keys follow the block
+// passed to SaveBlock or SaveBlockWithWitness, not its stored bytes: a block
+// decoded with types.ReceivedBlockFromProto has none, even when its stored
+// bytes carry a commitment.
+type WitnessStatus = types.WitnessStatus
 
 const (
-	// WitnessStatusNone means that no status is recorded.
-	WitnessStatusNone WitnessStatus = 0
-	// WitnessStatusValidated means that this node processed the block with its witnesses.
-	WitnessStatusValidated WitnessStatus = 1
-	// WitnessStatusOmitted means that this node processed the block with its witnesses omitted.
-	WitnessStatusOmitted WitnessStatus = 2
+	WitnessStatusNone      = types.WitnessStatusNone
+	WitnessStatusValidated = types.WitnessStatusValidated
+	WitnessStatusOmitted   = types.WitnessStatusOmitted
 )
-
-func (s WitnessStatus) String() string {
-	switch s {
-	case WitnessStatusNone:
-		return "none"
-	case WitnessStatusValidated:
-		return "validated"
-	case WitnessStatusOmitted:
-		return "omitted"
-	default:
-		return fmt.Sprintf("WitnessStatus(%d)", uint8(s))
-	}
-}
 
 // maxLowestFullBlockSearches bounds the retries of lowestFullBlockHeight under
 // concurrent saves and prunes.
