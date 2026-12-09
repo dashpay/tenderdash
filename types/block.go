@@ -57,7 +57,8 @@ type Block struct {
 	// WitnessPartSetHeader commits to the block's witness sidecar; nil when no
 	// transaction is a witness envelope. BlockFromProto keeps it without
 	// validating it; ReceivedBlockFromProto skips it, as releases without
-	// segregated witness read the block.
+	// segregated witness read the block. Consensus and block sync keep it from
+	// CONSENSUS_VERSION_3 and skip it below.
 	WitnessPartSetHeader *PartSetHeader `json:"witness_part_set_header,omitempty"`
 }
 
