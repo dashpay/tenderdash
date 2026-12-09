@@ -121,6 +121,29 @@ func TestVoteSet_AddVote_DifferentSignatureIsVerifiedFirst(t *testing.T) {
 	require.Same(t, vote, voteSet.GetByIndex(0), "the stored vote must stay as it was")
 }
 
+// Verifying a different signature on a stored vote is charged to the
+// verification budget like any other verification, and a denial is reported as
+// local overload, not as non-determinism.
+func TestVoteSet_AddVote_DifferentSignatureIsChargedToBudget(t *testing.T) {
+	ctx := context.Background()
+	voteSet, _, privValidators := randVoteSet(ctx, t, 1, 0, tmproto.PrevoteType, 4)
+	proTxHash, err := privValidators[0].GetProTxHash(ctx)
+	require.NoError(t, err)
+	vote := &Vote{ValidatorProTxHash: proTxHash, ValidatorIndex: 0, Height: 1, Round: 0, Type: tmproto.PrevoteType}
+	added, err := signAddVote(ctx, privValidators[0], vote, voteSet)
+	require.NoError(t, err)
+	require.True(t, added)
+	resigned := vote.Copy()
+	resigned.BlockSignature = make([]byte, len(vote.BlockSignature))
+
+	budget := &recordingVerificationBudget{decisions: []bool{false}}
+	added, err = voteSet.AddVoteWithVerificationBudget(resigned, budget)
+
+	require.False(t, added)
+	require.Equal(t, ErrVerificationBudgetExhausted, err)
+	require.Equal(t, []int{1}, budget.costs)
+}
+
 func TestVoteSet_AddVote_Bad(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
