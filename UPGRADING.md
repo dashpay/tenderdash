@@ -74,6 +74,19 @@ genesis. Subsequent version 3 partial block updates preserve the effective
 threshold when the `validator` group or `threshold` field is omitted. Lower
 consensus versions are unchanged.
 
+### BREAKING: segregated witness wire schema and `types.MaxDataBytes`
+
+`types.MaxDataBytes` takes a fourth argument, `maxWitnessBytes`; pass
+`ConsensusParams.Block.MaxWitnessBytes` (0 keeps today's result).
+
+The protobuf schema gains the segregated witness fields and messages: ABCI
+`RequestCheckTx.witness`, `RequestPrepareProposal.witnesses` and
+`max_witness_bytes`, `TxRecord.witness`, `RequestProcessProposal.witnesses`,
+`witnesses_omitted` and `witness_part_set_header`; `Block` and `Proposal`
+`witness_part_set_header`, `WitnessData`, and new P2P messages. All are
+optional. Tenderdash neither sets nor reads them until consensus version 3 is
+enabled, so applications need no change yet.
+
 ### Service lifecycle
 
 `WSRPCConnection` implementations must provide `Go(func(context.Context)) bool`
