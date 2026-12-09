@@ -145,7 +145,8 @@ Summary of the design. The specification has the exact rules.
   Sidecar pruning is a node setting, off by default: a node deletes no
   sidecar unless its operator turns it on. Block pruning stays driven by
   the application's `retain_height`. An archive node is an ordinary node
-  that prunes neither and synced from the initial height; no setting or
+  that prunes neither and synced from the initial height without a trust
+  anchor; no setting or
   `NodeInfo` flag declares it, and peers recognise it by a witness base at
   the initial height. A node that syncs blocks older than
   its peers' retention windows obtains their sidecars from archive nodes and
