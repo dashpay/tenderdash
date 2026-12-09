@@ -22,9 +22,9 @@ import (
 
 // A peer vote is written to the write-ahead log only once the vote set has
 // verified and taken it. Replay re-verifies every record and adds only what
-// verifies, so a vote the node rejected would change nothing on replay; it
-// would only cost a disk write per message, and a vote dropped for want of
-// verification budget would be added on replay, which draws on no budget.
+// verifies, so a vote the node rejected would change nothing on replay, and a
+// vote dropped for want of verification budget would be added on replay, which
+// draws on no budget.
 func TestPeerVoteReachesWALOnlyOnceAccepted(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -138,7 +138,7 @@ func TestPeerVoteReachesWALOnlyOnceAccepted(t *testing.T) {
 
 // A stored vote that comes again with another signature is checked before it
 // is called non-deterministic: one whose signature does not verify is an
-// invalid vote, which a peer can send for free, not a validator signing twice.
+// invalid vote, not a validator signing twice.
 func TestStoredVoteWithInvalidSignatureIsRejectedAsInvalid(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
@@ -168,8 +168,8 @@ func TestStoredVoteWithInvalidSignatureIsRejectedAsInvalid(t *testing.T) {
 	}
 }
 
-// An invalid vote-extension signature is a typed rejection a peer can send for
-// the price of a genuine precommit, as an invalid block signature is.
+// An invalid vote-extension signature is a typed, expected rejection, as an
+// invalid block signature is.
 func TestInvalidVoteExtensionSignatureIsTypedPeerRejection(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()

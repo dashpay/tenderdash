@@ -29,8 +29,8 @@ func isPeerFloodableError(err error) bool {
 		errors.Is(err, ErrUnrecognizedMessage) ||
 		errors.Is(err, types.ErrVoteInvalidBlockSignature) ||
 		errors.Is(err, types.ErrVoteInvalidSignature) ||
-		// A genuine precommit with its extension altered keeps a valid block
-		// signature, so this costs the sender a copied precommit and nothing else.
+		// A precommit whose extension does not match its signature is rejected like
+		// one with an invalid block signature.
 		errors.As(err, &types.ErrVoteInvalidExtensionSignature{}) ||
 		errors.Is(err, types.ErrVoteUnexpectedStep) ||
 		// A vote names its validator twice, by index and by pro-tx hash, and a
