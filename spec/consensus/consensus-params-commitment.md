@@ -157,7 +157,10 @@ Validation MUST add two checks that do not exist today:
    before and after activation: no supported network has ever lowered its
    consensus version (Dash Platform mainnet and testnet started at version 0
    and have only raised it), so block sync and replay of their history never
-   meet a decrease.
+   meet a decrease. It also covers InitChain: Tenderdash refuses a
+   `ResponseInitChain.consensus_params` that lowers the consensus version below
+   the genesis value, including a present version group with 0 against a genesis
+   above 0.
 
 Activation uses the existing mechanism: the application returns
 `consensus_param_updates` with `version.consensus_version = 3`, as e2e testnets do
@@ -366,7 +369,8 @@ itself name every group and duration as above, including
 the response for completeness before merging, because the merged result always
 holds the genesis values, then validates the genesis parameters merged with the
 response before it stores them. A response to a genesis already at version 3
-or later is an ordinary update of the genesis snapshot.
+or later is an ordinary update of the genesis snapshot. No response may lower
+the genesis consensus version ([Never decrease](#consensus-version-selects-the-hash-rule)).
 
 After activation, ordinary partial updates are allowed: merge into the last
 authenticated full state, retain the consensus version when the version group is
@@ -491,7 +495,10 @@ work: state sync is unsupported (see
    parameter merged before activation MUST be added to the mapping, schema and
    vectors before freezing them, and every merged legacy hash variant MUST be
    preserved for replay.
-2. Implement the version range check, the never-decrease check, conversions,
+2. Implement the version range check, the never-decrease check (also between
+   the genesis parameters and `ResponseInitChain.consensus_params`; test that a
+   response lowering the genesis version, including to 0, is refused and one
+   keeping or raising it is accepted), conversions,
    defaults and equality in `types/params.go` and ABCI/state messages, and map
    version 3 in `NewProposerSelector`. Carry `BlockParams` fields 4 and 5 in
    `types.BlockParams` and its conversions, rejecting non-zero values until
@@ -527,7 +534,7 @@ work: state sync is unsupported (see
 | --- | --- |
 | Coverage | Mutate every mapped scalar and each list element/order; test nil, present zero and positive threshold separately. Every effective change changes the full hash. |
 | Updates | Different patches reaching the same state hash equally; omitted groups/durations retain values only after activation; invalid values, unknown consensus versions, unsupported fields and any consensus-version decrease, including a present version group with 0, fail closed. |
-| Transition | Complete H-1 proposal accepted, incomplete transition rejected; current/next hashes at H-2/H-1/H agree across proposer, validators, stored state and RPC. With unchanged members, an update (activating or later) with an absent threshold keeps a positive override, `0` clears it and resets the derived threshold, and a positive value replaces it; an update without a validator group keeps it. Below version 3, a present validator group with an absent threshold still clears the override. Complete genesis at consensus version 3 works. An InitChain response raising the version from below 3 is checked for completeness on its own: complete accepted (an absent threshold keeps the genesis value), missing group or duration rejected; a response lowering the version of a version 3 genesis rejected. |
+| Transition | Complete H-1 proposal accepted, incomplete transition rejected; current/next hashes at H-2/H-1/H agree across proposer, validators, stored state and RPC. With unchanged members, an update (activating or later) with an absent threshold keeps a positive override, `0` clears it and resets the derived threshold, and a positive value replaces it; an update without a validator group keeps it. Below version 3, a present validator group with an absent threshold still clears the override. Complete genesis at consensus version 3 works. An InitChain response raising the version from below 3 is checked for completeness on its own: complete accepted (an absent threshold keeps the genesis value), missing group or duration rejected; a response lowering the genesis consensus version rejected, whatever the genesis version. |
 | Encoding | Cross-language bytes and hashes for valid complete snapshots, zero-value omission, threshold presence, `max_gas = -1`, list order, UTF-8 and duration boundaries; reject duplicate/unknown fields and nonminimal encodings. |
 | Authentication | Substitute each previously unhashed field in RPC responses that a light client verifies; correlate response height and signed header. State sync is not tested: it is unsupported. |
 | Application version | Proposal with zero `app_version` rejected; committed and rolled-back state follow the header app version; legacy hashes unchanged; field 1 from an old application and in genesis JSON ignored. |
