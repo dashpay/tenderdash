@@ -165,6 +165,81 @@ type corruptRecordError struct{ err error }
 func (e corruptRecordError) Error() string   { return e.err.Error() }
 func (e corruptRecordError) Unwrap() []error { return []error{ErrCorruptRecord, e.err} }
 
+// sidecarPruneBatchKeys is the number of witness parts after which
+// PruneSidecars writes its batch. A sidecar is never split between batches.
+var sidecarPruneBatchKeys = 1000
+
+// PruneSidecars deletes every sidecar the store holds for a block below height,
+// and records each such block as one whose sidecar is not held, both in the same
+// atomic write. Blocks and their witness statuses do not change. It returns the
+// number of sidecars deleted.
+func (bs *BlockStore) PruneSidecars(height int64) (uint64, error) {
+	if height <= 0 {
+		return 0, fmt.Errorf("height must be greater than 0")
+	}
+	var pruned uint64
+	start := witnessPartKey(0, 0)
+	for {
+		heights, next, err := bs.pruneSidecarsBatch(start, witnessPartKey(height, 0))
+		pruned += heights
+		if err != nil || next == nil {
+			return pruned, err
+		}
+		start = next
+	}
+}
+
+// pruneSidecarsBatch deletes the sidecars whose parts lie from start up to end,
+// whole sidecars until the batch holds sidecarPruneBatchKeys parts, in one
+// write. It returns the number of sidecars deleted and the key to continue
+// from, or nil when it reached end.
+func (bs *BlockStore) pruneSidecarsBatch(start, end []byte) (uint64, []byte, error) {
+	batch := bs.db.NewBatch()
+	defer batch.Close()
+	var (
+		pruned uint64
+		parts  int
+		last   int64 = -1
+		next   []byte
+	)
+	err := func() error {
+		iter, err := bs.db.Iterator(start, end)
+		if err != nil {
+			return err
+		}
+		defer iter.Close()
+		for ; iter.Valid(); iter.Next() {
+			var prefix, height, index int64
+			if _, err := orderedcode.Parse(string(iter.Key()), &prefix, &height, &index); err != nil {
+				return fmt.Errorf("decode witness part key %X: %w", iter.Key(), err)
+			}
+			if height != last {
+				if parts >= sidecarPruneBatchKeys {
+					next = append([]byte(nil), iter.Key()...)
+					return nil
+				}
+				if err := batch.Set(witnessGapKey(prefixWitnessNotHeld, height), gapMarker); err != nil {
+					return err
+				}
+				last = height
+				pruned++
+			}
+			if err := batch.Delete(iter.Key()); err != nil {
+				return err
+			}
+			parts++
+		}
+		return iter.Error()
+	}()
+	if err != nil || pruned == 0 {
+		return 0, nil, err
+	}
+	if err := bs.writeBatch(batch); err != nil {
+		return 0, nil, err
+	}
+	return pruned, next, nil
+}
+
 // LoadWitnessStatus returns the witness status recorded for the block at
 // height, or WitnessStatusNone. It panics where ReadWitnessStatus fails.
 func (bs *BlockStore) LoadWitnessStatus(height int64) WitnessStatus {
