@@ -106,7 +106,7 @@ func (q QuorumSignData) VerifyVoteExtensions(pubKey crypto.PubKey, signatures Qu
 	// vector.
 	for i, signItem := range q.VoteExtensionSignItems {
 		if !signItem.VerifySignature(pubKey, signatures.VoteExtensionSignatures[i]) {
-			return fmt.Errorf("vote-extension %d signature is invalid", i)
+			return ErrVoteInvalidExtensionSignature{Index: i}
 		}
 	}
 
@@ -137,6 +137,17 @@ type ErrVoteExtensionCountMismatch struct {
 func (e ErrVoteExtensionCountMismatch) Error() string {
 	return fmt.Sprintf("count of vote extension signatures (%d) doesn't match recoverable vote extensions (%d)",
 		e.Signatures, e.Extensions)
+}
+
+// ErrVoteInvalidExtensionSignature is returned when a vote-extension signature
+// does not verify. It names the extension by position only: the extension
+// bytes and signature come from the sender and are kept out of the logs.
+type ErrVoteInvalidExtensionSignature struct {
+	Index int
+}
+
+func (e ErrVoteInvalidExtensionSignature) Error() string {
+	return fmt.Sprintf("vote-extension %d signature is invalid", e.Index)
 }
 
 // MakeQuorumSignsWithVoteSet creates and returns QuorumSignData struct built with a vote-set and an added vote

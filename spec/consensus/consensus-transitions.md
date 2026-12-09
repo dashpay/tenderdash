@@ -270,9 +270,10 @@ See [Commit handling](./consensus-commit.md#applying-a-commit-built-from-local-p
 
 `AddVoteAction.Execute` (`internal/consensus/state_add_vote.go`) runs a
 middleware chain. Order of execution for a **prevote**: validate → add to
-vote set → `addVoteUpdateValidBlockMw` → `addVoteDispatchPrevoteMw`. For a
+vote set → write a peer vote to the WAL (`addVoteRecordMw`) →
+`addVoteUpdateValidBlockMw` → `addVoteDispatchPrevoteMw`. For a
 **precommit**: validate → `addVoteVerifyVoteExtensionMw` → add to vote set →
-`addVoteDispatchPrecommitMw`. Errors pass through `addVoteErrorMw`
+`addVoteRecordMw` → `addVoteDispatchPrecommitMw`. Errors pass through `addVoteErrorMw`
 (evidence reporting).
 
 ### Admission (`addVoteValidateVoteMw`, `HeightVoteSet.addVote`, `VoteSet.addVote`)
@@ -286,12 +287,13 @@ A vote is admitted to the set iff all hold:
    is not admitted.
 3. `vote.ValidatorProTxHash` equals the validator's at that index.
 4. Not a duplicate (same block key and identical block signature →
-   `added = false`, no error); a different signature for the same block key →
-   `ErrVoteNonDeterministicSignature`.
+   `added = false`, no error).
 5. The block signature (and, for non-nil precommits, every extension
    signature) verifies against the validator's share public key for
    `(ChainID, QuorumType, QuorumHash)` — `Vote.Verify`, or evidence from
    `addVoteVerifyVoteExtensionMw` that this was done (`VoteVerification`).
+   Only then is a different signature for a stored block key reported as
+   `ErrVoteNonDeterministicSignature`.
 6. For a non-nil precommit from a peer: ABCI `VerifyVoteExtension` returned
    `ACCEPT` (after `blockExecutor.ensureOwnRound`).
 

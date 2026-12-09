@@ -15,6 +15,7 @@ const (
 	voteVerificationCtx
 	peerLaneSessionCtx
 	peerConnIDCtx
+	voteRecordCtx
 )
 
 // ctxWithPeerQueue adds a key into the context with true value
@@ -136,4 +137,28 @@ func voteVerificationFromCtx(ctx context.Context, vote *types.Vote) (types.VoteV
 		return types.VoteVerification{}, false
 	}
 	return carried.verified, true
+}
+
+// voteRecord pairs a peer vote's WAL record with the vote it carries, so that
+// a context handed on to further work cannot have the record written for some
+// other vote.
+type voteRecord struct {
+	vote   *types.Vote
+	record WALMessage
+}
+
+// ctxWithVoteRecord carries the WAL record of vote, nil for none, to the step
+// that writes it once the vote set has verified the vote. It always replaces a
+// record carried for an earlier vote.
+func ctxWithVoteRecord(ctx context.Context, vote *types.Vote, record WALMessage) context.Context {
+	return context.WithValue(ctx, voteRecordCtx, voteRecord{vote: vote, record: record})
+}
+
+// voteRecordFromCtx returns the WAL record carried for vote, or nil.
+func voteRecordFromCtx(ctx context.Context, vote *types.Vote) WALMessage {
+	carried, ok := ctx.Value(voteRecordCtx).(voteRecord)
+	if !ok || carried.vote != vote {
+		return nil
+	}
+	return carried.record
 }
