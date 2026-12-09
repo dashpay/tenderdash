@@ -652,3 +652,25 @@ func TestWALReplayRestoresWitnessParts(t *testing.T) {
 	require.Equal(t, cstypes.WitnessValid, got.ProposalWitness.Verdict)
 	require.True(t, got.ProposalWitness.Parts.HasHeader(*p.block.WitnessPartSetHeader))
 }
+
+// From CONSENSUS_VERSION_3 a block whose field 6 does not decode as a witness
+// part set header does not decode.
+func TestMalformedWitnessFieldRefusedFromActivation(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	for name, field := range malformedWitnessFields {
+		t.Run(name, func(t *testing.T) {
+			h := newWitnessHarness(ctx, t)
+			p := h.propose(nil, nil)
+			parts := withRawField(t, p.block, field)
+			p.proposal.BlockID = p.block.BlockID(parts)
+			signProposalAs(ctx, t, h.cs, h.vs2, p.proposal)
+			h.recvProposal(p.proposal)
+			require.NotNil(t, h.sd.Proposal)
+
+			h.recvBlock(parts)
+			require.True(t, h.sd.ProposalBlockParts.IsComplete())
+			require.Nil(t, h.sd.ProposalBlock)
+		})
+	}
+}
