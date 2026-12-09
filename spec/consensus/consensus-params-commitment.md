@@ -510,7 +510,8 @@ The following remain for the implementation:
    threshold in a present validator group clears the override; from version 3
    (the activating update included) it keeps it. `valsetUpdate` keeps the copied threshold when the merged value is
    unset ([`internal/state/current_round_state.go:329`](../../internal/state/current_round_state.go),
-   `:346`); derive it from the merged parameters.
+   `:346`); at version 3 or later derive it from the merged parameters, and keep
+   the copied value below it.
 4. Update persisted-state conversions, replay and startup handling. Audit RPC,
    light-client and SDK consumers for consensus-version transport and height
    binding. State sync providers are out of scope.
