@@ -597,3 +597,19 @@ func newBlock(hdr types.Header, lastCommit *types.Commit) *types.Block {
 		LastCommit: lastCommit,
 	}
 }
+
+// The store holds blocks the node accepted, so loading one keeps its witness
+// part set header, unlike decoding a block received from a peer.
+func TestLoadBlockKeepsWitnessPartSetHeader(t *testing.T) {
+	state, bs := makeStateAndBlockStore(t, t.TempDir())
+	block, err := factory.MakeBlock(state, 1, new(types.Commit), 0)
+	require.NoError(t, err)
+	block.WitnessPartSetHeader = &types.PartSetHeader{Total: 1, Hash: crypto.Checksum([]byte("sidecar"))}
+	partSet, err := block.MakePartSet(types.BlockPartSizeBytes)
+	require.NoError(t, err)
+	bs.SaveBlock(block, partSet, makeTestCommit(t, state, block.Height))
+
+	loaded := bs.LoadBlock(block.Height)
+	require.NotNil(t, loaded)
+	require.Equal(t, block.WitnessPartSetHeader, loaded.WitnessPartSetHeader)
+}

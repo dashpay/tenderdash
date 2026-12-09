@@ -55,9 +55,8 @@ type Block struct {
 	Evidence      EvidenceList   `json:"evidence"`
 	LastCommit    *Commit        `json:"last_commit"`
 	// WitnessPartSetHeader commits to the block's witness sidecar; nil when no
-	// transaction is a witness envelope. BlockFromProto skips it, so a received
-	// block is seen as earlier releases see it until CONSENSUS_VERSION_3 is
-	// enabled.
+	// transaction is a witness envelope. Decoding does not validate it; a block
+	// received from a peer is decoded with ReceivedBlockFromProto, which skips it.
 	WitnessPartSetHeader *PartSetHeader `json:"witness_part_set_header,omitempty"`
 }
 
@@ -341,6 +340,7 @@ func BlockFromProto(bp *tmproto.Block) (*Block, error) {
 	}
 
 	b.CoreChainLock = coreChainLock
+	b.WitnessPartSetHeader = witnessPartSetHeaderFromProto(bp.WitnessPartSetHeader)
 
 	if bp.LastCommit != nil {
 		lc, err := CommitFromProto(bp.LastCommit)

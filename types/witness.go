@@ -261,6 +261,39 @@ func (b *Block) ValidateWitnessCommitment(params ConsensusParams) error {
 	return nil
 }
 
+// ReceivedBlockFromProto decodes a block received from a peer as releases
+// without segregated witness see it: Block.WitnessPartSetHeader is skipped.
+// BlockFromProto keeps it, for blocks the node stored itself.
+func ReceivedBlockFromProto(bp *tmproto.Block) (*Block, error) {
+	if bp == nil {
+		return nil, errors.New("nil block")
+	}
+	legacy := *bp
+	legacy.WitnessPartSetHeader = nil
+	return BlockFromProto(&legacy)
+}
+
+// ReceivedProposalFromProto decodes a proposal received from a peer as releases
+// without segregated witness see it: Proposal.WitnessPartSetHeader is skipped,
+// so it is verified against, and relayed with, the legacy sign bytes.
+func ReceivedProposalFromProto(pp *tmproto.Proposal) (*Proposal, error) {
+	if pp == nil {
+		return nil, errors.New("nil proposal")
+	}
+	legacy := *pp
+	legacy.WitnessPartSetHeader = nil
+	return ProposalFromProto(&legacy)
+}
+
+// witnessPartSetHeaderFromProto copies a witness part set header without
+// validating it, keeping presence: a zero header is present.
+func witnessPartSetHeaderFromProto(pb *tmproto.PartSetHeader) *PartSetHeader {
+	if pb == nil {
+		return nil
+	}
+	return &PartSetHeader{Total: pb.Total, Hash: pb.Hash}
+}
+
 // witnessPartSetHeaderToProto encodes a present witness part set header, a zero
 // one included; nil stays absent.
 func witnessPartSetHeaderToProto(psh *PartSetHeader) *tmproto.PartSetHeader {
