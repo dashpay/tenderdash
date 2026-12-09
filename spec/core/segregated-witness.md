@@ -41,7 +41,7 @@ witnesses. The witness itself is stored, served and deleted apart from the
 block.
 
 The rules on this page do not change the layout of the header, the way
-headers, `DataHash` and transactions are hashed, light blocks or state sync. A chain that does not
+headers, `DataHash` and transactions are hashed, or light blocks. A chain that does not
 activate these rules keeps the same bytes and the same hashes. After
 activation, a block without a sidecar is encoded and hashed as today, so it has
 today's bytes and hashes for the same field values. The values can differ: the
@@ -505,7 +505,7 @@ block like block parts.
 
 A node whose peers cannot supply the sidecar cannot advance through consensus.
 Consensus does not fall back to block sync on its own, so the operator has to
-restart the node into [block sync](#block-sync) or state sync. Block sync
+restart the node into [block sync](#block-sync). Block sync
 then obtains sidecars older than its peers' retention windows from
 [archive nodes](#storage-and-pruning); a trust anchor is an optional shortcut
 that skips them.
@@ -757,7 +757,7 @@ match is rejected, and compare the complete responses and the vote extensions.
   anything a block proves.
 - The witness base and the validated base count only heights whose full
   block the node stores. A height for which the node holds only a signed
-  header, as state sync saves below its snapshot, counts as a block whose
+  header counts as a block whose
   sidecar the node does not hold and whose witnesses it has not validated.
   A store that holds no full block reports neither base.
 - The **witness base** of a node is one above the highest stored block that
@@ -784,7 +784,7 @@ match is rejected, and compare the complete responses and the vote extensions.
   can then complete proposals and commits, and catch up through block sync.
   `Block.WitnessRetention` is thus a minimum that every node keeps.
   The rule does not oblige a node to obtain sidecars it does not hold, such
-  as those below its trust anchor or its state sync snapshot, or those it
+  as those below its trust anchor, or those it
   deleted before the window grew. While the window is not empty, block
   pruning does not delete a block in the retention window either:
   blocks are pruned below the lower of the retain height and the lowest
@@ -812,20 +812,19 @@ match is rejected, and compare the complete responses and the vote extensions.
   grows with the chain.
 - An **archive node** is an ordinary node with sidecar pruning off whose
   application prunes no block, and which synced from the initial height
-  without a trust anchor and without state sync: its witness base is the
+  without a trust anchor: its witness base is the
   chain's initial height. The term is descriptive; no setting or flag
   declares it. Peers recognise one by its witness base.
 - The network relies on archive nodes for history: a node that syncs blocks
-  older than its peers' retention windows, in block sync without an anchor or
-  after a state sync snapshot older than the window, obtains their sidecars
+  older than its peers' retention windows, in block sync without an anchor,
+  obtains their sidecars
   from archive nodes and validates every witness. A network that activates
   these rules MUST run archive nodes. How many, and how much inbound
   capacity they offer, connection slots and bandwidth for the nodes that sync
   from them, is an operational requirement: Tenderdash cannot enforce that
   any exist.
 - The node setting `witness-archive-peers` lists archive nodes a node uses
-  for history, as addresses in the format of `persistent-peers`, much as
-  state sync's `rpc-servers` lists the servers it starts from. Empty by
+  for history, as addresses in the format of `persistent-peers`. Empty by
   default. The listed peers are persistent peers: they count toward the
   connection limits, but each holds a reserved slot, so ordinary peers
   cannot crowd them out. A listed peer whose witness base is not the
@@ -860,8 +859,7 @@ from archive nodes.
 A node omits witnesses only for the block of its **witness trust anchor** and
 for that block's ancestors. The anchor is a height and the complete `BlockID`
 of the block at that height, its part-set header included, that the operator
-configured. It plays the role of the trust height and hash of state sync. No
-anchor is configured by default.
+configured. No anchor is configured by default.
 
 - Before it omits any witness, the node establishes the complete `BlockID` of
   every block from its current height up to the anchor. The anchor gives the
@@ -869,21 +867,19 @@ anchor is configured by default.
   node fetches headers backwards from the anchor, as backwards verification
   of light blocks does, and checks that each header hashes to the
   `BlockID.Hash` established for its height.
-- The walk ends at the node's last applied or state-synced height `L`. The
-  header at height `L + 1` must carry in `LastBlockID` the complete `BlockID`
-  that the node's state holds as its `LastBlockID`, the block at `L`. A node
-  that state-synced to a snapshot therefore connects at the snapshot height
-  and fetches no header below it.
+- The walk ends at the node's last applied height `L`. The header at height
+  `L + 1` must carry in `LastBlockID` the complete `BlockID` that the node's
+  state holds as its `LastBlockID`, the block at `L`.
 - Headers are fetched with `LightBlockRequest` and `LightBlockResponse` on the
-  [light block channel](../p2p/messages/state-sync.md#channels) of state sync;
-  no message is added. The node uses only the header of a response, and trusts
+  existing [light block channel](../p2p/messages/state-sync.md#channels); no
+  message is added. The node uses only the header of a response, and trusts
   it only through its hash. A peer can serve the light block of a height only
   once it holds the commit for it in the following block, so a peer whose
   latest block is at that height cannot, and the node asks another.
 - A node with an empty state, at the chain's initial height, has no block to
   connect to. It walks down to the initial height, where the header's
   `LastBlockID` must be empty.
-- A node whose last applied or state-synced height is at or above the
+- A node whose last applied height is at or above the
   anchor's height has nothing left to omit. It compares the anchor with the
   complete `BlockID` it holds for the anchor's height: its state's
   `LastBlockID` when the anchor is at `L`, otherwise the stored block at that
@@ -987,9 +983,8 @@ status.
 
 ### State sync
 
-State sync is unchanged. It transfers light blocks and application snapshots,
-no block bodies and no witnesses. Blocks below the snapshot are never executed,
-so they have no witness status.
+State sync is not supported with these rules, and this page does not specify
+it.
 
 ## P2P messages
 
@@ -1126,7 +1121,7 @@ Carrying witnesses does not affect light clients. Headers are laid out and
 hashed as today, commits and `DataHash` proofs are verified as today, and no
 sidecar is needed. The other change of `CONSENSUS_VERSION_3`, the full
 parameter commitment ([#1593](https://github.com/dashpay/tenderdash/pull/1593)), has its own
-requirements for light clients and state sync.
+requirements for light clients.
 
 A sidecar can be authenticated only with the bytes of its block, through
 `Block.WitnessPartSetHeader`, or, before the block is assembled, by the
@@ -1152,8 +1147,8 @@ the [envelope](#witness-envelope) layout.
    applied before, and a block it saved with the status `omitted` and has not
    applied yet. Peers cannot cause omission, and cannot feed a node
    blocks outside the anchor's chain without witnesses. For the anchor's
-   blocks the node relies on the anchor and on the commits, as state sync and
-   light clients rely on their trusted block.
+   blocks the node relies on the anchor and on the commits, as light clients
+   rely on their trusted block.
 4. **An invalid committed block is reported, not applied.** A node that finds
    a committed block invalid because of its witnesses reports it and stops;
    it never omits the witnesses instead. Keeping the offending bytes is a
@@ -1161,7 +1156,7 @@ the [envelope](#witness-envelope) layout.
    [Applying a commit](#applying-a-commit).
 5. **This page does not make consensus post-quantum.** No signature scheme of
    consensus or of the P2P layer changes; the sign bytes of a proposal gain
-   one field. Light clients and state sync rely on commits. Witnesses are
+   one field. Light clients rely on commits. Witnesses are
    omitted on two paths (item 3). In block sync, the node relies on the
    operator's anchor, a complete `BlockID` linked to its ancestors through
    `LastBlockID`, and on the commits. On handshake replay, it relies on the

@@ -150,8 +150,8 @@ Summary of the design. The specification has the exact rules.
   `NodeInfo` flag declares it, and peers recognise it by a witness base at
   the initial height. A node that syncs blocks older than
   its peers' retention windows obtains their sidecars from archive nodes and
-  validates every witness. An optional further setting lists archive peers,
-  as state sync lists its RPC servers; they are persistent peers, which
+  validates every witness. An optional further setting lists archive peers;
+  they are persistent peers, which
   hold reserved slots, and no node refuses to start without them.
   If no connected peer holds a sidecar, the node reports that, naming the
   setting, and replaces peers whose witness base is above the missing
@@ -275,8 +275,8 @@ light clients.
 * A transaction identifier commits to its witness, and a `DataHash` proof
   with the witness bytes proves which witness was committed. Checking its
   signatures also needs the keys it names.
-* For witnesses, the header layout, light clients and state sync are
-  untouched. Chains that
+* For witnesses, the header layout and light clients are untouched. State
+  sync is not supported with these rules. Chains that
   do not activate the new rules see no change.
 * The signature scheme can change again later without touching Tenderdash.
 
@@ -293,14 +293,14 @@ light clients.
   omit witnesses stop, or diverge silently in results that are not hashed.
 * ABCI, P2P and RPC grow new fields and messages. ABCI messages grow by the
   sidecar, and the ABCI transports have to carry them.
-* The headers for a trust anchor come from state sync's light block channel.
+* The headers for a trust anchor come from the existing light block channel.
   Each response also carries a commit and a validator set, which block sync
   discards. This reduces the saving, most for blocks with few witness bytes.
 * A sidecar can be authenticated only with the bytes of its block. The block
   hash names the witnesses of the block's valid sidecar, but not the sidecar a
   proposal carries, which may not match.
-* A node that falls behind further than the retention window, or syncs from
-  a snapshot older than it, catches up from archive nodes, or skips their
+* A node that falls behind further than the retention window catches up
+  from archive nodes, or skips their
   witnesses with a trust anchor.
 * By default a node stores every sidecar it holds. A node with sidecar
   pruning on stores those of the retention window, or more if its
@@ -331,8 +331,8 @@ light clients.
    inspect command), separate metrics for sidecar size and witness-part
    latency, and node settings for the trust anchor, for sidecar pruning and
    its local retention, and for the list of archive peers.
-   Block sync obtains the anchor's headers through the state sync reactor,
-   which owns the light block channel.
+   Block sync obtains the anchor's headers through the reactor that owns the
+   light block channel.
    It also sizes the ABCI transports for the largest request the consensus
    parameters allow. The parameters do not bound responses; the application
    keeps them, the witness fields of `ResponsePrepareProposal` included,
