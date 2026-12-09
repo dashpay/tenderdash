@@ -192,6 +192,7 @@ func newWitnessPool(
 	pool := NewSynchronizer(1, blockClient, applier, WithWorkerPool(workerpool.New(1, workerpool.WithResultCh(resultCh))),
 		WithLogger(logger))
 	pool.segwit = applier.State().ConsensusParams.Version.SegregatedWitnessEnabled()
+	pool.maxWitnessBytes = testMaxWitnessBytes
 	for _, peer := range peers {
 		pool.AddPeer(peer)
 	}
@@ -264,6 +265,7 @@ func TestLowestHeightWitnessRequestIgnoresTheByteBudget(t *testing.T) {
 	applier := newBlockApplier(mocks.NewExecutor(t), mocks.NewBlockStore(t))
 	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), applier)
 	pool.segwit = true
+	pool.maxWitnessBytes = testMaxWitnessBytes
 	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, true)
 	pool.pendingToApply[2] = pendingWitnessBlock(2, 1, false)
 	pool.pendingToApply[3] = BlockResponse{Height: 3, Size: 1}
@@ -291,6 +293,7 @@ func TestNoWitnessRequestBeforeActivation(t *testing.T) {
 	require.Equal(t, []int64{1}, pool.witnessHeights(), "the applier asked for it at an activated height")
 
 	pool.segwit = true
+	pool.maxWitnessBytes = testMaxWitnessBytes
 	require.Equal(t, []int64{1, 2}, pool.witnessHeights())
 }
 
@@ -358,7 +361,7 @@ func TestWitnessFetchJobRefusesMalformedResponses(t *testing.T) {
 				Return(promise.New(func(resolve func(*bcproto.WitnessResponse), _ func(error)) {
 					resolve(tc.resp)
 				}), nil)
-			res := witnessFetchJobHandler(blockClient, newPeerData("peer", 1, 10), 7)(context.Background())
+			res := witnessFetchJobHandler(blockClient, newPeerData("peer", 1, 10), 7, maxSidecarBytes)(context.Background())
 			if !tc.faulty {
 				require.NoError(t, res.Err)
 				require.Equal(t, &WitnessResponse{PeerID: "peer", Height: 7, Witness: []byte{1}}, res.Value)
@@ -497,7 +500,7 @@ func TestUnavailableSidecarRotatesAPeerWithoutIt(t *testing.T) {
 func TestArchivePeerPreferredForHistory(t *testing.T) {
 	applier := newBlockApplier(mocks.NewExecutor(t), mocks.NewBlockStore(t))
 	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), applier, WithArchivePeers([]types.NodeID{"archive", "partial"}))
-	pool.initialHeight = 1
+	pool.initialHeight.Store(1)
 	for _, peer := range []PeerData{
 		peerWithWitnessBase("other", 1, 100, 1),
 		peerWithWitnessBase("partial", 1, 100, 5),
@@ -526,7 +529,7 @@ func TestArchivePeerWithAnotherWitnessBaseIsReported(t *testing.T) {
 	applier := newBlockApplier(mocks.NewExecutor(t), mocks.NewBlockStore(t))
 	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), applier, WithLogger(logger),
 		WithArchivePeers([]types.NodeID{"archive"}))
-	pool.initialHeight = 1
+	pool.initialHeight.Store(1)
 
 	pool.AddPeer(peerWithWitnessBase("archive", 1, 100, 0))
 	require.Empty(t, logs.String(), "nothing is reported before activation")
@@ -555,4 +558,98 @@ func TestUnverifiedWitnessCommitmentCausesNoRotation(t *testing.T) {
 
 	pool.wakeWitnessRequests()
 	require.NoError(t, pool.produceWitnessJobs(ctx))
+}
+
+// A NoWitnessResponse for a block not verified yet is not asked again before
+// the block is verified, and hides nothing; once the applier verifies the block
+// and needs its sidecar, the peer is asked again. A NoWitnessResponse for a
+// verified block means the peer pruned it, and every lower sidecar too.
+func TestPrefetchRefusalIsAskedAgainOnceVerified(t *testing.T) {
+	ctx := context.Background()
+	applier := newBlockApplier(mocks.NewExecutor(t), mocks.NewBlockStore(t))
+	pool, resultCh := newWitnessPool(t, clientmocks.NewBlockClient(t), applier, log.NewNopLogger(),
+		peerWithWitnessBase("archive", 1, 100, 1))
+	pool.segwit = true
+	pool.pendingToApply[1] = BlockResponse{PeerID: "block peer", Height: 1, Size: 1}
+	pool.pendingToApply[2] = pendingWitnessBlock(2, 1, false)
+
+	require.Equal(t, []int64{2}, pool.witnessHeights())
+	peer, ok := pool.peerStore.reserveWitnessPeer(2, nil)
+	require.True(t, ok)
+	pool.setWitnessInFlight(2, true)
+	resultCh <- witnessErrorResult(peer, 2, &client.ErrWitnessNotFound{Height: 2}, false)
+	require.NoError(t, pool.consumeJobResult(ctx, ctx))
+
+	require.Empty(t, pool.witnessHeights(), "a refused prefetch is not repeated")
+	require.True(t, pool.peerStore.HasWitnessPeer(2))
+	archive, _ := pool.peerStore.Get("archive")
+	require.Zero(t, archive.numPending)
+
+	pool.advance(time.Now(), defaultPrecision)
+	pool.markSidecarNeeded(pool.pendingToApply[2])
+	require.Equal(t, []int64{2}, pool.witnessHeights(), "the verified block asks again")
+	peer, ok = pool.peerStore.reserveWitnessPeer(2, nil)
+	require.True(t, ok)
+	require.Equal(t, types.NodeID("archive"), peer.peerID)
+
+	pool.setWitnessInFlight(2, true)
+	resultCh <- witnessErrorResult(peer, 2, &client.ErrWitnessNotFound{Height: 2}, false)
+	require.NoError(t, pool.consumeJobResult(ctx, ctx))
+	require.False(t, pool.peerStore.HasWitnessPeer(2), "a verified commitment the peer lacks")
+	require.False(t, pool.peerStore.HasWitnessPeer(1))
+}
+
+// Sidecars requested ahead of the block to apply reserve the largest sidecar in
+// force in the byte budget while in flight; the block to apply is always
+// allowed.
+func TestPrefetchedSidecarsStayWithinTheByteBudget(t *testing.T) {
+	applier := newBlockApplier(mocks.NewExecutor(t), mocks.NewBlockStore(t))
+	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), applier)
+	pool.segwit = true
+	pool.maxWitnessBytes = maxPendingApplyBytes / 4
+	for height := int64(1); height <= 10; height++ {
+		pool.pendingToApply[height] = pendingWitnessBlock(height, 1, false)
+	}
+	require.Equal(t, []int64{1, 2, 3, 4}, pool.witnessHeights(),
+		"three reservations of a quarter fit beside the held blocks")
+
+	require.Equal(t, maxSidecarBytes, pool.reserveWitnessRequest(1), "the block to apply has no reservation")
+	require.Equal(t, maxPendingApplyBytes/4, pool.reserveWitnessRequest(2))
+	require.Equal(t, maxPendingApplyBytes/4, pool.reserveWitnessRequest(3))
+	_, pendingBytes := pool.backlog()
+	require.Equal(t, 10+2*maxPendingApplyBytes/4, pendingBytes, "reservations count against the backlog")
+	require.Equal(t, []int64{4}, pool.witnessHeights())
+
+	pool.addWitness(WitnessResponse{PeerID: "a", Height: 2, Witness: []byte{1}})
+	pool.setWitnessInFlight(3, false)
+	_, pendingBytes = pool.backlog()
+	require.Equal(t, 11, pendingBytes, "a reservation ends with its request")
+}
+
+// A prefetched sidecar longer than its reservation is not held and not blamed:
+// the parameters may allow it at its height. It is fetched again once its block
+// is verified, without a reservation.
+func TestPrefetchedSidecarAboveItsReservation(t *testing.T) {
+	ctx := context.Background()
+	blockClient := clientmocks.NewBlockClient(t) // no Send expectation: reporting the peer fails
+	blockClient.On("GetWitness", mock.Anything, int64(2), types.NodeID("archive")).Once().
+		Return(promise.New(func(resolve func(*bcproto.WitnessResponse), _ func(error)) {
+			resolve(&bcproto.WitnessResponse{Height: 2, Witness: []byte{1, 2, 3}})
+		}), nil)
+	applier := newBlockApplier(mocks.NewExecutor(t), mocks.NewBlockStore(t))
+	pool, resultCh := newWitnessPool(t, blockClient, applier, log.NewNopLogger(),
+		peerWithWitnessBase("archive", 1, 100, 1))
+	pool.pendingToApply[2] = pendingWitnessBlock(2, 1, false)
+	archive, _ := pool.peerStore.Get("archive")
+
+	res := witnessFetchJobHandler(blockClient, archive, 2, 2)(ctx)
+	var wErr *errWitnessFetch
+	require.ErrorAs(t, res.Err, &wErr)
+	require.False(t, wErr.faulty)
+
+	resultCh <- res
+	require.NoError(t, pool.consumeJobResult(ctx, ctx))
+	require.Empty(t, pool.pendingWitness)
+	require.True(t, pool.pendingToApply[2].prefetchRefused)
+	require.True(t, pool.peerStore.HasWitnessPeer(2))
 }

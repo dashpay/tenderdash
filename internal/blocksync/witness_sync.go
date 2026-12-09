@@ -46,7 +46,7 @@ func WithArchivePeers(peerIDs []types.NodeID) OptionFunc {
 // preferredForHistory says peer is a listed archive peer that holds every
 // sidecar from the initial height.
 func (s *Synchronizer) preferredForHistory(peer PeerData) bool {
-	return s.archivePeers[peer.peerID] && peer.witnessBase == s.initialHeight
+	return s.archivePeers[peer.peerID] && peer.witnessBase == s.initialHeight.Load()
 }
 
 // checkArchivePeer reports, once per witness base, a listed archive peer whose
@@ -57,7 +57,8 @@ func (s *Synchronizer) checkArchivePeer(peer PeerData) {
 		return
 	}
 	s.mtx.Lock()
-	if !s.segwit || peer.witnessBase == s.initialHeight {
+	initialHeight := s.initialHeight.Load()
+	if !s.segwit || peer.witnessBase == initialHeight {
 		delete(s.archiveWarned, peer.peerID)
 		s.mtx.Unlock()
 		return
@@ -71,14 +72,16 @@ func (s *Synchronizer) checkArchivePeer(peer PeerData) {
 	s.logger.Warn("listed archive peer does not hold every sidecar, not preferring it for history",
 		"peer", peer.peerID,
 		"witness_base", peer.witnessBase,
-		"initial_height", s.initialHeight,
+		"initial_height", initialHeight,
 		"setting", "witness-archive-peers")
 }
 
-func (s *Synchronizer) setSegwit(segwit bool) {
+// setWitnessParams takes the witness parameters in force at height from params.
+func (s *Synchronizer) setWitnessParams(params types.ConsensusParams) {
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
-	s.segwit = segwit
+	s.segwit = params.Version.SegregatedWitnessEnabled()
+	s.maxWitnessBytes = params.Block.MaxWitnessBytes
 }
 
 func (s *Synchronizer) wakeWitnessRequests() {
@@ -104,29 +107,61 @@ func (s *Synchronizer) markSidecarNeeded(resp BlockResponse) {
 
 // witnessHeights returns, lowest first, the held blocks with a witness
 // commitment whose sidecar is neither held nor requested and may be requested
-// now. Under CONSENSUS_VERSION_3 that is every such block while the backlog is
-// within maxPendingApplyBytes; the block to apply is always allowed, so that the
-// blocks held above it cannot hold back the one that lets them drain. Below it,
-// only a block the applier verified at an activated height asks for its sidecar.
+// now. The block to apply is always allowed, so that the blocks held above it
+// cannot hold back the one that lets them drain. Under CONSENSUS_VERSION_3 the
+// others are allowed while a reservation of the largest sidecar in force fits in
+// maxPendingApplyBytes beside the backlog, unless a request before their block
+// was verified brought no sidecar. Below it, only a block the applier verified
+// at an activated height asks for its sidecar.
 func (s *Synchronizer) witnessHeights() []int64 {
 	s.mtx.RLock()
 	defer s.mtx.RUnlock()
-	withinBudget := s.pendingBytesLocked() < maxPendingApplyBytes
-	var heights []int64
+	var candidates []int64
 	for height, resp := range s.pendingToApply {
-		if resp.WitnessHeader == nil || s.witnessInFlight[height] {
+		if resp.WitnessHeader == nil || s.witnessInFlight[height] || (resp.prefetchRefused && !resp.sidecarNeeded) {
 			continue
 		}
 		if _, held := s.pendingWitness[height]; held {
 			continue
 		}
-		lowest := height == s.height && (s.segwit || resp.sidecarNeeded)
-		if lowest || (s.segwit && withinBudget) {
+		candidates = append(candidates, height)
+	}
+	slices.Sort(candidates)
+	budget := maxPendingApplyBytes - s.pendingBytesLocked()
+	reservation := s.reservationLocked()
+	var heights []int64
+	for _, height := range candidates {
+		switch {
+		case height == s.height && (s.segwit || s.pendingToApply[height].sidecarNeeded):
 			heights = append(heights, height)
+		case s.segwit && reservation > 0 && budget >= reservation:
+			heights = append(heights, height)
+			budget -= reservation
 		}
 	}
-	slices.Sort(heights)
 	return heights
+}
+
+// reservationLocked returns the bytes a request for a sidecar above the block to
+// apply reserves in the backlog: the largest sidecar in force. The caller holds
+// mtx.
+func (s *Synchronizer) reservationLocked() int {
+	return int(min(s.maxWitnessBytes, int64(maxSidecarBytes)))
+}
+
+// reserveWitnessRequest marks the sidecar of height requested and returns the
+// longest sidecar the request may bring: any sidecar for the block to apply,
+// otherwise the reservation it holds in the backlog.
+func (s *Synchronizer) reserveWitnessRequest(height int64) int {
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+	s.witnessInFlight[height] = true
+	if height == s.height {
+		return maxSidecarBytes
+	}
+	reservation := s.reservationLocked()
+	s.witnessReserved[height] = reservation
+	return reservation
 }
 
 // produceWitnessJobs requests, once woken or once a second, the sidecars
@@ -144,9 +179,9 @@ func (s *Synchronizer) produceWitnessJobs(ctx context.Context) error {
 			s.reportUnavailableSidecar(height)
 			continue
 		}
-		s.setWitnessInFlight(height, true)
+		limit := s.reserveWitnessRequest(height)
 		s.jobProgressCounter.Add(1)
-		if err := s.workerPool.Send(ctx, workerpool.NewJob(witnessFetchJobHandler(s.client, peer, height))); err != nil {
+		if err := s.workerPool.Send(ctx, workerpool.NewJob(witnessFetchJobHandler(s.client, peer, height, limit))); err != nil {
 			s.jobProgressCounter.Add(-1)
 			s.setWitnessInFlight(height, false)
 			s.peerStore.Update(peer.peerID, AddNumPending(-1))
@@ -202,23 +237,47 @@ func (s *Synchronizer) setWitnessInFlight(height int64, inFlight bool) {
 		s.witnessInFlight[height] = true
 	} else {
 		delete(s.witnessInFlight, height)
+		delete(s.witnessReserved, height)
 	}
+}
+
+// refusedBeforeVerification records that a request for the sidecar of height
+// brought none, and reports whether the block was not verified then. A
+// commitment not verified can be forged, so its refusal says nothing about the
+// peer; the sidecar is requested again once the block is verified.
+func (s *Synchronizer) refusedBeforeVerification(height int64) bool {
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+	resp, ok := s.pendingToApply[height]
+	if ok && resp.sidecarNeeded {
+		return false
+	}
+	if ok {
+		resp.prefetchRefused = true
+		s.pendingToApply[height] = resp
+	}
+	return true
 }
 
 // consumeWitnessResult handles the result of a witness request. handled is
 // false for any other result; apply is true when a sidecar arrived.
 //
-// A peer that does not hold the sidecar is not at fault and is not asked for it
-// again; a malformed response makes the peer faulty; other failures count
-// toward maxConsecutiveFailures, as for blocks.
+// A peer that does not hold the sidecar of a verified block is not at fault and
+// is not asked for it, or a lower one, again; a refusal, or a sidecar above its
+// reservation, before the block is verified only defers the request until it
+// is. A malformed response makes the peer faulty; other failures count toward
+// maxConsecutiveFailures, as for blocks.
 func (s *Synchronizer) consumeWitnessResult(ctx context.Context, res workerpool.Result) (handled, apply bool) {
 	var wErr *errWitnessFetch
 	if errors.As(res.Err, &wErr) {
 		s.setWitnessInFlight(wErr.height, false)
 		s.wakeWitnessRequests()
 		var missing *client.ErrWitnessNotFound
+		refused := errors.As(wErr.err, &missing) || errors.Is(wErr.err, errSidecarAboveReservation)
 		switch {
-		case errors.As(wErr.err, &missing):
+		case refused && s.refusedBeforeVerification(wErr.height):
+			s.peerStore.Update(wErr.peerID, AddNumPending(-1))
+		case refused:
 			s.peerStore.RecordMissingWitness(wErr.peerID, wErr.height)
 		case wErr.faulty:
 			s.logger.Error("removing peer that served a malformed sidecar",
@@ -253,6 +312,7 @@ func (s *Synchronizer) addWitness(witness WitnessResponse) {
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
 	delete(s.witnessInFlight, witness.Height)
+	delete(s.witnessReserved, witness.Height)
 	if _, held := s.pendingWitness[witness.Height]; held || witness.Height < s.height {
 		return
 	}
