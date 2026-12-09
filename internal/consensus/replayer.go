@@ -377,8 +377,10 @@ func (r *BlockReplayer) replayWitnesses(
 	if !params.Version.SegregatedWitnessEnabled() || block.WitnessPartSetHeader == nil {
 		return sm.BlockWitnesses{}, nil
 	}
-	status := r.store.LoadWitnessStatus(height)
-	sidecar := r.store.LoadWitnessData(height)
+	status, sidecar, err := r.loadWitness(height)
+	if err != nil {
+		return sm.BlockWitnesses{}, err
+	}
 	switch {
 	case sidecar != nil && (applied || status != types.WitnessStatusOmitted):
 		parts, err := types.MakeWitnessPartSet(sidecar)
@@ -392,6 +394,18 @@ func (r *BlockReplayer) replayWitnesses(
 		return sm.BlockWitnesses{}, replayStopError(height,
 			fmt.Sprintf("load the witness sidecar (witness status %s)", status), errReplaySidecarMissing)
 	}
+}
+
+// loadWitness reads the witness status and the sidecar stored for height. The
+// store panics on a corrupt record; replay stops with an error instead.
+func (r *BlockReplayer) loadWitness(height int64) (status types.WitnessStatus, sidecar []byte, err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = replayStopError(height, "read the stored witness status and sidecar",
+				fmt.Errorf("corrupt witness record: %v", p))
+		}
+	}()
+	return r.store.LoadWitnessStatus(height), r.store.LoadWitnessData(height), nil
 }
 
 // filterWitnessFields clears the witness part set header of block, a stored
