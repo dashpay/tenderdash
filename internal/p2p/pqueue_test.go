@@ -15,6 +15,7 @@ import (
 
 	"github.com/dashpay/tenderdash/libs/log"
 	tmcons "github.com/dashpay/tenderdash/proto/tendermint/consensus"
+	ssproto "github.com/dashpay/tenderdash/proto/tendermint/statesync"
 	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 )
 
@@ -347,6 +348,28 @@ func TestPQSchedulerWaitDropsEnvelopeLargerThanCapacity(t *testing.T) {
 	waitPQAdmitted(t, ctx, q)
 	<-dropped
 	requireQueueDrops(t, drops, map[string]float64{"1": 1})
+}
+
+func TestPQSchedulerEmptyQueueAdmitsStateSyncChunk(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	r := &Router{
+		logger:  log.NewNopLogger(),
+		metrics: NopMetrics(),
+		lc:      newMetricsLabelCache(),
+		options: RouterOptions{QueueType: queueTypePriority},
+		chDescs: map[ChannelID]*ChannelDescriptor{ChunkChannel: StatesyncChannelDescriptors()[ChunkChannel]},
+	}
+	require.NoError(t, r.setupQueueFactory(ctx))
+	chunk := &ssproto.ChunkResponse{Height: 1, ChunkId: make([]byte, 32), Chunk: make([]byte, chunkMsgSize)}
+	for name, overflow := range map[string]queueOverflow{"peer": overflowDrop, "channel": overflowWait} {
+		t.Run(name, func(t *testing.T) {
+			q := r.queueFactory(queueBufferDefault, overflow).(*pqScheduler)
+			defer q.close()
+			enqueuePQ(t, ctx, q, Envelope{ChannelID: ChunkChannel, Message: chunk})
+			require.Same(t, chunk, receivePQ(t, q).Message)
+		})
+	}
 }
 
 func TestPQSchedulerRejectsCheaplyWhenFull(t *testing.T) {

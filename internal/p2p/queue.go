@@ -4,8 +4,10 @@ import (
 	sync "github.com/sasha-s/go-deadlock"
 )
 
-// default capacity for the size of a queue
-const defaultCapacity uint = 16e6 // ~16MB
+// defaultCapacity is the byte capacity of a priority queue: 20 MB. It must hold
+// the largest single message, a state-sync chunk, with a quarter to spare for
+// its encoding; otherwise even an empty queue refuses it.
+const defaultCapacity = uint(chunkMsgSize + chunkMsgSize/4)
 
 // queueOverflow selects what a queue does with an Envelope arriving past its
 // bounds. Only the priority queue applies it.
