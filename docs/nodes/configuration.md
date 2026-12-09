@@ -101,6 +101,19 @@ deadlock-detection = "0s"
 # Default: false
 unsafe-no-fsync = false
 
+# If true, the node deletes the witness sidecars of blocks below its effective
+# window: the latest blocks that the consensus parameter
+# block.witness_retention requires every node to keep, or the latest
+# sidecar-retention blocks if that is more. Blocks are never deleted by this
+# setting. If false, the node keeps every sidecar it holds.
+# Default: false
+sidecar-pruning = false
+
+# Number of the latest blocks whose sidecars a node with sidecar-pruning keeps,
+# beyond the consensus minimum. 0 keeps only the minimum.
+# Default: 0
+sidecar-retention = 0
+
 
 #######################################################
 ###       Priv Validator Configuration              ###

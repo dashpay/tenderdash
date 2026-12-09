@@ -252,6 +252,21 @@ type BaseConfig struct { //nolint: maligned
 	// Default: false
 	UnsafeNoFsync bool `mapstructure:"unsafe-no-fsync"`
 
+	// SidecarPruning lets the node delete the witness sidecars of blocks below
+	// its effective window: the retention window that Block.WitnessRetention
+	// sets, widened by SidecarRetention. When false, the node keeps every
+	// sidecar it holds.
+	//
+	// Default: false
+	SidecarPruning bool `mapstructure:"sidecar-pruning"`
+
+	// SidecarRetention is the number of the latest blocks whose sidecars a node
+	// with SidecarPruning keeps, beyond the consensus minimum. It does not change
+	// block pruning.
+	//
+	// Default: 0
+	SidecarRetention int64 `mapstructure:"sidecar-retention"`
+
 	Other map[string]interface{} `mapstructure:",remain"`
 }
 
@@ -360,6 +375,10 @@ func (cfg BaseConfig) ValidateBasic() error {
 
 	if cfg.DeadlockDetection < 0 {
 		return errors.New("deadlock-detection can't be negative")
+	}
+
+	if cfg.SidecarRetention < 0 {
+		return errors.New("sidecar-retention can't be negative")
 	}
 
 	backends := map[string]bool{"goleveldb": true}
