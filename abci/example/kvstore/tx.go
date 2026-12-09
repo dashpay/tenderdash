@@ -198,7 +198,9 @@ func isPrepareTx(tx []byte) bool {
 }
 
 // parseTx parses a tx in 'key=value' format, or an envelope with such a body,
-// into a key and value.
+// into a key and value. The application does not track the consensus version
+// in force, so it reads an envelope at every version: before version 3 too, a
+// transaction that starts like a version-1 envelope is executed as its body.
 func parseTx(tx types.Tx) (string, string, error) {
 	if types.IsEnvelope(tx) && len(tx) >= types.EnvelopeMinBytes && tx[1] == types.EnvelopeVersion1 {
 		tx = tx[types.EnvelopeMinBytes:]
