@@ -331,6 +331,32 @@ func (suite *GossiperSuiteTest) TestGossipProposal() {
 	}
 }
 
+func (suite *GossiperSuiteTest) TestGossipProposalWithoutPrevotes() {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	const (
+		height   int64 = 100
+		round    int32 = 2
+		polRound int32 = 1
+	)
+
+	valSet := suite.valSet.Copy()
+	valSet.HasPublicKeys = false
+	votes := cstypes.NewHeightVoteSet(factory.DefaultTestChainID, height, valSet)
+	votes.SetRound(round + 1)
+	proposal := types.NewProposal(height, 2400, round, polRound, factory.MakeBlockID(), time.Now().UTC())
+	rs := cstypes.RoundState{Height: height, Round: round, Validators: valSet, Votes: votes, Proposal: proposal}
+	suite.ps.PRS = cstypes.PeerRoundState{Height: height, Round: round}
+	suite.dataCh.On("Send", ctx, p2p.Envelope{
+		To:      suite.ps.peerID,
+		Message: &tmcons.Proposal{Proposal: *proposal.ToProto()},
+	}).Once().Return(nil)
+
+	suite.gossiper.GossipProposal(ctx, rs, &suite.ps.PRS)
+
+	suite.dataCh.AssertNumberOfCalls(suite.T(), "Send", 1)
+}
+
 func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchup() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

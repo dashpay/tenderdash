@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"math"
 	"sort"
+	"strconv"
 	"testing"
 	"time"
 
@@ -662,4 +663,31 @@ func TestConsensusParamsHashProposerLivenessTimeouts(t *testing.T) {
 			withVersion(v2, 10*time.Second, 0).HashConsensusParams(),
 			withVersion(v2, 10*time.Second, 50*time.Second).HashConsensusParams())
 	})
+}
+
+// Validation accepts only the consensus versions this binary implements, so an
+// update to a later version is refused before any node switches to it.
+func TestConsensusParamsValidationConsensusVersion(t *testing.T) {
+	for _, tc := range []struct {
+		version int32
+		valid   bool
+	}{
+		{version: -1, valid: false},
+		{version: int32(tmproto.VersionParams_CONSENSUS_VERSION_0), valid: true},
+		{version: int32(tmproto.VersionParams_CONSENSUS_VERSION_1), valid: true},
+		{version: int32(tmproto.VersionParams_CONSENSUS_VERSION_2), valid: true},
+		{version: int32(tmproto.VersionParams_CONSENSUS_VERSION_2) + 1, valid: false},
+		{version: math.MaxInt32, valid: false},
+	} {
+		t.Run(strconv.Itoa(int(tc.version)), func(t *testing.T) {
+			params := DefaultConsensusParams()
+			params.Version.ConsensusVersion = tc.version
+			err := params.ValidateConsensusParams()
+			if tc.valid {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorContains(t, err, "consensus version")
+			}
+		})
+	}
 }
