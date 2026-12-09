@@ -168,3 +168,16 @@ func TestGeneratedConfigOmitsRemoteSigner(t *testing.T) {
 	require.True(t, v.IsSet("priv-validator.key-file"))
 	require.True(t, v.IsSet("priv-validator.state-file"))
 }
+
+// The generated configuration round-trips witness-archive-peers.
+func TestGeneratedConfigHasWitnessArchivePeers(t *testing.T) {
+	cfg := DefaultConfig()
+	cfg.P2P.WitnessArchivePeers = "tcp://aaaa@127.0.0.1:26656"
+	var buf bytes.Buffer
+	require.NoError(t, configTemplate.Execute(&buf, cfg))
+	v := viper.New()
+	v.SetConfigType("toml")
+	require.NoError(t, v.ReadConfig(&buf))
+	require.Equal(t, cfg.P2P.WitnessArchivePeers, v.GetString("p2p.witness-archive-peers"))
+	require.Empty(t, DefaultConfig().P2P.WitnessArchivePeers, "no archive peers by default")
+}

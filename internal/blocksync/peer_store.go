@@ -133,17 +133,23 @@ func (p *InMemPeerStore) Query(spec store.QueryFunc[types.NodeID, PeerData], lim
 
 // FindPeer prefers ordinary service except when a bounded recovery probe is due.
 func (p *InMemPeerStore) FindPeer(height int64) (PeerData, bool) {
-	return p.findPeer(heightBetweenPeerHeightRange(height))
+	return p.findPeer(heightBetweenPeerHeightRange(height), nil)
 }
 
-// findPeer is FindPeer for the peers that match holds.
-func (p *InMemPeerStore) findPeer(holds store.QueryFunc[types.NodeID, PeerData]) (PeerData, bool) {
+// findPeer is FindPeer for the peers that match holds. Among peers of the same
+// service priority, one that prefer accepts goes first; prefer may be nil.
+func (p *InMemPeerStore) findPeer(
+	holds store.QueryFunc[types.NodeID, PeerData],
+	prefer func(PeerData) bool,
+) (PeerData, bool) {
 	peers := p.Query(store.AndX(peerNumPendingCond(maxPendingRequestsPerPeer, "<"), holds), 0)
 	var selected PeerData
-	priority := 0
+	priority, preferred := 0, false
 	for _, peer := range peers {
-		if next := peer.service.priority(peer.numPending, false); next > priority {
-			selected, priority = peer, next
+		next := peer.service.priority(peer.numPending, false)
+		nextPreferred := next > 0 && prefer != nil && prefer(peer)
+		if next > priority || (next == priority && nextPreferred && !preferred) {
+			selected, priority, preferred = peer, next, nextPreferred
 		}
 	}
 	return selected, priority > 0
@@ -165,9 +171,9 @@ func (p *InMemPeerStore) reserve(peer PeerData, height int64) (PeerData, bool) {
 }
 
 // reserveWitnessPeer is reservePeer for a peer that reports holding the sidecar
-// of the block at height.
-func (p *InMemPeerStore) reserveWitnessPeer(height int64) (PeerData, bool) {
-	peer, found := p.findPeer(witnessHeldBy(height))
+// of the block at height, preferring one that prefer accepts.
+func (p *InMemPeerStore) reserveWitnessPeer(height int64, prefer func(PeerData) bool) (PeerData, bool) {
+	peer, found := p.findPeer(witnessHeldBy(height), prefer)
 	if !found {
 		return PeerData{}, false
 	}
