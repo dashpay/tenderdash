@@ -345,6 +345,70 @@ func (_c *Mempool_GetTxByHash_Call) RunAndReturn(run func(txHash types.TxKey) ty
 	return _c
 }
 
+// GetTxWithWitnessByHash provides a mock function for the type Mempool
+func (_mock *Mempool) GetTxWithWitnessByHash(txHash types.TxKey) (types.Tx, []byte) {
+	ret := _mock.Called(txHash)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetTxWithWitnessByHash")
+	}
+
+	var r0 types.Tx
+	var r1 []byte
+	if returnFunc, ok := ret.Get(0).(func(types.TxKey) (types.Tx, []byte)); ok {
+		return returnFunc(txHash)
+	}
+	if returnFunc, ok := ret.Get(0).(func(types.TxKey) types.Tx); ok {
+		r0 = returnFunc(txHash)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(types.Tx)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(types.TxKey) []byte); ok {
+		r1 = returnFunc(txHash)
+	} else {
+		if ret.Get(1) != nil {
+			r1 = ret.Get(1).([]byte)
+		}
+	}
+	return r0, r1
+}
+
+// Mempool_GetTxWithWitnessByHash_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetTxWithWitnessByHash'
+type Mempool_GetTxWithWitnessByHash_Call struct {
+	*mock.Call
+}
+
+// GetTxWithWitnessByHash is a helper method to define mock.On call
+//   - txHash types.TxKey
+func (_e *Mempool_Expecter) GetTxWithWitnessByHash(txHash any) *Mempool_GetTxWithWitnessByHash_Call {
+	return &Mempool_GetTxWithWitnessByHash_Call{Call: _e.mock.On("GetTxWithWitnessByHash", txHash)}
+}
+
+func (_c *Mempool_GetTxWithWitnessByHash_Call) Run(run func(txHash types.TxKey)) *Mempool_GetTxWithWitnessByHash_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 types.TxKey
+		if args[0] != nil {
+			arg0 = args[0].(types.TxKey)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *Mempool_GetTxWithWitnessByHash_Call) Return(tx types.Tx, bytes []byte) *Mempool_GetTxWithWitnessByHash_Call {
+	_c.Call.Return(tx, bytes)
+	return _c
+}
+
+func (_c *Mempool_GetTxWithWitnessByHash_Call) RunAndReturn(run func(txHash types.TxKey) (types.Tx, []byte)) *Mempool_GetTxWithWitnessByHash_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Lock provides a mock function for the type Mempool
 func (_mock *Mempool) Lock() {
 	_mock.Called()
@@ -503,6 +567,70 @@ func (_c *Mempool_ReapMaxTxs_Call) Return(txs types.Txs) *Mempool_ReapMaxTxs_Cal
 }
 
 func (_c *Mempool_ReapMaxTxs_Call) RunAndReturn(run func(max int) types.Txs) *Mempool_ReapMaxTxs_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// ReapMaxTxsWithWitnesses provides a mock function for the type Mempool
+func (_mock *Mempool) ReapMaxTxsWithWitnesses(max int) (types.Txs, [][]byte) {
+	ret := _mock.Called(max)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ReapMaxTxsWithWitnesses")
+	}
+
+	var r0 types.Txs
+	var r1 [][]byte
+	if returnFunc, ok := ret.Get(0).(func(int) (types.Txs, [][]byte)); ok {
+		return returnFunc(max)
+	}
+	if returnFunc, ok := ret.Get(0).(func(int) types.Txs); ok {
+		r0 = returnFunc(max)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(types.Txs)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(int) [][]byte); ok {
+		r1 = returnFunc(max)
+	} else {
+		if ret.Get(1) != nil {
+			r1 = ret.Get(1).([][]byte)
+		}
+	}
+	return r0, r1
+}
+
+// Mempool_ReapMaxTxsWithWitnesses_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ReapMaxTxsWithWitnesses'
+type Mempool_ReapMaxTxsWithWitnesses_Call struct {
+	*mock.Call
+}
+
+// ReapMaxTxsWithWitnesses is a helper method to define mock.On call
+//   - max int
+func (_e *Mempool_Expecter) ReapMaxTxsWithWitnesses(max any) *Mempool_ReapMaxTxsWithWitnesses_Call {
+	return &Mempool_ReapMaxTxsWithWitnesses_Call{Call: _e.mock.On("ReapMaxTxsWithWitnesses", max)}
+}
+
+func (_c *Mempool_ReapMaxTxsWithWitnesses_Call) Run(run func(max int)) *Mempool_ReapMaxTxsWithWitnesses_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 int
+		if args[0] != nil {
+			arg0 = args[0].(int)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *Mempool_ReapMaxTxsWithWitnesses_Call) Return(txs types.Txs, bytess [][]byte) *Mempool_ReapMaxTxsWithWitnesses_Call {
+	_c.Call.Return(txs, bytess)
+	return _c
+}
+
+func (_c *Mempool_ReapMaxTxsWithWitnesses_Call) RunAndReturn(run func(max int) (types.Txs, [][]byte)) *Mempool_ReapMaxTxsWithWitnesses_Call {
 	_c.Call.Return(run)
 	return _c
 }

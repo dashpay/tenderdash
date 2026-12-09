@@ -43,6 +43,10 @@ type Mempool interface {
 	// GetTxByHash returns a transaction from the mempool, if it exists, or nil.
 	GetTxByHash(txHash types.TxKey) types.Tx
 
+	// GetTxWithWitnessByHash returns a transaction from the mempool and its
+	// witness, empty for none, if it exists, or nil.
+	GetTxWithWitnessByHash(txHash types.TxKey) (types.Tx, []byte)
+
 	// CheckWitness returns why the consensus parameters in force refuse the
 	// pair (tx, witness), or nil. CheckTx refuses a malformed pair before
 	// anything else, and a witness that does not fit unless tx was committed
@@ -64,6 +68,10 @@ type Mempool interface {
 	// negative, there is no cap on the size of all returned transactions
 	// (~ all available transactions).
 	ReapMaxTxs(max int) types.Txs
+
+	// ReapMaxTxsWithWitnesses reaps as ReapMaxTxs does, and also returns the
+	// witness of each transaction, at the same index, empty for none.
+	ReapMaxTxsWithWitnesses(max int) (types.Txs, [][]byte)
 
 	// Lock locks the mempool. The consensus must be able to hold lock to safely
 	// update.
