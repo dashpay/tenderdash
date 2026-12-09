@@ -740,6 +740,9 @@ queue-type = wdrr
 ...
 ```
 
+Later releases removed `wdrr` and added `simple-priority`, which is now the
+default. The current options are `fifo`, `priority` and `simple-priority`.
+
 
 ### Support for Custom Reactor and Mempool Implementations
 

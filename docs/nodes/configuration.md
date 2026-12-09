@@ -229,8 +229,10 @@ pprof-laddr = ""
 #######################################################
 [p2p]
 
-# Select the p2p internal queue
-queue-type = "priority"
+# Select the p2p internal queue.
+# Options are: "fifo" and "simple-priority", and "priority",
+# with the default being "simple-priority".
+queue-type = "simple-priority"
 
 # Address to listen for incoming connections
 laddr = "tcp://0.0.0.0:26656"
@@ -534,9 +536,9 @@ We will cover the new and deprecated parameters below.
 
 ### New Parameters
 
-There are three new parameters, which are enabled if use-legacy is set to false.
+There are three new parameters.
 
-- `queue-type` = sets a type of queue to use in the p2p layer. There are three options available `fifo`, `priority` and `wdrr`. The default is priority
+- `queue-type` = sets the type of queue the p2p layer uses: `fifo`, `priority` or `simple-priority`. The default is `simple-priority`.
 - `bootstrap-peers` = is a list of comma seperated peers which will be used to bootstrap the address book.
 - `max-connections` = is the max amount of allowed inbound and outbound connections.
 
