@@ -125,6 +125,15 @@ func (lb *LightBlock) ToProto() (*tmproto.LightBlock, error) {
 // LightBlockFromProto converts from protobuf back into the Lightblock.
 // An error is returned if either the validator set or signed header are invalid
 func LightBlockFromProto(pb *tmproto.LightBlock) (*LightBlock, error) {
+	return lightBlockFromProto(pb, ValidatorSetFromProto)
+}
+
+// StoredLightBlockFromProto decodes a light block from the local trusted store.
+func StoredLightBlockFromProto(pb *tmproto.LightBlock) (*LightBlock, error) {
+	return lightBlockFromProto(pb, StoredValidatorSetFromProto)
+}
+
+func lightBlockFromProto(pb *tmproto.LightBlock, decodeValidatorSet func(*tmproto.ValidatorSet) (*ValidatorSet, error)) (*LightBlock, error) {
 	if pb == nil {
 		return nil, errors.New("nil light block")
 	}
@@ -140,7 +149,7 @@ func LightBlockFromProto(pb *tmproto.LightBlock) (*LightBlock, error) {
 	}
 
 	if pb.ValidatorSet != nil {
-		vals, err := ValidatorSetFromProto(pb.ValidatorSet)
+		vals, err := decodeValidatorSet(pb.ValidatorSet)
 		if err != nil {
 			return nil, err
 		}

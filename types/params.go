@@ -78,6 +78,9 @@ type VersionParams struct {
 	ConsensusVersion int32  `json:"consensus,string"`
 }
 
+// MaxConsensusVersion is the highest consensus version this binary implements.
+const MaxConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_2)
+
 // ProposerLivenessEnabled reports whether the proposer of a round that waits for
 // transactions sends heartbeats, which CONSENSUS_VERSION_2 introduced.
 func (v VersionParams) ProposerLivenessEnabled() bool {
@@ -432,6 +435,10 @@ func (params ConsensusParams) ValidateConsensusParams() error {
 	if tp.ProposerSilence <= tp.ProposerHeartbeat {
 		return fmt.Errorf("timeout.ProposerSilence (%s) must be longer than timeout.ProposerHeartbeat (%s)",
 			tp.ProposerSilence, tp.ProposerHeartbeat)
+	}
+
+	if v := params.Version.ConsensusVersion; v < 0 || v > MaxConsensusVersion {
+		return fmt.Errorf("unknown consensus version %d; this binary implements 0 to %d", v, MaxConsensusVersion)
 	}
 
 	if len(params.Validator.PubKeyTypes) == 0 {

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"runtime"
 	"sort"
+	stdsync "sync"
 	"sync/atomic"
 	"time"
 
@@ -61,7 +62,9 @@ type TxMempool struct {
 	txBySender map[string]*clist.CElement // for sender != ""
 
 	// cancellation function for recheck txs tasks
-	recheckCancel context.CancelFunc
+	recheckCancel   context.CancelFunc
+	rechecksStopped bool
+	recheckWorkers  stdsync.WaitGroup
 }
 
 // NewTxMempool constructs a new, empty priority mempool at the specified
@@ -94,6 +97,18 @@ func NewTxMempool(
 	}
 
 	return txmp
+}
+
+// StopRechecks permanently closes recheck admission and joins all admitted batches.
+// Call it without holding the mempool lock, before closing the ABCI connection.
+func (txmp *TxMempool) StopRechecks() {
+	txmp.mtx.Lock()
+	txmp.rechecksStopped = true
+	if txmp.recheckCancel != nil {
+		txmp.recheckCancel()
+	}
+	txmp.mtx.Unlock()
+	txmp.recheckWorkers.Wait()
 }
 
 // WithPreCheck sets a filter for the mempool to reject a transaction if f(tx)
@@ -181,7 +196,7 @@ func (txmp *TxMempool) TxsAvailable() <-chan struct{} {
 //
 // - The size of tx exceeds the configured maximum transaction size.
 // - The pre-check hook is defined and reports an error for tx.
-// - The transaction already exists in the cache.
+// - The transaction already exists in the mempool or the cache.
 // - The proxy connection to the application fails.
 //
 // If tx passes all of the above conditions, it is passed (asynchronously) to
@@ -226,15 +241,17 @@ func (txmp *TxMempool) CheckTx(
 
 		txKey := tx.Key()
 
+		// A transaction in the pool is a duplicate even if the LRU cache has
+		// dropped it. Record its sender; it is still pending, whatever a
+		// later duplicate check said.
+		if elt, ok := txmp.txByKey[txKey]; ok {
+			w := elt.Value.(*WrappedTx)
+			w.SetPeer(txInfo.SenderID)
+			return 0, nil, types.ErrTxInCache
+		}
+
 		// Check for the transaction in the cache.
 		if !txmp.cache.Push(tx) {
-			// If the cached transaction is also in the pool, record its sender.
-			// It is still pending, whatever a later duplicate check said.
-			if elt, ok := txmp.txByKey[txKey]; ok {
-				w := elt.Value.(*WrappedTx)
-				w.SetPeer(txInfo.SenderID)
-				return 0, nil, types.ErrTxInCache
-			}
 			// A local caller (e.g. RPC) learns why the transaction was rejected;
 			// peers only need to know that it is a duplicate. A peer without a
 			// reserved ID also has UnknownPeerID, so check its node ID too.
@@ -530,6 +547,12 @@ func (txmp *TxMempool) addNewTransaction(wtx *WrappedTx, checkTxRes *abci.Respon
 		}
 	}()
 
+	// A concurrent CheckTx of the same transaction may have inserted it after
+	// the check in CheckTx, if the cache dropped it in between.
+	if txmp.dropIfHeld(wtx) {
+		return nil
+	}
+
 	if txmp.postCheck != nil {
 		err = txmp.postCheck(wtx.tx, checkTxRes)
 	}
@@ -631,6 +654,11 @@ func (txmp *TxMempool) addNewTransaction(wtx *WrappedTx, checkTxRes *abci.Respon
 				txmp.mtx.Lock()
 				rlocked = false
 			}
+			// Another response for the same transaction may have inserted it
+			// while no lock was held.
+			if txmp.dropIfHeld(wtx) {
+				return nil
+			}
 
 			haveSpace = txmp.evict(wtx.Size(), victims)
 
@@ -666,6 +694,11 @@ func (txmp *TxMempool) addNewTransaction(wtx *WrappedTx, checkTxRes *abci.Respon
 		txmp.mtx.RUnlock()
 		txmp.mtx.Lock()
 		rlocked = false
+	}
+
+	// The same race, while no lock was held.
+	if txmp.dropIfHeld(wtx) {
+		return nil
 	}
 
 	txmp.insertTx(wtx)
@@ -718,6 +751,22 @@ func (txmp *TxMempool) evict(size int64, victims []*clist.CElement) bool {
 	}
 
 	return false
+}
+
+// dropIfHeld reports whether the mempool already holds wtx's transaction, and
+// if so records wtx's senders on the held copy. The caller must hold txmp.mtx.
+func (txmp *TxMempool) dropIfHeld(wtx *WrappedTx) bool {
+	elt, ok := txmp.txByKey[wtx.tx.Key()]
+	if !ok {
+		return false
+	}
+	held := elt.Value.(*WrappedTx)
+	for peer := range wtx.peers {
+		held.SetPeer(peer)
+	}
+	txmp.logger.Debug("dropped transaction already in the mempool",
+		"tx", tmstrings.LazySprintf("%X", wtx.hash))
+	return true
 }
 
 func (txmp *TxMempool) insertTx(wtx *WrappedTx) {
@@ -785,11 +834,15 @@ func (txmp *TxMempool) handleRecheckResult(tx types.Tx, checkTxRes *abci.Respons
 // Precondition: The mempool is not empty.
 // The caller must hold txmp.mtx exclusively.
 func (txmp *TxMempool) recheckTransactions(ctx context.Context) {
+	if txmp.rechecksStopped {
+		return
+	}
 	// cancel previous recheck if it is still running
 	if txmp.recheckCancel != nil {
 		txmp.recheckCancel()
 	}
-	ctx, txmp.recheckCancel = context.WithCancel(ctx)
+	ctx, cancel := context.WithCancel(ctx)
+	txmp.recheckCancel = cancel
 
 	if txmp.Size() == 0 {
 		panic("mempool: cannot run recheck on an empty mempool")
@@ -808,7 +861,10 @@ func (txmp *TxMempool) recheckTransactions(ctx context.Context) {
 
 	// Issue CheckTx calls for each remaining transaction, and when all the
 	// rechecks are complete signal watchers that transactions may be available.
+	txmp.recheckWorkers.Add(1)
 	go func() {
+		defer txmp.recheckWorkers.Done()
+		defer cancel()
 		var g errgroup.Group
 		g.SetLimit(2 * runtime.NumCPU())
 

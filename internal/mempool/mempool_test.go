@@ -925,3 +925,136 @@ func TestTxMempool_GetTxByHashConcurrent(t *testing.T) {
 	stop.Store(true)
 	readersWG.Wait()
 }
+
+// TestTxMempool_ResubmitHeldTxAfterCacheEviction checks that a transaction still
+// held in the mempool is not added a second time once other traffic has
+// evicted it from the LRU cache.
+func TestTxMempool_ResubmitHeldTxAfterCacheEviction(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	client := abciclient.NewLocalClient(log.NewNopLogger(), &application{Application: mustKvStore(t)})
+	require.NoError(t, client.Start(ctx))
+	t.Cleanup(client.Wait)
+
+	// The test application assigns no sender to a transaction with an empty
+	// key, so the per-sender limit does not reject the resubmission.
+	txA := types.Tx("=A=50")
+	txB := types.Tx("=B=40")
+	txC := types.Tx("=C=10")
+
+	checkTx := func(t *testing.T, txmp *TxMempool, tx types.Tx, peer uint16) {
+		t.Helper()
+		var rsp *abci.ResponseCheckTx
+		require.NoError(t, txmp.CheckTx(ctx, tx, func(r *abci.ResponseCheckTx) { rsp = r }, TxInfo{SenderID: peer}))
+		require.NotNil(t, rsp)
+		require.Equal(t, abci.CodeTypeOK, rsp.Code)
+	}
+
+	t.Run("held once and removed on commit", func(t *testing.T) {
+		txmp := setup(t, client, 1)
+		checkTx(t, txmp, txA, 1)
+		checkTx(t, txmp, txB, 1) // evicts txA from the one-entry cache
+
+		require.ErrorIs(t, txmp.CheckTx(ctx, txA, nil, TxInfo{SenderID: 2}), types.ErrTxInCache)
+
+		require.Equal(t, 2, txmp.Size())
+		require.Equal(t, int64(len(txA)+len(txB)), txmp.SizeBytes())
+		require.ElementsMatch(t, types.Txs{txA, txB}, txmp.ReapMaxTxs(-1))
+		require.True(t, txmp.txByKey[txA.Key()].Value.(*WrappedTx).HasPeer(2),
+			"the resubmitting peer is recorded as a sender of the held transaction")
+
+		txmp.Lock()
+		require.NoError(t, txmp.Update(ctx, 1, types.Txs{txA},
+			[]*abci.ExecTxResult{{Code: abci.CodeTypeOK}}, nil, nil, false))
+		txmp.Unlock()
+
+		require.Equal(t, 1, txmp.Size())
+		require.Equal(t, int64(len(txB)), txmp.SizeBytes())
+		require.Equal(t, types.Txs{txB}, txmp.ReapMaxTxs(-1))
+	})
+
+	t.Run("full mempool evicts nothing for the resubmission", func(t *testing.T) {
+		txmp := setup(t, client, 1)
+		txmp.config.Size = 2
+		checkTx(t, txmp, txA, 1)
+		checkTx(t, txmp, txC, 1) // evicts txA from the one-entry cache; mempool is full
+
+		require.ErrorIs(t, txmp.CheckTx(ctx, txA, nil, TxInfo{SenderID: 2}), types.ErrTxInCache)
+
+		require.Equal(t, 2, txmp.Size())
+		require.ElementsMatch(t, types.Txs{txA, txC}, txmp.ReapMaxTxs(-1))
+	})
+
+	// Two CheckTx calls for the same transaction can both reach the
+	// application if the cache drops it while the first call is in flight.
+	t.Run("two in-flight checks insert once", func(t *testing.T) {
+		txmp := setup(t, client, 1)
+		txmp.config.Size = 2
+		add := func(tx types.Tx, priority int64, peer uint16) {
+			wtx := &WrappedTx{tx: tx, hash: tx.Key(), timestamp: time.Now().UTC()}
+			wtx.SetPeer(peer)
+			rsp := &abci.ResponseCheckTx{Code: abci.CodeTypeOK, GasWanted: 1, Priority: priority}
+			require.NoError(t, txmp.addNewTransaction(wtx, rsp))
+		}
+		add(txC, 10, 1)
+		add(txA, 50, 1)
+		add(txA, 50, 2) // the full mempool must not evict txC for this copy
+
+		require.Equal(t, 2, txmp.Size())
+		require.Equal(t, int64(len(txA)+len(txC)), txmp.SizeBytes())
+		require.ElementsMatch(t, types.Txs{txA, txC}, txmp.ReapMaxTxs(-1))
+		require.True(t, txmp.txByKey[txA.Key()].Value.(*WrappedTx).HasPeer(2))
+	})
+}
+
+// Simultaneous responses for the same transaction insert one copy and, in a
+// full mempool, evict room for one copy only.
+func TestTxMempool_SimultaneousDuplicateResponses(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	client := abciclient.NewLocalClient(log.NewNopLogger(), &application{Application: mustKvStore(t)})
+	require.NoError(t, client.Start(ctx))
+	t.Cleanup(client.Wait)
+
+	const size = 20
+	held := types.Tx("=XX=50")
+	for _, full := range []bool{false, true} {
+		t.Run(fmt.Sprintf("full=%t", full), func(t *testing.T) {
+			for iter := 0; iter < 300; iter++ {
+				txmp := setup(t, client, 0)
+				txmp.config.Size = size
+				want := 1
+				if full {
+					want = size
+					for i := 0; i < size; i++ {
+						v := types.Tx(fmt.Sprintf("=%03d=1", i))
+						require.NoError(t, txmp.addNewTransaction(&WrappedTx{tx: v, hash: v.Key(), timestamp: time.Now().UTC()},
+							&abci.ResponseCheckTx{Code: abci.CodeTypeOK, GasWanted: 1, Priority: 1}))
+					}
+				}
+
+				start := make(chan struct{})
+				var wg sync.WaitGroup
+				for peer := uint16(1); peer <= 8; peer++ {
+					wtx := &WrappedTx{tx: held, hash: held.Key(), timestamp: time.Now().UTC()}
+					wtx.SetPeer(peer)
+					wg.Add(1)
+					go func() {
+						defer wg.Done()
+						<-start
+						assert.NoError(t, txmp.addNewTransaction(wtx,
+							&abci.ResponseCheckTx{Code: abci.CodeTypeOK, GasWanted: 1, Priority: 50}))
+					}()
+				}
+				close(start)
+				wg.Wait()
+
+				require.NotNil(t, txmp.GetTxByHash(held.Key()))
+				require.Equal(t, want, txmp.Size(), "iteration %d", iter)
+				require.Equal(t, txmp.txs.Len(), len(txmp.txByKey), "iteration %d", iter)
+			}
+		})
+	}
+}
