@@ -29,6 +29,12 @@ func (m *Envelope) Wrap(pb proto.Message) error {
 		m.Sum = &Envelope_StatusRequest{StatusRequest: msg}
 	case *blocksync.StatusResponse:
 		m.Sum = &Envelope_StatusResponse{StatusResponse: msg}
+	case *blocksync.WitnessRequest:
+		m.Sum = &Envelope_WitnessRequest{WitnessRequest: msg}
+	case *blocksync.WitnessResponse:
+		m.Sum = &Envelope_WitnessResponse{WitnessResponse: msg}
+	case *blocksync.NoWitnessResponse:
+		m.Sum = &Envelope_NoWitnessResponse{NoWitnessResponse: msg}
 	case *consensus.NewRoundStep:
 		m.Sum = &Envelope_NewRoundStep{NewRoundStep: msg}
 	case *consensus.NewValidBlock:
@@ -103,6 +109,12 @@ func (m *Envelope) Unwrap() (proto.Message, error) {
 		return msg.StatusRequest, nil
 	case *Envelope_StatusResponse:
 		return msg.StatusResponse, nil
+	case *Envelope_WitnessRequest:
+		return msg.WitnessRequest, nil
+	case *Envelope_WitnessResponse:
+		return msg.WitnessResponse, nil
+	case *Envelope_NoWitnessResponse:
+		return msg.NoWitnessResponse, nil
 	case *Envelope_NewRoundStep:
 		return msg.NewRoundStep, nil
 	case *Envelope_NewValidBlock:
