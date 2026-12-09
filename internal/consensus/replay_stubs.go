@@ -35,11 +35,13 @@ func (emptyMempool) Update(
 	_ []*abci.ExecTxResult,
 	_ mempool.PreCheckFunc,
 	_ mempool.PostCheckFunc,
+	_ *types.ConsensusParams,
 	_ bool,
 ) error {
 	return nil
 }
 func (emptyMempool) GetTxByHash(_ types.TxKey) types.Tx      { return nil }
+func (emptyMempool) CheckWitness(types.Tx, []byte) error     { return nil }
 func (emptyMempool) Flush()                                  {}
 func (emptyMempool) FlushAppConn(_ctx context.Context) error { return nil }
 func (emptyMempool) TxsAvailable() <-chan struct{}           { return make(chan struct{}) }
@@ -72,6 +74,7 @@ func (m *mockMempool) Update(
 	_ []*abci.ExecTxResult,
 	_ mempool.PreCheckFunc,
 	_ mempool.PostCheckFunc,
+	_ *types.ConsensusParams,
 	_ bool,
 ) error {
 	if len(m.calls) > 0 {

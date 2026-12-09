@@ -118,6 +118,63 @@ func (_c *Mempool_CheckTx_Call) RunAndReturn(run func(ctx context.Context, tx ty
 	return _c
 }
 
+// CheckWitness provides a mock function for the type Mempool
+func (_mock *Mempool) CheckWitness(tx types.Tx, witness []byte) error {
+	ret := _mock.Called(tx, witness)
+
+	if len(ret) == 0 {
+		panic("no return value specified for CheckWitness")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(types.Tx, []byte) error); ok {
+		r0 = returnFunc(tx, witness)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// Mempool_CheckWitness_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'CheckWitness'
+type Mempool_CheckWitness_Call struct {
+	*mock.Call
+}
+
+// CheckWitness is a helper method to define mock.On call
+//   - tx types.Tx
+//   - witness []byte
+func (_e *Mempool_Expecter) CheckWitness(tx any, witness any) *Mempool_CheckWitness_Call {
+	return &Mempool_CheckWitness_Call{Call: _e.mock.On("CheckWitness", tx, witness)}
+}
+
+func (_c *Mempool_CheckWitness_Call) Run(run func(tx types.Tx, witness []byte)) *Mempool_CheckWitness_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 types.Tx
+		if args[0] != nil {
+			arg0 = args[0].(types.Tx)
+		}
+		var arg1 []byte
+		if args[1] != nil {
+			arg1 = args[1].([]byte)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *Mempool_CheckWitness_Call) Return(err error) *Mempool_CheckWitness_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *Mempool_CheckWitness_Call) RunAndReturn(run func(tx types.Tx, witness []byte) error) *Mempool_CheckWitness_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // EnableTxsAvailable provides a mock function for the type Mempool
 func (_mock *Mempool) EnableTxsAvailable() {
 	_mock.Called()
@@ -652,16 +709,16 @@ func (_c *Mempool_Unlock_Call) RunAndReturn(run func()) *Mempool_Unlock_Call {
 }
 
 // Update provides a mock function for the type Mempool
-func (_mock *Mempool) Update(ctx context.Context, blockHeight int64, blockTxs types.Txs, txResults []*types0.ExecTxResult, newPreFn mempool.PreCheckFunc, newPostFn mempool.PostCheckFunc, recheck bool) error {
-	ret := _mock.Called(ctx, blockHeight, blockTxs, txResults, newPreFn, newPostFn, recheck)
+func (_mock *Mempool) Update(ctx context.Context, blockHeight int64, blockTxs types.Txs, txResults []*types0.ExecTxResult, newPreFn mempool.PreCheckFunc, newPostFn mempool.PostCheckFunc, newParams *types.ConsensusParams, recheck bool) error {
+	ret := _mock.Called(ctx, blockHeight, blockTxs, txResults, newPreFn, newPostFn, newParams, recheck)
 
 	if len(ret) == 0 {
 		panic("no return value specified for Update")
 	}
 
 	var r0 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, types.Txs, []*types0.ExecTxResult, mempool.PreCheckFunc, mempool.PostCheckFunc, bool) error); ok {
-		r0 = returnFunc(ctx, blockHeight, blockTxs, txResults, newPreFn, newPostFn, recheck)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, types.Txs, []*types0.ExecTxResult, mempool.PreCheckFunc, mempool.PostCheckFunc, *types.ConsensusParams, bool) error); ok {
+		r0 = returnFunc(ctx, blockHeight, blockTxs, txResults, newPreFn, newPostFn, newParams, recheck)
 	} else {
 		r0 = ret.Error(0)
 	}
@@ -680,12 +737,13 @@ type Mempool_Update_Call struct {
 //   - txResults []*types0.ExecTxResult
 //   - newPreFn mempool.PreCheckFunc
 //   - newPostFn mempool.PostCheckFunc
+//   - newParams *types.ConsensusParams
 //   - recheck bool
-func (_e *Mempool_Expecter) Update(ctx any, blockHeight any, blockTxs any, txResults any, newPreFn any, newPostFn any, recheck any) *Mempool_Update_Call {
-	return &Mempool_Update_Call{Call: _e.mock.On("Update", ctx, blockHeight, blockTxs, txResults, newPreFn, newPostFn, recheck)}
+func (_e *Mempool_Expecter) Update(ctx any, blockHeight any, blockTxs any, txResults any, newPreFn any, newPostFn any, newParams any, recheck any) *Mempool_Update_Call {
+	return &Mempool_Update_Call{Call: _e.mock.On("Update", ctx, blockHeight, blockTxs, txResults, newPreFn, newPostFn, newParams, recheck)}
 }
 
-func (_c *Mempool_Update_Call) Run(run func(ctx context.Context, blockHeight int64, blockTxs types.Txs, txResults []*types0.ExecTxResult, newPreFn mempool.PreCheckFunc, newPostFn mempool.PostCheckFunc, recheck bool)) *Mempool_Update_Call {
+func (_c *Mempool_Update_Call) Run(run func(ctx context.Context, blockHeight int64, blockTxs types.Txs, txResults []*types0.ExecTxResult, newPreFn mempool.PreCheckFunc, newPostFn mempool.PostCheckFunc, newParams *types.ConsensusParams, recheck bool)) *Mempool_Update_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -711,9 +769,13 @@ func (_c *Mempool_Update_Call) Run(run func(ctx context.Context, blockHeight int
 		if args[5] != nil {
 			arg5 = args[5].(mempool.PostCheckFunc)
 		}
-		var arg6 bool
+		var arg6 *types.ConsensusParams
 		if args[6] != nil {
-			arg6 = args[6].(bool)
+			arg6 = args[6].(*types.ConsensusParams)
+		}
+		var arg7 bool
+		if args[7] != nil {
+			arg7 = args[7].(bool)
 		}
 		run(
 			arg0,
@@ -723,6 +785,7 @@ func (_c *Mempool_Update_Call) Run(run func(ctx context.Context, blockHeight int
 			arg4,
 			arg5,
 			arg6,
+			arg7,
 		)
 	})
 	return _c
@@ -733,7 +796,7 @@ func (_c *Mempool_Update_Call) Return(err error) *Mempool_Update_Call {
 	return _c
 }
 
-func (_c *Mempool_Update_Call) RunAndReturn(run func(ctx context.Context, blockHeight int64, blockTxs types.Txs, txResults []*types0.ExecTxResult, newPreFn mempool.PreCheckFunc, newPostFn mempool.PostCheckFunc, recheck bool) error) *Mempool_Update_Call {
+func (_c *Mempool_Update_Call) RunAndReturn(run func(ctx context.Context, blockHeight int64, blockTxs types.Txs, txResults []*types0.ExecTxResult, newPreFn mempool.PreCheckFunc, newPostFn mempool.PostCheckFunc, newParams *types.ConsensusParams, recheck bool) error) *Mempool_Update_Call {
 	_c.Call.Return(run)
 	return _c
 }
