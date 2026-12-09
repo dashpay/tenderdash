@@ -592,6 +592,9 @@ func TestValidateBlockConsensusHashesAcrossVersion3(t *testing.T) {
 		assert.ErrorContains(t,
 			blockExec.ValidateBlockWithRoundState(ctx, state, changes, block, types.VerifiedCommit{}),
 			"no consensus params hash rule")
+		block.AppHash = wrongHash
+		before := block.Header
 		assert.ErrorContains(t, changes.UpdateBlock(block), "no consensus params hash rule")
+		assert.Equal(t, before, block.Header, "a failed update leaves the block unchanged")
 	})
 }
