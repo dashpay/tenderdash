@@ -284,7 +284,6 @@ func buildChain(t *testing.T, params *tmtypes.ConsensusParams, size int64, opts 
 	genDoc, privVals := factory.RandGenesisDoc(1, params)
 	genesis, err := sm.MakeGenesisState(genDoc)
 	require.NoError(t, err)
-	genesis.Version.Consensus.App = kvstore.ProtocolVersion
 	proposer, validator := newChainNode(t, genesis, opts...), newChainNode(t, genesis, opts...)
 
 	states := make([]sm.State, 0, size)
