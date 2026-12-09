@@ -210,6 +210,10 @@ func (b *Block) MakePartSet(partSize uint32) (*PartSet, error) {
 
 // HashesTo is a convenience function that checks if a block hashes to the given argument.
 // Returns false if the block is nil or the hash is empty.
+//
+// A match does not establish that it is the same block: the header hash omits
+// CoreChainLockedHeight and fields outside the header, such as CoreChainLock.
+// To identify a block, compare BlockID(parts) with BlockID.Equals.
 func (b *Block) HashesTo(hash []byte) bool {
 	if len(hash) == 0 {
 		return false
@@ -564,6 +568,11 @@ func (h *Header) StateID() tmproto.StateID {
 // Returns nil if ValidatorHash is missing,
 // since a Header is not valid unless there is
 // a ValidatorsHash (corresponding to the validator set).
+//
+// The hash identifies neither the header nor the block: CoreChainLockedHeight
+// encodes to an empty leaf, and the block body outside the header commitments
+// (such as CoreChainLock) is not covered. Compare headers with Equals and
+// blocks with BlockID.Equals, whose StateID and PartSetHeader cover the rest.
 func (h *Header) Hash() tmbytes.HexBytes {
 	if h == nil || len(h.ValidatorsHash) == 0 {
 		return nil
