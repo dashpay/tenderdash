@@ -273,3 +273,50 @@ func mustPartProto(t *testing.T) *tmproto.Part {
 	require.NoError(t, err)
 	return pb
 }
+
+// malformedWitnessFields are encodings of block field 6 that do not decode as
+// a witness part set header.
+var malformedWitnessFields = map[string][]byte{
+	"varint":           {0x30, 0x01},
+	"nested wire type": {0x32, 0x02, 0x0a, 0x00},
+}
+
+// withRawField returns the parts of block's encoding followed by field.
+func withRawField(t *testing.T, block *types.Block, field []byte) *types.PartSet {
+	t.Helper()
+	pb, err := block.ToProto()
+	require.NoError(t, err)
+	bz, err := proto.Marshal(pb)
+	require.NoError(t, err)
+	return types.NewPartSetFromData(append(bz, field...), types.BlockPartSizeBytes)
+}
+
+// Before CONSENSUS_VERSION_3 a block's field 6 is skipped unparsed, as earlier
+// releases skip it: one that does not decode as a witness part set header
+// leaves the block valid, with the block ID of its received parts.
+func TestMalformedWitnessFieldIgnoredBeforeActivation(t *testing.T) {
+	for name, field := range malformedWitnessFields {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			cs, vs2, _ := newPreActivationState(ctx, t)
+			stateData := cs.GetStateData()
+			height, round := stateData.Height, int32(1)
+			voteCh := subscribe(ctx, t, cs.eventBus, types.EventQueryVote)
+
+			_, block, _ := proposeAs(ctx, t, cs, vs2, round, nil)
+			parts := withRawField(t, block, field)
+			proposal := types.NewProposal(block.Height, block.CoreChainLockedHeight, round, -1, block.BlockID(parts), block.Time)
+			signProposalAs(ctx, t, cs, vs2, proposal)
+
+			require.NoError(t, cs.SetProposalAndBlock(ctx, proposal, parts, "peer"))
+			startTestRound(ctx, cs, height, round)
+			ensurePrevoteMatch(t, voteCh, height, round, block.Hash())
+
+			got := cs.GetStateData()
+			require.NotNil(t, got.ProposalBlock)
+			require.Nil(t, got.ProposalBlock.WitnessPartSetHeader)
+			require.True(t, got.ProposalBlock.BlockID(got.ProposalBlockParts).Equals(proposal.BlockID))
+		})
+	}
+}
