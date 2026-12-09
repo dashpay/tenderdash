@@ -109,7 +109,7 @@ func (e *blockApplier) ApplyBytes(ctx context.Context, blockBytes []byte, commit
 	defer func() { e.lastDone = time.Now() }()
 
 	start := time.Now()
-	block, err := decodeBlock(blockBytes)
+	block, err := decodeBlockAt(blockBytes, e.state.ConsensusParams.Version.SegregatedWitnessEnabled())
 	decodeTime := e.observeSince("decode", start)
 	if err != nil {
 		return err
