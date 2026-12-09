@@ -230,6 +230,7 @@ func (p *byzantinePrevoter) Do(ctx context.Context, stateData *StateData) error 
 	uncommittedState, err := p.blockExec.ProcessProposal(
 		ctx,
 		stateData.ProposalBlock,
+		sm.BlockWitnesses{},
 		stateData.Round,
 		stateData.state,
 		true,

@@ -723,3 +723,42 @@ func TestTxMempool_WitnessRulesSourceError(t *testing.T) {
 	assert.Zero(t, app.calls())
 	requireNoTrace(t, txmp, tx)
 }
+
+// Reaping stays within the witness budget, counting every reaped transaction as
+// an entry of the sidecar once one of them has a witness.
+func TestTxMempool_ReapWithinWitnessBudget(t *testing.T) {
+	w1, w2 := bytes.Repeat([]byte{1}, 100), bytes.Repeat([]byte{2}, 100)
+	plain, e1, e2 := types.Tx("plain=1"), envelope(w1, "one"), envelope(w2, "two")
+	entry := types.WitnessEntrySize(w1)
+	const emptyEntry = 2
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	txmp, _ := setupWitness(ctx, t, segwitParams(1000), true)
+	_, err := submit(ctx, txmp, plain, TxInfo{})
+	require.NoError(t, err)
+	for _, pair := range []struct {
+		tx      types.Tx
+		witness []byte
+	}{{e1, w1}, {e2, w2}} {
+		_, err := submitPair(ctx, txmp, pair.tx, pair.witness)
+		require.NoError(t, err)
+	}
+
+	testCases := []struct {
+		budget        int64
+		wantTxs       types.Txs
+		wantWitnesses types.WitnessData
+	}{
+		{-1, types.Txs{plain, e1, e2}, types.WitnessData{nil, w1, w2}},
+		{emptyEntry + 2*entry, types.Txs{plain, e1, e2}, types.WitnessData{nil, w1, w2}},
+		{emptyEntry + 2*entry - 1, types.Txs{plain, e1}, types.WitnessData{nil, w1}},
+		{emptyEntry + entry - 1, types.Txs{plain}, nil},
+		{0, types.Txs{plain}, nil},
+	}
+	for _, tc := range testCases {
+		txs, witnesses := txmp.ReapMaxBytesMaxGas(-1, -1, tc.budget)
+		assert.Equal(t, tc.wantTxs, txs, "budget %d", tc.budget)
+		assert.Equal(t, tc.wantWitnesses, witnesses, "budget %d", tc.budget)
+	}
+}

@@ -463,30 +463,44 @@ func (txmp *TxMempool) allEntriesSorted() []*WrappedTx {
 }
 
 // ReapMaxBytesMaxGas returns a slice of valid transactions that fit within the
-// size and gas constraints. The results are ordered by nonincreasing priority,
-// with ties broken by increasing order of arrival.  Reaping transactions does
-// not remove them from the mempool.
+// size and gas constraints, and their witnesses, which fit in maxWitnessBytes
+// as the entries of a sidecar. The results are ordered by nonincreasing
+// priority, with ties broken by increasing order of arrival.  Reaping
+// transactions does not remove them from the mempool.
 //
 // If maxBytes < 0, no limit is set on the total size in bytes.
 // If maxGas < 0, no limit is set on the total gas cost.
+// If maxWitnessBytes < 0, no limit is set on the size of the sidecar.
 //
 // If the mempool is empty or has no transactions fitting within the given
-// constraints, the result will also be empty.
-func (txmp *TxMempool) ReapMaxBytesMaxGas(maxBytes, maxGas int64) types.Txs {
-	var totalGas, totalBytes int64
+// constraints, the result will also be empty. The witnesses are nil when no
+// reaped transaction has one, and otherwise one entry per transaction.
+func (txmp *TxMempool) ReapMaxBytesMaxGas(maxBytes, maxGas, maxWitnessBytes int64) (types.Txs, types.WitnessData) {
+	var totalGas, totalBytes, sidecarBytes int64
+	hasWitness := false
 
-	var keep []types.Tx //nolint:prealloc
+	var keep []types.Tx
+	var witnesses types.WitnessData
 	for _, w := range txmp.allEntriesSorted() {
 		// N.B. When computing byte size, we need to include the overhead for
 		// encoding as protobuf to send to the application.
 		totalGas += w.gasWanted
 		totalBytes += types.ComputeProtoSizeForTxs([]types.Tx{w.tx})
-		if (maxGas >= 0 && totalGas > maxGas) || (maxBytes >= 0 && totalBytes > maxBytes) {
+		// A sidecar has an entry for every transaction, empty ones included.
+		sidecarBytes += types.WitnessEntrySize(w.witness)
+		withWitness := hasWitness || len(w.witness) != 0
+		if (maxGas >= 0 && totalGas > maxGas) || (maxBytes >= 0 && totalBytes > maxBytes) ||
+			(maxWitnessBytes >= 0 && withWitness && sidecarBytes > maxWitnessBytes) {
 			break
 		}
+		hasWitness = withWitness
 		keep = append(keep, w.tx)
+		witnesses = append(witnesses, w.witness)
 	}
-	return keep
+	if !hasWitness {
+		return keep, nil
+	}
+	return keep, witnesses
 }
 
 // TxsWaitChan returns a channel that is closed when there is at least one

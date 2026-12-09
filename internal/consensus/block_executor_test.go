@@ -127,7 +127,7 @@ func (suite *BlockExecutorTestSuite) TestCreate() {
 						suite.blockExec.proposedAppVersion,
 					).
 					Once().
-					Return(tc.wantBlock, tc.wantCRS, nil)
+					Return(tc.wantBlock, (*types.PartSet)(nil), tc.wantCRS, nil)
 			}
 			actualBlock, err := suite.blockExec.create(ctx, &stateData.RoundState, tc.round)
 			require.NoError(suite.T(), err)
@@ -223,6 +223,7 @@ func (suite *BlockExecutorTestSuite) TestProcess() {
 					"ProcessProposal",
 					mock.Anything,
 					stateData.ProposalBlock,
+					sm.BlockWitnesses{},
 					round,
 					stateData.state,
 					true,
@@ -244,8 +245,8 @@ func (suite *BlockExecutorTestSuite) TestConcurrentCommittedStateUpdate() {
 	block := &types.Block{Header: types.Header{Height: 1}}
 	suite.mockBlockExec.On("CreateProposalBlock", mock.Anything, int64(1), int32(0),
 		state, mock.Anything, mock.Anything, uint64(0)).
-		Return(block, sm.CurrentRoundState{}, nil)
-	suite.mockBlockExec.On("ProcessProposal", mock.Anything, block, int32(0),
+		Return(block, (*types.PartSet)(nil), sm.CurrentRoundState{}, nil)
+	suite.mockBlockExec.On("ProcessProposal", mock.Anything, block, mock.Anything, int32(0),
 		state, true, types.VerifiedCommit{}).
 		Return(sm.CurrentRoundState{}, nil)
 
@@ -276,7 +277,7 @@ func (suite *BlockExecutorTestSuite) TestConcurrentCommittedStateUpdate() {
 }
 
 func (suite *BlockExecutorTestSuite) TestProcessExactBlock() {
-	for _, kind := range []string{"different hash", "same hash", "different parts"} {
+	for _, kind := range []string{"different hash", "same hash", "different parts", "different sidecar"} {
 		suite.Run(kind, func() {
 			ctx := context.Background()
 			block := &types.Block{Header: types.Header{Height: 1, ValidatorsHash: []byte("validators")}, LastCommit: &types.Commit{}}
@@ -284,7 +285,7 @@ func (suite *BlockExecutorTestSuite) TestProcessExactBlock() {
 			suite.Require().NoError(err)
 			rs := cstypes.RoundState{Height: 1, ProposalBlock: block, ProposalBlockParts: parts}
 			crs := sm.CurrentRoundState{Base: sm.State{InitialHeight: 1}, Params: sm.RoundParams{Source: sm.ProcessProposalSource}}
-			suite.mockBlockExec.On("ProcessProposal", ctx, block, int32(0), sm.State{}, true, types.VerifiedCommit{}).Once().Return(crs, nil)
+			suite.mockBlockExec.On("ProcessProposal", ctx, block, mock.Anything, int32(0), sm.State{}, true, types.VerifiedCommit{}).Once().Return(crs, nil)
 			suite.Require().NoError(suite.blockExec.ensureProcess(ctx, &rs, 0))
 			suite.Require().True(processedFor(&rs, 0))
 			suite.Require().NoError(suite.blockExec.ensureProcess(ctx, &rs, 0), "unchanged block and round reuse the result")
@@ -298,15 +299,32 @@ func (suite *BlockExecutorTestSuite) TestProcessExactBlock() {
 				replacement.CoreChainLockedHeight++
 			case "different parts":
 				partSize = 16
+			case "different sidecar":
+				replacement.WitnessPartSetHeader = &types.PartSetHeader{Total: 1, Hash: make([]byte, 32)}
 			}
 			replacementParts, err := replacement.MakePartSet(partSize)
 			suite.Require().NoError(err)
 			suite.Require().False(block.BlockID(parts).Equals(replacement.BlockID(replacementParts)))
 			rs.ProposalBlock, rs.ProposalBlockParts = replacement, replacementParts
 			suite.Require().False(processedFor(&rs, 0), "equal execution outputs do not identify the processed proposal")
-			suite.mockBlockExec.On("ProcessProposal", ctx, replacement, int32(0), sm.State{}, true, types.VerifiedCommit{}).Once().Return(crs, nil)
+			suite.mockBlockExec.On("ProcessProposal", ctx, replacement, mock.Anything, int32(0), sm.State{}, true, types.VerifiedCommit{}).Once().Return(crs, nil)
 			suite.Require().NoError(suite.blockExec.ensureProcess(ctx, &rs, 0))
 			suite.Require().True(processedFor(&rs, 0))
 		})
 	}
+}
+
+// A result reached with witnesses omitted never counts as processed: consensus
+// supplies the witnesses.
+func (suite *BlockExecutorTestSuite) TestProcessedForRefusesOmittedWitnesses() {
+	block := &types.Block{Header: types.Header{Height: 1, ValidatorsHash: []byte("validators")}, LastCommit: &types.Commit{}}
+	parts, err := block.MakePartSet(types.BlockPartSizeBytes)
+	suite.Require().NoError(err)
+	rs := cstypes.RoundState{Height: 1, ProposalBlock: block, ProposalBlockParts: parts,
+		ProcessedBlockID: block.BlockID(parts),
+		CurrentRoundState: sm.CurrentRoundState{Base: sm.State{InitialHeight: 1},
+			Params: sm.RoundParams{Source: sm.ProcessProposalSource}}}
+	suite.Require().True(processedFor(&rs, 0))
+	rs.WitnessesOmitted = true
+	suite.Require().False(processedFor(&rs, 0))
 }
