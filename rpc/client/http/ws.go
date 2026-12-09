@@ -324,7 +324,7 @@ func (w *wsEvents) unsubscribeOrphan(ctx context.Context, query string) {
 func (w *wsEvents) unsubscribeOrphanQuery(ctx context.Context, query string) error {
 	canonical, err := canonicalQuery(query)
 	if err != nil {
-		// The server can interpret an invalid query as an unsubscribe-all.
+		// The server never subscribed it, and can treat it as an unsubscribe-all.
 		w.Logger.Debug("skipping orphan cleanup for an invalid query", "query", query, "err", err)
 		return nil
 	}
@@ -347,7 +347,14 @@ func (w *wsEvents) unsubscribeOrphanQuery(ctx context.Context, query string) err
 	return w.ws.Unsubscribe(ctx, query)
 }
 
+// maxQueryLength mirrors the node, which rejects longer queries before parsing.
+const maxQueryLength = 512
+
+// canonicalQuery returns the node's key for a query it accepts.
 func canonicalQuery(query string) (string, error) {
+	if len(query) > maxQueryLength {
+		return "", errors.New("maximum query length exceeded")
+	}
 	q, err := tmquery.New(query)
 	if err != nil {
 		return "", err

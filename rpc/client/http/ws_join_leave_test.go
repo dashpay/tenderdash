@@ -69,7 +69,8 @@ func (u *orderedUpstream) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		}
 		switch req.Method {
 		case "subscribe":
-			if valid {
+			// The node rejects a query over 512 bytes before parsing it.
+			if valid && len(params.Query) <= 512 {
 				u.subscribed[key] = true
 			}
 		case "unsubscribe":
@@ -326,4 +327,18 @@ func TestOrphanCleanupPreservesLiveQuery(t *testing.T) {
 			require.NotContains(t, reqs, "unsubscribe "+tc.forgotten)
 		})
 	}
+}
+
+// A forgotten query must be unsubscribed even if an equivalent spelling the node
+// rejects for its length is still subscribed locally.
+func TestOrphanCleanupIgnoresOverlongQuery(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	const forgotten = "tm.event = 'NewBlock'"
+	overlong := forgotten + strings.Repeat(" ", 512)
+	w, upstream, resubscribed, release := forgetDuringResubscribe(ctx, t, forgotten, overlong)
+	release()
+	reqs, state := settleResubscribe(ctx, t, w, upstream, resubscribed)
+	require.Contains(t, reqs, "unsubscribe "+forgotten)
+	require.False(t, state[forgotten], "the forgotten query stayed subscribed upstream; requests: %q", reqs)
 }
