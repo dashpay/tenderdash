@@ -136,9 +136,11 @@ and gossips (`Txs.witnesses`) with its transaction. Witnesses are refused until
 the consensus parameters enable segregated witness (consensus version 3 with a
 positive `block.max_witness_bytes`); until then no new field is sent to the
 application or to peers. Pairs refused before `CheckTx` get their own JSON-RPC
-errors: -32007, "Tx malformed", for a witness that does not match its
-envelope; -32008, "Witnesses forbidden", while witnesses are forbidden; and
--32001, "Tx too large", for a witness above `block.max_witness_bytes`.
+errors, before any duplicate answer: -32007, "Tx malformed", for a pair that is
+not well formed, including, from consensus version 3, a transaction that starts
+with the byte `0xff` and has no witness; -32008, "Witnesses forbidden", for a
+witness while witnesses are forbidden; and -32001, "Tx too large", for a
+witness above `block.max_witness_bytes`. In the mempool,
 `mempool.max-tx-bytes` limits a transaction and its witness together.
 
 A copy of a transaction that `CheckTx` accepted while another copy was
