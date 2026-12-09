@@ -188,6 +188,7 @@ func TestPrimaryResponsesMustMatchTheTrustedBlockCompletely(t *testing.T) {
 		"trusted block":                  {block: block, blockID: trusted.Commit.BlockID},
 		"other core chain locked height": {block: twin, blockID: twin.BlockID(nil), wantBlockErr: true, wantHeaderErr: true},
 		"other part set header":          {block: block, blockID: otherParts, wantBlockErr: true},
+		"other header, trusted blockID":  {block: twin, blockID: trusted.Commit.BlockID, wantBlockErr: true, wantHeaderErr: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			ctx := context.Background()
