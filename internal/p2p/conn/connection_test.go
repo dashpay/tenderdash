@@ -340,41 +340,73 @@ func TestMConnectionStopWhileSendingReportsNoError(t *testing.T) {
 }
 
 func TestMConnectionStopDuringBlockedWriteReportsNoError(t *testing.T) {
-	server, client := net.Pipe()
-	t.Cleanup(closeAll(t, client, server))
-
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	var logs syncBuffer
-	logger, err := log.NewLogger(log.LogLevelError, &logs)
-	require.NoError(t, err)
-
-	cfg := DefaultMConnConfig()
-	cfg.PingInterval = time.Minute
-	cfg.FlushThrottle = time.Minute
-	var reported atomic.Value
-	chDescs := []*ChannelDescriptor{{ID: 0x01, Priority: 1, SendQueueCapacity: 1}}
-	writing := make(chan struct{})
-	conn := &notifyingWriteConn{Conn: client, writing: writing}
-	mconn := NewMConnection(logger, conn, chDescs,
-		func(context.Context, ChannelID, []byte) {},
-		func(_ context.Context, r interface{}) { reported.Store(r) }, cfg)
-	require.NoError(t, mconn.Start(ctx))
-
-	// The peer does not read, so the packet write blocks once the write buffer is full.
-	require.True(t, mconn.Send(0x01, make([]byte, minWriteBufferSize+4096)))
-	select {
-	case <-writing:
-	case <-time.After(time.Second):
-		t.Fatal("the packet was not written to the connection")
+	testCases := []struct {
+		name string
+		// message, when set, is sent once the connection starts.
+		message       []byte
+		pingInterval  time.Duration
+		flushThrottle time.Duration
+	}{
+		{
+			// The packet write blocks once the write buffer is full.
+			name:          "packet write",
+			message:       make([]byte, minWriteBufferSize+4096),
+			pingInterval:  time.Minute,
+			flushThrottle: time.Minute,
+		},
+		{
+			name:          "flush timer",
+			message:       []byte("ping"),
+			pingInterval:  time.Minute,
+			flushThrottle: 10 * time.Millisecond,
+		},
+		{
+			name:          "ping",
+			pingInterval:  10 * time.Millisecond,
+			flushThrottle: time.Minute,
+		},
 	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			server, client := net.Pipe()
+			t.Cleanup(closeAll(t, client, server))
 
-	mconn.Stop()
-	mconn.Wait()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
 
-	require.Nil(t, reported.Load())
-	require.Empty(t, logs.String())
+			var logs syncBuffer
+			logger, err := log.NewLogger(log.LogLevelError, &logs)
+			require.NoError(t, err)
+
+			cfg := DefaultMConnConfig()
+			cfg.PingInterval = tc.pingInterval
+			cfg.FlushThrottle = tc.flushThrottle
+			var reported atomic.Value
+			chDescs := []*ChannelDescriptor{{ID: 0x01, Priority: 1, SendQueueCapacity: 1}}
+			writing := make(chan struct{})
+			conn := &notifyingWriteConn{Conn: client, writing: writing}
+			mconn := NewMConnection(logger, conn, chDescs,
+				func(context.Context, ChannelID, []byte) {},
+				func(_ context.Context, r interface{}) { reported.Store(r) }, cfg)
+			require.NoError(t, mconn.Start(ctx))
+
+			// The peer does not read, so the first socket write blocks.
+			if tc.message != nil {
+				require.True(t, mconn.Send(0x01, tc.message))
+			}
+			select {
+			case <-writing:
+			case <-time.After(time.Second):
+				t.Fatal("nothing was written to the connection")
+			}
+
+			mconn.Stop()
+			mconn.Wait()
+
+			require.Nil(t, reported.Load())
+			require.Empty(t, logs.String())
+		})
+	}
 }
 
 // notifyingWriteConn closes writing on the first write to the connection.
