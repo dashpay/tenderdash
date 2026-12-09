@@ -268,6 +268,22 @@ func TestReactorWitnessPeerState(t *testing.T) {
 		require.True(t, ps.GetRoundState().WitnessParts.GetIndex(1))
 		require.Equal(t, 1.0, counter.value)
 	})
+	t.Run("a catch-up part for this node's height is taken, a lower height's dropped", func(t *testing.T) {
+		r, _, cs := newWitnessReactor(ctx, t)
+		counter := &recordingCounter{}
+		r.Metrics.WitnessParts = counter
+		stateData := cs.GetStateData()
+		part, err := witness.GetPart(0).ToProto()
+		require.NoError(t, err)
+		// A peer ahead serves the height this node is on, under the round the
+		// block was committed in.
+		for _, h := range []int64{stateData.Height, stateData.Height - 1} {
+			envelope := &p2p.Envelope{From: "peer", ChannelID: p2p.ConsensusDataChannel,
+				Message: &tmcons.WitnessPart{Height: h, Round: stateData.Round + 3, Part: *part}}
+			require.NoError(t, r.handleMessage(ctx, envelope, channelBundle{}), "height %d", h)
+		}
+		require.Equal(t, 1.0, counter.value, "only the part for this node's height reaches the data handler")
+	})
 	t.Run("a received proposal names a sidecar only within its bounds", func(t *testing.T) {
 		for name, header := range map[string]*types.PartSetHeader{
 			"within":        headerPtr(witness.Header()),
