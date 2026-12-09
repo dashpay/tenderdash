@@ -17,9 +17,11 @@ import (
 
 func h32(b byte) []byte { return bytes.Repeat([]byte{b}, 32) }
 
-// fixedBlock returns a deterministic block at height with the given transactions,
-// its part set and a seen commit for it.
-func fixedBlock(t *testing.T, height int64, txs ...types.Tx) (*types.Block, *types.PartSet, *types.Commit) {
+// fixedBlock returns a deterministic block at height with the given witness
+// commitment and transactions, its part set and a seen commit for it.
+func fixedBlock(
+	t *testing.T, height int64, witnessHeader *types.PartSetHeader, txs ...types.Tx,
+) (*types.Block, *types.PartSet, *types.Commit) {
 	t.Helper()
 	lastBlockID := types.BlockID{
 		Hash:          h32(0x11),
@@ -42,7 +44,8 @@ func fixedBlock(t *testing.T, height int64, txs ...types.Tx) (*types.Block, *typ
 			ResultsHash:           h32(0x26),
 			ProposerProTxHash:     h32(0x27),
 		},
-		Data: types.Data{Txs: txs},
+		Data:                 types.Data{Txs: txs},
+		WitnessPartSetHeader: witnessHeader,
 		LastCommit: &types.Commit{
 			Height:                  height - 1,
 			BlockID:                 lastBlockID,
@@ -86,7 +89,7 @@ func TestBlockStoreFormatUnchanged(t *testing.T) {
 	bs := NewBlockStore(db)
 	blocks := make([]*types.Block, 0, 2)
 	for h := int64(1); h <= 2; h++ {
-		block, parts, seen := fixedBlock(t, h, types.Tx("plain"), types.Tx("other"))
+		block, parts, seen := fixedBlock(t, h, nil, types.Tx("plain"), types.Tx("other"))
 		bs.SaveBlock(block, parts, seen)
 		blocks = append(blocks, block)
 	}

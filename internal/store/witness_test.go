@@ -1,0 +1,325 @@
+package store
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"errors"
+	"testing"
+
+	"github.com/stretchr/testify/require"
+
+	dbm "github.com/dashpay/tenderdash/libs/db"
+	"github.com/dashpay/tenderdash/types"
+)
+
+// testSidecar returns a block's transactions, one of them an envelope, and
+// their sidecar, which spans two parts.
+func testSidecar(t *testing.T, seed byte) (types.Txs, []byte, *types.PartSet) {
+	t.Helper()
+	witness := bytes.Repeat([]byte{seed}, int(types.BlockPartSizeBytes)+100)
+	hash := sha256.Sum256(witness)
+	envelope := append(append([]byte{types.EnvelopeMarker, types.EnvelopeVersion1}, hash[:]...), "body"...)
+	txs := types.Txs{envelope, types.Tx("plain")}
+	sidecar := types.WitnessData{witness, nil}.Encode()
+	parts, err := types.MakeWitnessPartSet(sidecar)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, parts.Total())
+	return txs, sidecar, parts
+}
+
+// witnessBlock returns a block at height that commits to a sidecar, its parts,
+// its seen commit, the sidecar parts and the sidecar bytes.
+func witnessBlock(t *testing.T, height int64) (*types.Block, *types.PartSet, *types.Commit, *types.PartSet, []byte) {
+	t.Helper()
+	txs, sidecar, witnessParts := testSidecar(t, byte(height))
+	header := witnessParts.Header()
+	block, parts, seen := fixedBlock(t, height, &header, txs...)
+	return block, parts, seen, witnessParts, sidecar
+}
+
+func TestSaveBlockWithWitnessRoundTrip(t *testing.T) {
+	db := dbm.NewMemDB()
+	bs := NewBlockStore(db)
+
+	// A block without a witness commitment is stored exactly as SaveBlock stores it.
+	plain, plainParts, plainSeen := fixedBlock(t, 1, nil, types.Tx("plain"))
+	require.NoError(t, bs.SaveBlockWithWitness(plain, plainParts, plainSeen, nil, WitnessStatusNone))
+	legacyDB := dbm.NewMemDB()
+	NewBlockStore(legacyDB).SaveBlock(plain, plainParts, plainSeen)
+	require.Equal(t, dbDigest(t, legacyDB), dbDigest(t, db))
+
+	validated, parts2, seen2, witnessParts2, sidecar2 := witnessBlock(t, 2)
+	require.NoError(t, bs.SaveBlockWithWitness(validated, parts2, seen2, witnessParts2, WitnessStatusValidated))
+	omitted, parts3, seen3, _, _ := witnessBlock(t, 3)
+	require.NoError(t, bs.SaveBlockWithWitness(omitted, parts3, seen3, nil, WitnessStatusOmitted))
+	omittedHeld, parts4, seen4, witnessParts4, sidecar4 := witnessBlock(t, 4)
+	require.NoError(t, bs.SaveBlockWithWitness(omittedHeld, parts4, seen4, witnessParts4, WitnessStatusOmitted))
+
+	// A restarted node reads the same store.
+	for _, store := range []*BlockStore{bs, NewBlockStore(db)} {
+		require.EqualValues(t, 4, store.Height())
+
+		require.Equal(t, WitnessStatusNone, store.LoadWitnessStatus(1))
+		require.Nil(t, store.LoadWitnessData(1))
+		require.Nil(t, store.LoadWitnessPart(1, 0))
+
+		require.Equal(t, WitnessStatusValidated, store.LoadWitnessStatus(2))
+		require.Equal(t, sidecar2, store.LoadWitnessData(2))
+		for i := 0; i < int(witnessParts2.Total()); i++ {
+			part := store.LoadWitnessPart(2, i)
+			require.NotNil(t, part)
+			require.Equal(t, witnessParts2.GetPart(i).Bytes, part.Bytes)
+			require.NoError(t, types.VerifyWitnessPart(witnessParts2.Header(), part))
+		}
+		require.Nil(t, store.LoadWitnessPart(2, int(witnessParts2.Total())))
+		loaded := store.LoadBlock(2)
+		require.NotNil(t, loaded)
+		require.Equal(t, validated.Hash(), loaded.Hash())
+		require.Equal(t, witnessParts2.Header(), *loaded.WitnessPartSetHeader)
+
+		require.Equal(t, WitnessStatusOmitted, store.LoadWitnessStatus(3))
+		require.Nil(t, store.LoadWitnessData(3))
+		require.Nil(t, store.LoadWitnessPart(3, 0))
+
+		require.Equal(t, WitnessStatusOmitted, store.LoadWitnessStatus(4))
+		require.Equal(t, sidecar4, store.LoadWitnessData(4))
+
+		require.Equal(t, WitnessStatusNone, store.LoadWitnessStatus(5))
+		require.Nil(t, store.LoadWitnessData(5))
+	}
+}
+
+func TestSaveBlockWithWitnessRejects(t *testing.T) {
+	block, parts, seen, witnessParts, _ := witnessBlock(t, 2)
+	_, _, otherParts := testSidecar(t, 0x77)
+	plain, plainParts, plainSeen := fixedBlock(t, 2, nil, types.Tx("plain"))
+
+	testCases := []struct {
+		name         string
+		block        *types.Block
+		blockParts   *types.PartSet
+		seen         *types.Commit
+		witnessParts *types.PartSet
+		status       WitnessStatus
+	}{
+		{"nil block", nil, parts, seen, witnessParts, WitnessStatusValidated},
+		{"sidecar of a block without a witness commitment", plain, plainParts, plainSeen, witnessParts, WitnessStatusNone},
+		{"status of a block without a witness commitment", plain, plainParts, plainSeen, nil, WitnessStatusOmitted},
+		{"no status for a block with a witness commitment", block, parts, seen, witnessParts, WitnessStatusNone},
+		{"unknown status", block, parts, seen, witnessParts, WitnessStatus(7)},
+		{"validated without the sidecar", block, parts, seen, nil, WitnessStatusValidated},
+		{"sidecar of another commitment", block, parts, seen, otherParts, WitnessStatusValidated},
+		{"incomplete sidecar", block, parts, seen, types.NewPartSetFromHeader(witnessParts.Header()), WitnessStatusValidated},
+		{"incomplete block", block, types.NewPartSetFromHeader(parts.Header()), seen, witnessParts, WitnessStatusValidated},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := dbm.NewMemDB()
+			bs := NewBlockStore(db)
+			first, firstParts, firstSeen := fixedBlock(t, 1, nil, types.Tx("first"))
+			bs.SaveBlock(first, firstParts, firstSeen)
+			before := dbDigest(t, db)
+
+			err := bs.SaveBlockWithWitness(tc.block, tc.blockParts, tc.seen, tc.witnessParts, tc.status)
+			require.Error(t, err)
+			require.Equal(t, before, dbDigest(t, db))
+		})
+	}
+}
+
+var errCrash = errors.New("crash before the write reached the disk")
+
+// crashingDB fails every batch write without applying it, as a crash before the
+// write reaches the disk does, and counts writes that bypass a batch.
+type crashingDB struct {
+	dbm.DB
+	crash        bool
+	directWrites int
+}
+
+type crashingBatch struct {
+	dbm.Batch
+	db *crashingDB
+}
+
+func (db *crashingDB) NewBatch() dbm.Batch { return &crashingBatch{Batch: db.DB.NewBatch(), db: db} }
+
+func (db *crashingDB) Set(key, value []byte) error {
+	db.directWrites++
+	return db.DB.Set(key, value)
+}
+
+func (db *crashingDB) SetSync(key, value []byte) error {
+	db.directWrites++
+	return db.DB.SetSync(key, value)
+}
+
+func (db *crashingDB) Delete(key []byte) error {
+	db.directWrites++
+	return db.DB.Delete(key)
+}
+
+func (db *crashingDB) DeleteSync(key []byte) error {
+	db.directWrites++
+	return db.DB.DeleteSync(key)
+}
+
+func (b *crashingBatch) Write() error {
+	if b.db.crash {
+		return errCrash
+	}
+	return b.Batch.Write()
+}
+
+func (b *crashingBatch) WriteSync() error {
+	if b.db.crash {
+		return errCrash
+	}
+	return b.Batch.WriteSync()
+}
+
+// TestSaveBlockWithWitnessIsAtomic checks that a crash during the save leaves
+// neither the block, nor its sidecar, nor its status, and that a completed save
+// leaves all three.
+func TestSaveBlockWithWitnessIsAtomic(t *testing.T) {
+	db := &crashingDB{DB: dbm.NewMemDB()}
+	bs := NewBlockStore(db)
+	first, firstParts, firstSeen := fixedBlock(t, 1, nil, types.Tx("first"))
+	require.NoError(t, bs.SaveBlockWithWitness(first, firstParts, firstSeen, nil, WitnessStatusNone))
+	before := dbDigest(t, db)
+
+	block, parts, seen, witnessParts, sidecar := witnessBlock(t, 2)
+	db.crash = true
+	require.ErrorIs(t, bs.SaveBlockWithWitness(block, parts, seen, witnessParts, WitnessStatusValidated), errCrash)
+	require.Zero(t, db.directWrites)
+
+	restarted := NewBlockStore(db.DB)
+	require.Equal(t, before, dbDigest(t, db))
+	require.EqualValues(t, 1, restarted.Height())
+	require.Nil(t, restarted.LoadBlockMeta(2))
+	require.Nil(t, restarted.LoadWitnessData(2))
+	require.Equal(t, WitnessStatusNone, restarted.LoadWitnessStatus(2))
+
+	db.crash = false
+	require.NoError(t, bs.SaveBlockWithWitness(block, parts, seen, witnessParts, WitnessStatusValidated))
+	require.Zero(t, db.directWrites)
+
+	restarted = NewBlockStore(db.DB)
+	require.EqualValues(t, 2, restarted.Height())
+	require.NotNil(t, restarted.LoadBlock(2))
+	require.Equal(t, sidecar, restarted.LoadWitnessData(2))
+	require.Equal(t, WitnessStatusValidated, restarted.LoadWitnessStatus(2))
+}
+
+func requireBases(t *testing.T, bs *BlockStore, witnessBase, validatedBase int64) {
+	t.Helper()
+	wb, ok := bs.WitnessBase()
+	require.True(t, ok, "witness base")
+	require.Equal(t, witnessBase, wb, "witness base")
+	vb, ok := bs.ValidatedBase()
+	require.True(t, ok, "validated base")
+	require.Equal(t, validatedBase, vb, "validated base")
+}
+
+// TestWitnessBases follows S "Storage and pruning": the bases count only full
+// blocks, rise above every gap and reach the latest height plus one.
+func TestWitnessBases(t *testing.T) {
+	db := dbm.NewMemDB()
+	bs := NewBlockStore(db)
+
+	_, ok := bs.WitnessBase()
+	require.False(t, ok)
+	_, ok = bs.ValidatedBase()
+	require.False(t, ok)
+
+	// Signed headers only, as state sync backfills them: no full block.
+	for h := int64(1); h <= 2; h++ {
+		block, _, seen := fixedBlock(t, h, nil, types.Tx("header"))
+		sh := &types.SignedHeader{Header: &block.Header, Commit: seen}
+		require.NoError(t, bs.SaveSignedHeader(sh, block.BlockID(nil)))
+	}
+	_, ok = bs.WitnessBase()
+	require.False(t, ok)
+	_, ok = bs.ValidatedBase()
+	require.False(t, ok)
+
+	savePlain := func(h int64) {
+		block, parts, seen := fixedBlock(t, h, nil, types.Tx("plain"))
+		require.NoError(t, bs.SaveBlockWithWitness(block, parts, seen, nil, WitnessStatusNone))
+	}
+	saveWitness := func(h int64, held bool, status WitnessStatus) {
+		block, parts, seen, witnessParts, _ := witnessBlock(t, h)
+		if !held {
+			witnessParts = nil
+		}
+		require.NoError(t, bs.SaveBlockWithWitness(block, parts, seen, witnessParts, status))
+	}
+
+	savePlain(3)
+	requireBases(t, bs, 3, 3)
+	saveWitness(4, true, WitnessStatusValidated)
+	requireBases(t, bs, 3, 3)
+	saveWitness(5, false, WitnessStatusOmitted)
+	requireBases(t, bs, 6, 6)
+	saveWitness(6, true, WitnessStatusValidated)
+	requireBases(t, bs, 6, 6)
+
+	// A block with a witness commitment saved without its sidecar and status.
+	block7, parts7, seen7, _, _ := witnessBlock(t, 7)
+	bs.SaveBlock(block7, parts7, seen7)
+	require.Equal(t, WitnessStatusNone, bs.LoadWitnessStatus(7))
+	require.Nil(t, bs.LoadWitnessData(7))
+	requireBases(t, bs, 8, 8)
+
+	saveWitness(8, true, WitnessStatusValidated)
+	requireBases(t, bs, 8, 8)
+	saveWitness(9, true, WitnessStatusOmitted)
+	requireBases(t, bs, 8, 10)
+	savePlain(10)
+	requireBases(t, bs, 8, 10)
+
+	// A restarted node reports the same bases.
+	requireBases(t, NewBlockStore(db), 8, 10)
+
+	// Pruning deletes the sidecars, statuses and gaps of pruned blocks.
+	_, err := bs.PruneBlocks(8)
+	require.NoError(t, err)
+	requireBases(t, bs, 8, 10)
+	for h := int64(1); h < 8; h++ {
+		require.Nil(t, bs.LoadWitnessData(h))
+		require.Equal(t, WitnessStatusNone, bs.LoadWitnessStatus(h))
+	}
+	requireNoWitnessKeys(t, db, 0, 8)
+
+	// Deleting blocks deletes their sidecars, statuses and gaps.
+	_, err = bs.DeleteBlock(10)
+	require.NoError(t, err)
+	_, err = bs.DeleteBlock(9)
+	require.NoError(t, err)
+	requireBases(t, bs, 8, 8)
+	requireNoWitnessKeys(t, db, 9, 11)
+
+	// A new block at a deleted height inherits nothing from the old one.
+	savePlain(9)
+	require.Equal(t, WitnessStatusNone, bs.LoadWitnessStatus(9))
+	require.Nil(t, bs.LoadWitnessData(9))
+	requireBases(t, bs, 8, 8)
+}
+
+// requireNoWitnessKeys checks that no witness key is stored for heights from
+// low up to, but not including, high.
+func requireNoWitnessKeys(t *testing.T, db dbm.DB, low, high int64) {
+	t.Helper()
+	ranges := [][2][]byte{
+		{witnessPartKey(low, 0), witnessPartKey(high, 0)},
+		{witnessStatusKey(low), witnessStatusKey(high)},
+		{witnessGapKey(prefixWitnessNotHeld, low), witnessGapKey(prefixWitnessNotHeld, high)},
+		{witnessGapKey(prefixWitnessNotValidated, low), witnessGapKey(prefixWitnessNotValidated, high)},
+	}
+	for _, r := range ranges {
+		iter, err := db.Iterator(r[0], r[1])
+		require.NoError(t, err)
+		require.False(t, iter.Valid(), "witness key %X left behind", r[0])
+		require.NoError(t, iter.Close())
+	}
+}
