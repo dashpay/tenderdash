@@ -483,7 +483,7 @@ func TestClientMethodCalls(t *testing.T) {
 
 				require.Equal(t, initMempoolSize+1, pool.Size())
 
-				txs := pool.ReapMaxTxs(len(tx))
+				txs, _ := pool.ReapMaxTxsWithWitnesses(len(tx))
 				require.EqualValues(t, tx, txs[0])
 				pool.Flush()
 			})

@@ -46,7 +46,7 @@ func TestTxMempool_InstallTimeWitnessCheckBeforeEviction(t *testing.T) {
 	var tooLarge types.ErrWitnessTooLarge
 	require.ErrorAs(t, <-done, &tooLarge)
 	requireNoTrace(t, txmp, tx)
-	assert.Equal(t, low, txmp.GetTxByHash(low.Key()), "the lower-priority transaction is not evicted")
+	assert.Equal(t, low, heldTx(txmp, low.Key()), "the lower-priority transaction is not evicted")
 	assert.Equal(t, int64(len(low)), txmp.SizeBytes())
 }
 
@@ -124,7 +124,7 @@ func TestTxMempool_FirstUpdateWithUnreadableSource(t *testing.T) {
 	applyParams(ctx, t, txmp, 1, segwitParams(1000), false)
 
 	assert.False(t, txmp.cache.Has(plain), "the cache is cleared")
-	assert.Equal(t, plain, txmp.GetTxByHash(plain.Key()))
+	assert.Equal(t, plain, heldTx(txmp, plain.Key()))
 	requireNoTrace(t, txmp, marked)
 
 	witness := []byte("signature")
