@@ -73,6 +73,12 @@ const (
 	// What the two bound together is
 	//
 	//	held <= maxPendingApplyBytes + maxOutstandingHeights * largest block accepted
+	//	        + maxSidecarBytes
+	//
+	// Sidecars count in the budget: held ones by their length, and one
+	// requested above the block to apply by a reservation of the largest
+	// sidecar in force, so they never take it past maxPendingApplyBytes. The
+	// last term is the sidecar of the block to apply, which is always requested.
 	//
 	// The last term is not the chain's configured maximum. The block sync
 	// channel accepts a message up to types.MaxBlockSizeBytes, 100 MiB,
@@ -165,12 +171,16 @@ type (
 		pendingToApply map[int64]BlockResponse
 
 		// pendingWitness holds served sidecars of heights not applied yet, and
-		// witnessInFlight the heights whose sidecar is being requested. segwit
-		// says CONSENSUS_VERSION_3 is in force at height, and therefore at every
-		// height above it. Guarded by mtx.
+		// witnessInFlight the heights whose sidecar is being requested, of which
+		// witnessReserved holds the bytes reserved in the backlog. segwit says
+		// CONSENSUS_VERSION_3 is in force at height, and therefore at every
+		// height above it; maxWitnessBytes is Block.MaxWitnessBytes in force at
+		// height. Guarded by mtx.
 		pendingWitness  map[int64]WitnessResponse
 		witnessInFlight map[int64]bool
+		witnessReserved map[int64]int
 		segwit          bool
+		maxWitnessBytes int64
 		// witnessWake wakes the witness request loop.
 		witnessWake chan struct{}
 		// lastUnavailableReport is when a missing sidecar was last reported. Used
@@ -178,11 +188,11 @@ type (
 		lastUnavailableReport time.Time
 		// rotator replaces peers while no peer holds a needed sidecar; may be nil.
 		rotator PeerRotator
-		// archivePeers are the peers listed in witness-archive-peers, and
-		// initialHeight the chain's initial height, which an archive peer's
-		// witness base is. Both are set before the synchronizer starts.
+		// archivePeers are the peers listed in witness-archive-peers, set before
+		// the synchronizer starts, and initialHeight the chain's initial height,
+		// which an archive peer's witness base is.
 		archivePeers  map[types.NodeID]bool
-		initialHeight int64
+		initialHeight atomic.Int64
 		// archiveWarned holds the witness base last reported for a listed peer
 		// whose witness base is not initialHeight. Guarded by mtx.
 		archiveWarned map[types.NodeID]int64
@@ -236,6 +246,7 @@ func NewSynchronizer(start int64, client client.BlockClient, blockExec *blockApp
 		pendingToApply:  map[int64]BlockResponse{},
 		pendingWitness:  map[int64]WitnessResponse{},
 		witnessInFlight: map[int64]bool{},
+		witnessReserved: map[int64]int{},
 		witnessWake:     make(chan struct{}, 1),
 		archiveWarned:   map[types.NodeID]int64{},
 		precision:       types.DefaultSynchronyParams().Precision,
@@ -282,8 +293,8 @@ func (s *Synchronizer) OnStart(ctx context.Context) error {
 		state := s.applier.State()
 		s.lastBlockTime = state.LastBlockTime
 		s.precision = state.ConsensusParams.Synchrony.SynchronyParamsOrDefaults().Precision
-		s.setSegwit(state.ConsensusParams.Version.SegregatedWitnessEnabled())
-		s.initialHeight = state.InitialHeight
+		s.initialHeight.Store(state.InitialHeight)
+		s.setWitnessParams(state.ConsensusParams)
 	}
 	s.ctx = ctx
 	applicationCtx, ok := ctx.Value(applicationContextKey{}).(context.Context)
@@ -474,6 +485,9 @@ func (s *Synchronizer) pendingBytesLocked() (pendingBytes int) {
 	}
 	for _, witness := range s.pendingWitness {
 		pendingBytes += len(witness.Witness)
+	}
+	for _, reserved := range s.witnessReserved {
+		pendingBytes += reserved
 	}
 	return pendingBytes
 }
@@ -884,7 +898,7 @@ func (s *Synchronizer) applyBlock(ctx context.Context) (BlockResponse, error) {
 		}
 		state := s.applier.State()
 		s.advance(state.LastBlockTime, state.ConsensusParams.Synchrony.SynchronyParamsOrDefaults().Precision)
-		s.setSegwit(state.ConsensusParams.Version.SegregatedWitnessEnabled())
+		s.setWitnessParams(state.ConsensusParams)
 		s.updateMonitor()
 	}
 }
@@ -1049,6 +1063,9 @@ type BlockResponse struct {
 	WitnessHeader *types.PartSetHeader
 	// sidecarNeeded says the applier verified the block and needs its sidecar.
 	sidecarNeeded bool
+	// prefetchRefused says a request for the sidecar before the block was
+	// verified brought none; it is requested again once sidecarNeeded is set.
+	prefetchRefused bool
 }
 
 func (r *BlockResponse) Validate() error {
