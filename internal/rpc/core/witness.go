@@ -28,19 +28,16 @@ type RPCWitness interface {
 // witnessesInForce reports whether the segregated witness rules apply, or may
 // apply, to the block at height. Pruning a block prunes the consensus params
 // of its height; the consensus version never decreases, so the version at the
-// lowest stored block bounds it then: below 3 there means below 3 at height,
-// and 3 or higher means the rules may have applied.
+// lowest stored block, or at the latest one if a later prune removed those
+// params, bounds it then: below 3 there means below 3 at height, and 3 or
+// higher means the rules may have applied.
 func (env *Environment) witnessesInForce(height int64) bool {
 	if env.StateStore == nil {
 		return false
 	}
 	params, err := env.StateStore.LoadConsensusParams(height)
-	if err != nil {
-		later := env.BlockStore.Base()
-		if later <= height {
-			later = env.BlockStore.Height()
-		}
-		if later > height {
+	for _, later := range []int64{env.BlockStore.Base(), env.BlockStore.Height()} {
+		if err != nil && later > height {
 			params, err = env.StateStore.LoadConsensusParams(later)
 		}
 	}
