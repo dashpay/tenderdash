@@ -261,16 +261,6 @@ func (b *Block) ValidateWitnessCommitment(params ConsensusParams) error {
 	return nil
 }
 
-// witnessPartSetHeaderFromProto copies a witness part set header without
-// validating it: presence is kept, and ValidateWitnessPartSetHeader checks it
-// under the consensus parameters of its height.
-func witnessPartSetHeaderFromProto(pb *tmproto.PartSetHeader) *PartSetHeader {
-	if pb == nil {
-		return nil
-	}
-	return &PartSetHeader{Total: pb.Total, Hash: pb.Hash}
-}
-
 // witnessPartSetHeaderToProto encodes a present witness part set header, a zero
 // one included; nil stays absent.
 func witnessPartSetHeaderToProto(psh *PartSetHeader) *tmproto.PartSetHeader {
