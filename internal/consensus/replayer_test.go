@@ -672,12 +672,26 @@ func TestBlockReplayerReplayAcrossVersion3Activation(t *testing.T) {
 		}
 		assert.Equal(t, wantVersion, current.Version.ConsensusVersion, "height %d", height)
 	}
+	// The legacy rule, computed here rather than through the hash dispatch.
+	legacyRule := func(params tmtypes.ConsensusParams) tmbytes.HexBytes {
+		timeouts := params.Timeout.TimeoutParamsOrDefaults()
+		bz, err := (&tmproto.HashedParams{
+			BlockMaxBytes:       params.Block.MaxBytes,
+			BlockMaxGas:         params.Block.MaxGas,
+			ConsensusVersion:    params.Version.ConsensusVersion,
+			ProposerHeartbeatNs: timeouts.ProposerHeartbeat.Nanoseconds(),
+			ProposerSilenceNs:   timeouts.ProposerSilence.Nanoseconds(),
+		}).Marshal()
+		require.NoError(t, err)
+		return crypto.Checksum(bz)
+	}
+	beforeH, err := validator.stateStore.LoadConsensusParams(activation - 1)
+	require.NoError(t, err)
 	atH, err := validator.stateStore.LoadConsensusParams(activation)
 	require.NoError(t, err)
-	legacyAtH := atH
-	legacyAtH.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_2)
-	assert.NotEqual(t, legacyAtH.HashConsensusParams(), validator.blockStore.LoadBlock(activation-1).NextConsensusHash,
-		"block H-1 commits the next params by the full hash")
+	blockBeforeH := validator.blockStore.LoadBlock(activation - 1)
+	assert.Equal(t, legacyRule(beforeH), blockBeforeH.ConsensusHash, "block H-1 commits its params by the legacy rule")
+	assert.NotEqual(t, legacyRule(atH), blockBeforeH.NextConsensusHash, "block H-1 commits the next params by the full hash")
 
 	final := states[chainSize-1]
 	stored, err := validator.stateStore.Load()
