@@ -52,6 +52,24 @@ and the block part.
 | round  | int32                                      | Round of voting to finalize the block. | 2            |
 | part   | [Part](../../core/data_structures.md#part) | A part of the block.                   | 3            |
 
+### WitnessPart
+
+WitnessPart is sent when gossiping a piece of a block's witness sidecar, under the
+segregated witness rules of `CONSENSUS_VERSION_3`. It travels on the DataChannel next
+to BlockPart: a node sends at most one witness part per gossip pass besides a block
+part, only for a sidecar the peer is known to collect and only for the height the peer
+announced. It serves the part from the proposal, valid or locked block of its round, or,
+for a peer at a committed height, from its block store. A node sends no WitnessPart
+before `CONSENSUS_VERSION_3`, and refuses one as unrecognized while the version at its
+own height is lower; from that version on, a part for a lower height than its own is
+dropped. As for block parts, the round of a witness part is not checked.
+
+| Name   | Type                                       | Description                            | Field Number |
+|--------|--------------------------------------------|----------------------------------------|--------------|
+| height | int64                                      | Height of corresponding block.         | 1            |
+| round  | int32                                      | Round of the corresponding proposal.   | 2            |
+| part   | [Part](../../core/data_structures.md#part) | A part of the sidecar.                 | 3            |
+
 ### NewRoundStep
 
 NewRoundStep is sent for every step transition during the core consensus algorithm execution.
@@ -82,13 +100,24 @@ above is followed by a NewValidBlock for the same height and round.
 See [valid-block bookkeeping](../../consensus/consensus-alternative-flows.md#valid-block-bookkeeping)
 and [commit handling](../../consensus/consensus-commit.md).
 
-| Name                  | Type                                                         | Description                            | Field Number |
-|-----------------------|--------------------------------------------------------------|----------------------------------------|--------------|
-| height                | int64                                                        | Height of corresponding block          | 1            |
-| round                 | int32                                                        | Round of voting to finalize the block. | 2            |
-| block_part_set_header | [PartSetHeader](../../core/data_structures.md#partsetheader) |                                        | 3            |
-| block_parts           | BitArray                                                     |                                        | 4            |
-| is_commit             | bool                                                         |                                        | 5            |
+| Name                    | Type                                                         | Description                                                                                                                  | Field Number |
+|-------------------------|--------------------------------------------------------------|------------------------------------------------------------------------------------------------------------------------------|--------------|
+| height                  | int64                                                        | Height of corresponding block                                                                                                | 1            |
+| round                   | int32                                                        | Round of voting to finalize the block.                                                                                       | 2            |
+| block_part_set_header   | [PartSetHeader](../../core/data_structures.md#partsetheader) |                                                                                                                              | 3            |
+| block_parts             | BitArray                                                     |                                                                                                                              | 4            |
+| is_commit               | bool                                                         |                                                                                                                              | 5            |
+| witness_part_set_header | [PartSetHeader](../../core/data_structures.md#partsetheader) | Witness part-set header of the announced block. Absent when the block has no sidecar or the sender collects none.            | 6            |
+| witness_parts           | BitArray                                                     | Witness parts the sender holds. Its length equals `witness_part_set_header.total`; absent when `witness_part_set_header` is. | 7            |
+
+Fields 6 and 7 are sent from `CONSENSUS_VERSION_3` on. They tell which witness parts the
+sender holds, and replace what the receiver recorded for it, as the block fields do; a
+NewValidBlock never makes the receiver start collecting a sidecar. A node that starts
+collecting the sidecar of an assembled block that no proposal named announces it with a
+NewValidBlock. Before `CONSENSUS_VERSION_3` a receiver ignores both fields, well formed or
+not, as earlier releases do; from that version on, a message whose fields are not absent
+together, or whose header is malformed, or whose `total` is 0, above the block part
+limit, or not the length of `witness_parts`, is invalid.
 
 ### ProposalPOL
 
@@ -246,3 +275,4 @@ Message is a [`oneof` protobuf type](https://developers.google.com/protocol-buff
 | proposer_heartbeat | [ProposerHeartbeat](#proposerheartbeat) | | 12 |
 | round_skip_vote | [RoundSkipVote](#roundskipvote) | | 13 |
 | round_skip_certificate | [RoundSkipCertificate](#roundskipcertificate) | | 14 |
+| witness_part | [WitnessPart](#witnesspart) | | 15 |
