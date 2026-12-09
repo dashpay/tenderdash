@@ -284,6 +284,13 @@ func (r *BlockReplayer) replayBlock(
 		}
 		state.Validators = validators
 	}
+	// The application's parameter update at this height applies to the params
+	// in force at it; the persisted state's may be past a version raise.
+	params, err := r.stateStore.LoadConsensusParams(height)
+	if err != nil {
+		return sm.CurrentRoundState{}, fmt.Errorf("blockReplayer load consensus params at height %d: %w", height, err)
+	}
+	state.ConsensusParams = params
 	// Extra check to ensure the app was not changed in a way it shouldn't have.
 	// The replayer holds no proof for block.LastCommit.
 	ucState, err := r.blockExec.ProcessProposal(ctx, block, commit.Round, state, false,

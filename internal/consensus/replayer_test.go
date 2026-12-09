@@ -28,6 +28,7 @@ import (
 	"github.com/dashpay/tenderdash/internal/test/factory"
 	tmbytes "github.com/dashpay/tenderdash/libs/bytes"
 	"github.com/dashpay/tenderdash/libs/log"
+	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	tmtypes "github.com/dashpay/tenderdash/types"
 )
 
@@ -236,4 +237,148 @@ func updateStateStoreWithState(state sm.State, store sm.Store) sm.Store {
 		panic(err)
 	}
 	return store
+}
+
+// chainNode holds one node's stores and state while building a chain.
+type chainNode struct {
+	exec       *sm.BlockExecutor
+	stateStore sm.Store
+	blockStore *store.BlockStore
+	state      sm.State
+}
+
+// newChainNode starts a node at genesis whose application is a kvstore
+// configured with opts.
+func newChainNode(t *testing.T, genesis sm.State, opts ...kvstore.OptFunc) *chainNode {
+	t.Helper()
+	ctx := t.Context()
+	app, err := kvstore.NewMemoryApp(opts...)
+	require.NoError(t, err)
+	vals := tmtypes.TM2PB.ValidatorUpdates(genesis.Validators)
+	_, err = app.InitChain(ctx, &abci.RequestInitChain{ValidatorSet: &vals})
+	require.NoError(t, err)
+	logger := log.NewNopLogger()
+	proxyApp := proxy.New(abciclient.NewLocalClient(logger, app), logger, proxy.NopMetrics())
+	eventBus := eventbus.NewDefault(logger)
+	require.NoError(t, eventBus.Start(ctx))
+
+	n := &chainNode{
+		stateStore: sm.NewStore(dbm.NewMemDB()),
+		blockStore: store.NewBlockStore(dbm.NewMemDB()),
+		state:      genesis,
+	}
+	require.NoError(t, n.stateStore.Save(genesis))
+	n.exec = sm.NewBlockExecutor(n.stateStore, proxyApp, emptyMempool{}, sm.EmptyEvidencePool{}, n.blockStore, eventBus)
+	return n
+}
+
+// buildChain commits size blocks of a single-validator chain with params at
+// genesis through a proposer and a validator node, whose applications are
+// kvstores configured with opts. The proposer and the validator must derive the
+// same next params at every height. It returns the genesis document, the genesis
+// state, the validator node and the state after each height.
+func buildChain(t *testing.T, params *tmtypes.ConsensusParams, size int64, opts ...kvstore.OptFunc,
+) (*tmtypes.GenesisDoc, sm.State, *chainNode, []sm.State) {
+	t.Helper()
+	ctx := t.Context()
+	genDoc, privVals := factory.RandGenesisDoc(1, params)
+	genesis, err := sm.MakeGenesisState(genDoc)
+	require.NoError(t, err)
+	genesis.Version.Consensus.App = kvstore.ProtocolVersion
+	proposer, validator := newChainNode(t, genesis, opts...), newChainNode(t, genesis, opts...)
+
+	states := make([]sm.State, 0, size)
+	lastCommit := tmtypes.NewCommit(0, 0, tmtypes.BlockID{}, nil, nil)
+	for height := int64(1); height <= size; height++ {
+		proTxHash := proposer.state.GetProposerFromState(height, 0).ProTxHash
+		block, proposed, err := proposer.exec.CreateProposalBlock(ctx, height, 0, proposer.state, lastCommit,
+			proTxHash, kvstore.ProtocolVersion)
+		require.NoError(t, err)
+		parts, err := block.MakePartSet(tmtypes.BlockPartSizeBytes)
+		require.NoError(t, err)
+		blockID := block.BlockID(parts)
+		processed, err := validator.exec.ProcessProposal(ctx, block, 0, validator.state, true, tmtypes.VerifiedCommit{})
+		require.NoError(t, err, "height %d", height)
+		require.Equal(t, proposed.NextConsensusParams, processed.NextConsensusParams, "height %d", height)
+
+		vals := proposer.state.Validators
+		commit, err := factory.MakeCommit(ctx, blockID, height, 0,
+			tmtypes.NewVoteSet(genDoc.ChainID, height, 0, tmproto.PrecommitType, vals), vals, privVals)
+		require.NoError(t, err)
+		for _, step := range []struct {
+			node    *chainNode
+			changes sm.CurrentRoundState
+		}{{proposer, proposed}, {validator, processed}} {
+			step.node.blockStore.SaveBlock(block, parts, commit)
+			step.node.state, _, err = step.node.exec.FinalizeBlock(ctx, step.node.state, step.changes, blockID, block,
+				commit, tmtypes.VerifiedCommit{})
+			require.NoError(t, err, "height %d", height)
+		}
+		states = append(states, validator.state)
+		lastCommit = commit
+	}
+	return genDoc, genesis, validator, states
+}
+
+// Replay applies the application's parameter update at each height to the
+// params in force at that height, not to the persisted state's: a chain whose
+// history raised the consensus version replays from before the raise.
+func TestBlockReplayerReplayAcrossConsensusVersionRaise(t *testing.T) {
+	ctx := t.Context()
+	const (
+		chainSize   = 5
+		raiseHeight = 3 // returns version 2, used from height 4
+	)
+	params := factory.ConsensusParams()
+	params.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_1)
+	withUpdates := func(app *kvstore.Application) error {
+		app.AddConsensusParamsUpdate(tmproto.ConsensusParams{
+			Version: &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_CONSENSUS_VERSION_1},
+		}, 1)
+		app.AddConsensusParamsUpdate(tmproto.ConsensusParams{
+			Version: &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_CONSENSUS_VERSION_2},
+		}, raiseHeight)
+		return nil
+	}
+	genDoc, genesis, node, states := buildChain(t, params, chainSize, withUpdates)
+	final := states[chainSize-1]
+	require.EqualValues(t, 2, final.ConsensusParams.Version.ConsensusVersion)
+
+	replay := func(t *testing.T, state sm.State, appHeight int64, wantBlocks int) {
+		t.Helper()
+		opts := []kvstore.OptFunc{withUpdates}
+		appHash := make([]byte, crypto.DefaultAppHashSize)
+		if appHeight > 0 {
+			appHash = states[appHeight-1].LastAppHash
+			opts = append(opts,
+				kvstore.WithState(appHeight, appHash),
+				kvstore.WithValidatorSetUpdates(map[int64]abci.ValidatorSetUpdate{
+					0: tmtypes.TM2PB.ValidatorUpdates(genesis.Validators),
+				}))
+		}
+		app, err := kvstore.NewMemoryApp(opts...)
+		require.NoError(t, err)
+		proxyApp := proxy.New(abciclient.NewLocalClient(log.NewNopLogger(), app), log.NewNopLogger(), proxy.NopMetrics())
+		eventBus := eventbus.NewDefault(log.NewNopLogger())
+		require.NoError(t, eventBus.Start(ctx))
+		replayer := newBlockReplayer(node.stateStore, node.blockStore, genDoc, eventBus, proxyApp,
+			genesis.Validators.GetByIndex(0).ProTxHash)
+		got, err := replayer.Replay(ctx, state, appHash, appHeight)
+		require.NoError(t, err)
+		assert.Equal(t, final.LastAppHash, tmbytes.HexBytes(got))
+		assert.Equal(t, wantBlocks, replayer.nBlocks)
+	}
+
+	t.Run("state after the raise, application from genesis", func(t *testing.T) {
+		replay(t, final, 0, chainSize)
+	})
+	t.Run("state one block behind, application before the raise", func(t *testing.T) {
+		const appHeight = raiseHeight - 2
+		updateStateStoreWithState(states[chainSize-2], node.stateStore)
+		replay(t, states[chainSize-2], appHeight, chainSize-appHeight)
+		restarted, err := node.stateStore.Load()
+		require.NoError(t, err)
+		assert.Equal(t, final.ConsensusParams, restarted.ConsensusParams)
+		assert.Equal(t, final.LastBlockID, restarted.LastBlockID)
+	})
 }
