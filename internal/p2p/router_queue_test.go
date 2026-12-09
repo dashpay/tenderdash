@@ -274,7 +274,7 @@ func TestRouterPriorityPeerQueueDropsLowestPriorityFirst(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	metrics, drops := metricsCountingDrops()
-	r := priorityQueueTestRouter(t, ctx, metrics)
+	r := queueTestRouter(t, ctx, metrics, queueTypePriority)
 	for id, priority := range map[ChannelID]int{1: 1, 2: 2} {
 		_, err := r.OpenChannel(ctx, &ChannelDescriptor{ID: id, Name: "test", Priority: priority, RecvBufferCapacity: 1})
 		require.NoError(t, err)
@@ -309,7 +309,7 @@ func TestRouterPriorityPeerQueueDropsLowestPriorityFirst(t *testing.T) {
 func openPriorityChannelQueue(t *testing.T, ctx context.Context, enqueueTimeout time.Duration) (*Router, *pqScheduler, *prometheus.CounterVec) {
 	t.Helper()
 	metrics, drops := metricsCountingDrops()
-	r := priorityQueueTestRouter(t, ctx, metrics)
+	r := queueTestRouter(t, ctx, metrics, queueTypePriority)
 	_, err := r.OpenChannel(ctx, &ChannelDescriptor{
 		ID: 1, Name: "test", Priority: 1, RecvBufferCapacity: 1, EnqueueTimeout: enqueueTimeout,
 	})
@@ -326,7 +326,7 @@ func metricsCountingDrops() (*Metrics, *prometheus.CounterVec) {
 	return metrics, drops
 }
 
-func priorityQueueTestRouter(t *testing.T, ctx context.Context, metrics *Metrics) *Router {
+func queueTestRouter(t *testing.T, ctx context.Context, metrics *Metrics, queueType string) *Router {
 	t.Helper()
 	db := dbm.NewMemDB()
 	t.Cleanup(func() { require.NoError(t, db.Close()) })
@@ -337,7 +337,7 @@ func priorityQueueTestRouter(t *testing.T, ctx context.Context, metrics *Metrics
 		func() *types.NodeInfo {
 			return &types.NodeInfo{Channels: tmsync.NewConcurrentSlice[uint16]()}
 		}, transport, &Endpoint{Protocol: MConnProtocol, IP: net.IPv4(127, 0, 0, 1)},
-		RouterOptions{QueueType: queueTypePriority})
+		RouterOptions{QueueType: queueType})
 	require.NoError(t, err)
 	// OpenChannel requires a running router.
 	require.NoError(t, r.Start(ctx))

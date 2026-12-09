@@ -298,7 +298,7 @@ func TestPQSchedulerGivesFreeOutputSlotToHigherPriorityArrival(t *testing.T) {
 	}
 	q.admit(Envelope{ChannelID: 0x02, Message: &testMessage{Value: "h"}})
 
-	var order []string
+	order := make([]string, 0, 3)
 	for range 3 {
 		order = append(order, receivePQ(t, q).Message.(*testMessage).Value)
 		q.handoff()
