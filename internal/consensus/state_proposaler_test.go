@@ -18,6 +18,7 @@ import (
 	tmrequire "github.com/dashpay/tenderdash/internal/test/require"
 	tmbytes "github.com/dashpay/tenderdash/libs/bytes"
 	"github.com/dashpay/tenderdash/libs/log"
+	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	"github.com/dashpay/tenderdash/types"
 )
 
@@ -414,6 +415,50 @@ func (suite *ProposalerTestSuite) TestCreateFreshBlockOverUntimelyValidBlockHasN
 	suite.Require().Equal(freshBlockID, proposal.BlockID, "untimely ValidBlock must be replaced by a fresh block")
 	suite.Require().Equal(int32(-1), proposal.POLRound,
 		"a freshly built block has no polka; carrying ValidRound as POLRound makes receivers prevote nil")
+}
+
+// From consensus version 3 the proposal carries the witness part set header of
+// its block and signs it; below it the proposal is built as before.
+func (suite *ProposalerTestSuite) TestCreateProposalCarriesWitnessPartSetHeader() {
+	header := types.PartSetHeader{Total: 1, Hash: make([]byte, 32)}
+	for _, version := range []int32{2, int32(tmproto.VersionParams_CONSENSUS_VERSION_3)} {
+		suite.Run(fmt.Sprint("version ", version), func() {
+			ctx := context.Background()
+			suite.proposer.committedState.ConsensusParams.Version.ConsensusVersion = version
+			defer func() { suite.proposer.committedState = suite.committedState }()
+
+			block := suite.committedState.MakeBlock(100, []types.Tx{types.Tx("fresh")}, &suite.commitH99R0, nil,
+				suite.proposer.privVal.ProTxHash, 0)
+			block.WitnessPartSetHeader = &header
+			rs := cstypes.RoundState{
+				Height:           100,
+				Round:            0,
+				Validators:       suite.mockValSet,
+				ProposerSelector: suite.proposerSelector,
+				LastCommit:       &suite.commitH99R0,
+				ValidRound:       -1,
+			}
+			suite.mockBlockExec.
+				On("CreateProposalBlock", mock.Anything, rs.Height, rs.Round, mock.Anything, rs.LastCommit,
+					mock.Anything, uint64(0)).
+				Once().
+				Return(block, (*types.PartSet)(nil), sm.CurrentRoundState{}, nil)
+
+			suite.Require().NoError(suite.proposer.Create(ctx, rs.Height, rs.Round, &rs))
+			proposal := (<-suite.msgInfoQueue.read()).Msg.(*ProposalMessage).Proposal
+			suite.Require().IsType(&BlockPartMessage{}, (<-suite.msgInfoQueue.read()).Msg, "the block's one part")
+			if version < int32(tmproto.VersionParams_CONSENSUS_VERSION_3) {
+				suite.Require().Nil(proposal.WitnessPartSetHeader)
+				return
+			}
+			suite.Require().Equal(&header, proposal.WitnessPartSetHeader)
+			legacy := *proposal.ToProto()
+			legacy.WitnessPartSetHeader = nil
+			suite.Require().NotEqual(types.ProposalBlockSignBytes(suite.committedState.ChainID, &legacy),
+				types.ProposalBlockSignBytes(suite.committedState.ChainID, proposal.ToProto()),
+				"the header is signed")
+		})
+	}
 }
 
 func (suite *ProposalerTestSuite) TestVerifyProposal() {
