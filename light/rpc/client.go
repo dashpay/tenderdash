@@ -422,7 +422,7 @@ func (c *Client) Block(ctx context.Context, height *int64) (*coretypes.ResultBlo
 	}
 
 	// Verify block.
-	if !res.Block.Header.Equals(l.Header) {
+	if !res.Block.Equals(l.Header) {
 		return nil, fmt.Errorf("block header %X does not match with trusted header %X",
 			res.Block.Hash(), l.Hash())
 	}
@@ -460,7 +460,7 @@ func (c *Client) BlockByHash(ctx context.Context, hash tmbytes.HexBytes) (*coret
 	}
 
 	// Verify block.
-	if !res.Block.Header.Equals(l.Header) {
+	if !res.Block.Equals(l.Header) {
 		return nil, fmt.Errorf("block header %X does not match with trusted header %X",
 			res.Block.Hash(), l.Hash())
 	}
@@ -545,7 +545,7 @@ func (c *Client) HeaderByHash(ctx context.Context, hash tmbytes.HexBytes) (*core
 		return nil, err
 	}
 
-	if !lb.Header.Equals(res.Header) {
+	if !lb.Equals(res.Header) {
 		return nil, fmt.Errorf("primary header does not match trusted header. (%X != %X)",
 			lb.Header.Hash(), res.Header.Hash())
 	}
