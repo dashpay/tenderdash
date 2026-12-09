@@ -78,12 +78,12 @@ func (candidate *CurrentRoundState) UpdateBlock(target *types.Block) error {
 	if candidate.Params.Source != PrepareProposalSource {
 		return fmt.Errorf("block can be updated only based on '%s' response, got '%s'", ProcessProposalSource, candidate.Params.Source)
 	}
-	target.AppHash = candidate.AppHash
-	target.ResultsHash = candidate.ResultsHash
 	nextConsensusHash, err := candidate.NextConsensusParams.Hash()
 	if err != nil {
 		return fmt.Errorf("next consensus params hash: %w", err)
 	}
+	target.AppHash = candidate.AppHash
+	target.ResultsHash = candidate.ResultsHash
 	target.NextValidatorsHash = candidate.NextValidators.Hash()
 	target.NextConsensusHash = nextConsensusHash
 	target.CoreChainLock = candidate.CoreChainLock
