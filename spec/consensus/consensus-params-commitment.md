@@ -1,12 +1,12 @@
 # Full Consensus Parameter Commitment
 
 **DRAFT.** This is a normative design and source schema proposal,
-not implemented consensus behavior. The schema has generated bindings; runtime
-support and activation are deliberately deferred. Only two parts are
-implemented: the application-version removal, partly (see
-[application version](#application-version-is-not-a-consensus-parameter)), and
+not implemented consensus behavior. A separate implementation change adds the
+schema with its generated bindings, part of the application-version removal (see
+[application version](#application-version-is-not-a-consensus-parameter)) and
 the rule that a version 3 genesis sets the proposer liveness pair (see
-[activation](#activation-and-ordinary-updates)).
+[activation](#activation-and-ordinary-updates)); runtime support and activation
+are deliberately deferred.
 MUST, MUST NOT and SHOULD describe the target implementation.
 
 In this document FULL means effective `Version.ConsensusVersion >= 3`, and
@@ -203,9 +203,9 @@ snapshot. Do not hash a response patch, pointer addresses, JSON, local timeout
 overrides or opaque encoded `ConsensusParams` bytes. Nodes MUST use the same
 effective parameter values for validation and commitment.
 
-The source of truth is
-[`proto/tendermint/types/params.proto`](../../proto/tendermint/types/params.proto).
-`HashedParamsV2` is a flat message; the following mapping is exhaustive for the
+The schema is `HashedParamsV2` in
+[`proto/tendermint/types/params.proto`](../../proto/tendermint/types/params.proto),
+added by the implementation. It is a flat message; the following mapping is exhaustive for the
 seven parameter groups in this base, including the version 2 proposer liveness
 timeouts and the two segregated witness block limits. Durations are signed
 64-bit nanosecond counts.
@@ -410,7 +410,7 @@ upgrade requirement, not a fallback to legacy verification.
 removed. The legacy `HashedParams` never included it, so no historical or LEGACY
 hash changes, and the removal needs no activation height.
 
-This change implements the following:
+The implementation does the following:
 
 1. **Schema.** Field 1 and the name `app_version` are reserved in `VersionParams`;
    `types.VersionParams.AppVersion` and its conversions are removed.
