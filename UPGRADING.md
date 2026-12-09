@@ -16,7 +16,9 @@ removed and reserved; `types.VersionParams.AppVersion` is gone.
   `RequestPrepareProposal.version.app` is always 0.
 - `NodeInfo.protocol_version.app` (`/status` `node_info`) is the
   `ResponseInfo.app_version` returned at the startup handshake, also after a
-  restart. Seed nodes report 0.
+  restart, which for Dash Platform is the version it wants to run, not the one
+  in force. The application version in force is `sync_info.latest_app_version`
+  in `/status`, the header version of the latest block. Seed nodes report 0.
 - `RequestInitChain` carries no application version. The application must
   determine its initial protocol version itself, for example per network or
   from the genesis `app_state`. Dash Platform must do so before upgrading.
