@@ -340,7 +340,8 @@ light clients.
    whole message to 100 MiB (`abci/types/messages.go`). The gRPC server in
    `abci/server` and the gRPC client set no message size, so grpc-go's 4 MiB
    default for received messages applies. Tests cover both transports at the
-   limits.
+   limits. A test checks that a node sends no message with the P2P `Envelope`
+   tags 34 to 37 before activation.
 3. **ABCI bindings** (`rs-tenderdash-abci`). Regenerate with the new fields.
 4. **Application** (Drive). Define the witness format and the body of the
    envelope, split state transitions, validate witnesses in `CheckTx`,
@@ -375,9 +376,13 @@ they reach a live network.
   (D12).
 * **Q2. Limits.** The value of `max_witness_bytes` for Dash Platform, and the
   resulting propose timeout.
-* **Q3. Version numbers.** Which of `P2PProtocol` and the ABCI version change
-  is decided at release. `BlockProtocol` is compared with every header of the
-  chain, so it cannot change at an activation height.
+* **Q3. Version numbers.** Decided: only the ABCI version changes, so that an
+  application can refuse an older Tenderdash in `Info`. `P2PProtocol` stays:
+  no peer compares it, and an earlier release tolerates the new fields.
+  `BlockProtocol` stays: it is compared with every header of the chain, so it
+  cannot change at an activation height. An earlier release drops the new
+  P2P messages and lowers the sender's peer score, so a node sends none of
+  them before activation; a test checks that.
 * **Q4. Trust anchor distribution.** Decided: the anchor is only an operator
   setting, and releases ship none. The first activation does not need it, since
   a node syncs from archive nodes without one; the setting may follow in a

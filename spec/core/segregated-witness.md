@@ -543,7 +543,9 @@ that was lost.
 ## ABCI
 
 All additions are new protobuf fields, so an application built against the
-earlier ABCI version keeps working until activation, which it controls.
+earlier ABCI version keeps working until activation, which it controls. The
+ABCI version is raised, so that an application can refuse an earlier
+Tenderdash in `Info`; `P2PProtocol` and `BlockProtocol` keep their values.
 `witnesses_omitted` is an assertion by Tenderdash on its own application
 connection; it is not a proof.
 
@@ -1046,10 +1048,20 @@ misbehaviour is serving a sidecar that does not match the block's commitment
 
 ### P2P handshake
 
-Unchanged. No flag is added to `NodeInfo`: a node chooses whom to ask for
-old sidecars by the witness base its peers report in `StatusResponse`
-([Block sync channel](#block-sync-channel)), which tells an archive node
-from the others.
+Unchanged, and `P2PProtocol` keeps its value. No flag is added to
+`NodeInfo`: a node chooses whom to ask for old sidecars by the witness base
+its peers report in `StatusResponse` ([Block sync channel](#block-sync-channel)),
+which tells an archive node from the others.
+
+### Sending before activation
+
+A node MUST NOT send a message with the `Envelope` tags 34 to 37
+(`WitnessPart`, `WitnessRequest`, `WitnessResponse`, `NoWitnessResponse`)
+before activation. An earlier release drops such a message as unrecognised
+and lowers the sender's peer score. These messages concern only blocks with
+a sidecar, and no block before activation has one; a test checks that a node
+sends none of them before activation. An earlier release skips the new fields
+of existing messages.
 
 ### Mempool channel
 
