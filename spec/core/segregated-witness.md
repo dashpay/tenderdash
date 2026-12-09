@@ -167,6 +167,11 @@ witness part against a value the proposer signed.
 | `HashedParamsV2` | block_max_witness_bytes | int64 | `Block.MaxWitnessBytes`, hashed into `Header.ConsensusHash`. | 18 |
 | `HashedParamsV2` | block_witness_retention | int64 | `Block.WitnessRetention`, hashed into `Header.ConsensusHash`. | 19 |
 
+In the JSON of the genesis document the two `BlockParams` fields are
+`consensus_params.block.max_witness_bytes` and
+`consensus_params.block.witness_retention`, decimal strings like `max_bytes`
+(Go tags `json:"max_witness_bytes,string"` and `json:"witness_retention,string"`).
+
 - `max_witness_bytes >= 0`.
 - While `max_witness_bytes > 0`,
   `max_bytes + max_witness_bytes <= MaxBlockSizeBytes - 1,048,576`, that is,
