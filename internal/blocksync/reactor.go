@@ -212,7 +212,8 @@ func (r *Reactor) OnStart(ctx context.Context) error {
 		r.Go(ctx, func(ctx context.Context) { r.poolRoutine(ctx, false) })
 	}
 	witnessBase := &witnessBaseReport{store: r.store, params: r.stateStore.LoadConsensusParams}
-	consumer, messageHandler := consumerHandler(ctx, r.logger, r.store, r.synchronizer, witnessBase.base)
+	consumer, messageHandler := consumerHandler(ctx, r.logger, r.store, r.synchronizer, witnessBase.base,
+		witnessBase.witnessesActive)
 	r.messageHandler = messageHandler
 	r.Go(ctx, func(ctx context.Context) {
 		err := r.p2pClient.Consume(ctx, consumer)

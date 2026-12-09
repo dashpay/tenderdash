@@ -23,7 +23,7 @@ type witnessBaseReport struct {
 }
 
 func (w *witnessBaseReport) base() int64 {
-	if !w.activeAt(w.store.Height()) {
+	if !w.witnessesActive() {
 		return 0
 	}
 	base, ok := w.store.WitnessBase()
@@ -31,6 +31,11 @@ func (w *witnessBaseReport) base() int64 {
 		return 0
 	}
 	return base
+}
+
+// witnessesActive says CONSENSUS_VERSION_3 is in force at the latest stored height.
+func (w *witnessBaseReport) witnessesActive() bool {
+	return w.activeAt(w.store.Height())
 }
 
 func (w *witnessBaseReport) activeAt(height int64) bool {
