@@ -43,9 +43,7 @@ func TestTryFinalizeCommitWaitsForTheCompleteBlockID(t *testing.T) {
 	require.False(t, twin.BlockID(twinParts).Equals(n.commit.BlockID))
 	stateData.ProposalBlock, stateData.ProposalBlockParts = twin, twinParts
 
-	require.NotPanics(t, func() {
-		require.NoError(t, n.node.ctrl.Dispatch(ctx, &TryFinalizeCommitEvent{Height: n.block.Height}, &stateData))
-	})
+	require.NoError(t, n.node.ctrl.Dispatch(ctx, &TryFinalizeCommitEvent{Height: n.block.Height}, &stateData))
 	assert.Equal(t, n.block.Height, stateData.Height, "the height was finalized with another block")
 	assert.Equal(t, cstypes.RoundStepApplyCommit, stateData.Step)
 	assert.Zero(t, n.node.blockStore.Height(), "a block was stored")
