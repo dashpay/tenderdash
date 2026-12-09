@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -232,7 +233,7 @@ func startConsensusState(ctx context.Context, cs *State, maxSteps int) {
 		cs.logger.Error("failed to start timeout ticker", "err", err)
 		return
 	}
-	steps := 0
+	var steps atomic.Int64
 	sub, err := cs.eventBus.SubscribeWithArgs(ctx, tmpubsub.SubscribeArgs{
 		ClientID: "stepsCounter",
 		Query:    types.EventQueryNewRound,
@@ -246,11 +247,11 @@ func startConsensusState(ctx context.Context, cs *State, maxSteps int) {
 			if err != nil {
 				return
 			}
-			steps++
+			steps.Add(1)
 		}
 	}()
 	go cs.receiveRoutine(ctx, func(_state *State) bool {
-		return maxSteps > 0 && steps >= maxSteps
+		return maxSteps > 0 && steps.Load() >= int64(maxSteps)
 	})
 }
 
