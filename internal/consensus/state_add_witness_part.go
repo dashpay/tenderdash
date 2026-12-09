@@ -89,7 +89,8 @@ func (c *AddWitnessPartAction) addWitnessPart(
 		c.logger.Info("witness part set header commits to a non-canonical cut; no longer collecting its parts",
 			"height", msg.Height, "witness_part_set_header", w.Header, "index", part.Index,
 			"from_block", w.FromBlock, "error", err)
-		stateData.ProposalWitness = w.With(cstypes.WitnessInvalid, err)
+		stateData.updateProposalWitness(w.With(cstypes.WitnessInvalid, err))
+		stateData.haltOnInvalidCommittedBlock()
 		if !w.FromBlock && stateData.Proposal != nil {
 			// The proposal is invalid; nothing is concluded about a block until
 			// one is assembled with this header.
@@ -114,6 +115,7 @@ func (c *AddWitnessPartAction) addWitnessPart(
 	}
 
 	stateData.validateSidecar()
+	stateData.haltOnInvalidCommittedBlock()
 	if err := stateData.Save(); err != nil {
 		return false, err
 	}

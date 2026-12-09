@@ -111,10 +111,14 @@ func (c *blockExecutor) ensureProcess(ctx context.Context, rs *cstypes.RoundStat
 		return fmt.Errorf("%w: height %d, round %d", ErrProposalBlockNotSet, rs.Height, round)
 	}
 	if !processedFor(rs, round) {
+		witnesses, err := blockWitnesses(rs)
+		if err != nil {
+			return fmt.Errorf("height %d, round %d: %w", rs.Height, round, err)
+		}
 		c.logger.Trace("CurrentRoundState is outdated, executing ProcessProposal", "crs", rs.CurrentRoundState)
 		// consensus holds no proof for the block's LastCommit, so it is verified
 		// in full
-		uncommittedState, err := c.blockExec.ProcessProposal(ctx, block, sm.BlockWitnesses{}, round,
+		uncommittedState, err := c.blockExec.ProcessProposal(ctx, block, witnesses, round,
 			c.getCommittedState(), true, types.VerifiedCommit{})
 		if err != nil {
 			rs.CurrentRoundState = sm.CurrentRoundState{}
@@ -246,10 +250,11 @@ func (c *blockExecutor) clearPolkaRetry() {
 }
 
 // unprocessedPolkaBlock returns the non-nil polka block ID of rs.Round when
-// rs.ProposalBlock is that block, complete and not processed for the round.
+// rs.ProposalBlock is that block, complete with its valid sidecar if it has
+// one, and not processed for the round.
 func unprocessedPolkaBlock(rs *cstypes.RoundState) (types.BlockID, bool) {
 	blockID, ok := rs.Votes.Prevotes(rs.Round).TwoThirdsMajority()
-	if !ok || blockID.IsNil() || processedFor(rs, rs.Round) ||
+	if !ok || blockID.IsNil() || processedFor(rs, rs.Round) || !sidecarReady(rs) ||
 		!rs.ProposalBlock.BlockID(rs.ProposalBlockParts).Equals(blockID) {
 		return types.BlockID{}, false
 	}

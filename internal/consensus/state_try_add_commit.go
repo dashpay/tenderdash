@@ -85,7 +85,7 @@ func (cs *TryAddCommitAction) Execute(ctx context.Context, stateEvent StateEvent
 			// a commit fails verifyHeldCommit's block check anyway (it needs a quorum
 			// signature over a wrong state ID), and losing that Proposal costs at
 			// most a nil prevote in this round.
-			held := stateData.holdsProposalBlock(commit.BlockID)
+			held := stateData.holdsProposalBlock(commit.BlockID) && sidecarReady(&stateData.RoundState)
 			if held {
 				if err := verifyHeldCommit(ctx, cs.logger, cs.blockExec, stateData, commit); err != nil {
 					stateData.Commit = nil
@@ -96,7 +96,7 @@ func (cs *TryAddCommitAction) Execute(ctx context.Context, stateEvent StateEvent
 			if err := stateEvent.Ctrl.Dispatch(ctx, &EnterNewRoundEvent{Height: stateData.Height, Round: commit.Round}, stateData); err != nil {
 				return err
 			}
-			if held && stateData.holdsProposalBlock(commit.BlockID) {
+			if held && stateData.holdsProposalBlock(commit.BlockID) && sidecarReady(&stateData.RoundState) {
 				// The retained block needs no further part to trigger application.
 				return stateEvent.Ctrl.Dispatch(ctx, &AddCommitEvent{Commit: commit}, stateData)
 			}
@@ -334,6 +334,10 @@ func verifyProcessedCommit(ctx context.Context, blockExec *blockExecutor, stateD
 		if errors.Is(err, abciclient.ErrClientStopped) {
 			// this is a non-recoverable error in current architecture
 			panic(fmt.Errorf("ABCI client stopped, Tenderdash needs to be restarted: %w", err))
+		}
+		// The application refused the committed block with its witnesses.
+		if block := stateData.ProposalBlock; errors.Is(err, sm.ErrBlockRejected) && block.WitnessPartSetHeader != nil {
+			haltOnInvalidCommittedBlock(blockExec.logger, commit.Height, commit.BlockID, *block.WitnessPartSetHeader, err)
 		}
 		return err
 	}

@@ -230,6 +230,13 @@ func (p *Proposaler) checkValidBlock(rs *cstypes.RoundState) bool {
 	if rs.ValidBlock == nil {
 		return false
 	}
+	if header := rs.ValidBlock.WitnessPartSetHeader; header != nil {
+		if w := blockWitness(rs.ValidBlock, rs.ValidWitness); w == nil || w.Verdict != cstypes.WitnessValid {
+			p.logger.Debug("valid block has no valid witness sidecar held; proposing a new block",
+				"height", rs.Height, "round", rs.ValidRound, "block", rs.ValidBlock.Hash())
+			return false
+		}
+	}
 	sp := p.committedState.ConsensusParams.Synchrony.SynchronyParamsOrDefaults()
 	if rs.Height == p.committedState.InitialHeight {
 		// by definition, initial block must have genesis time

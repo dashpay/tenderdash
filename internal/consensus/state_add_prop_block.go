@@ -216,6 +216,7 @@ func (c *AddProposalBlockPartAction) addProposalBlockPart(
 
 		stateData.ProposalBlock = block
 		stateData.adoptBlockWitness()
+		stateData.haltOnInvalidCommittedBlock()
 		err = stateData.Save()
 		if err != nil {
 			return false, err
@@ -223,7 +224,15 @@ func (c *AddProposalBlockPartAction) addProposalBlockPart(
 
 		// NOTE: it's possible to receive complete proposal blocks for future rounds without having the proposal
 
-		if stateData.Commit != nil {
+		if stateData.Commit != nil && !sidecarReady(&stateData.RoundState) {
+			c.logger.Info("received complete proposal block and commit; waiting for its witness sidecar",
+				"height", stateData.Height,
+				"round", stateData.Round,
+				"hash", stateData.ProposalBlock.Hash(),
+				"witness_part_set_header", stateData.ProposalBlock.WitnessPartSetHeader,
+				"peer", peerID,
+			)
+		} else if stateData.Commit != nil {
 			c.logger.Info("received complete proposal block and commit",
 				"proposal", stateData.ProposalBlock,
 				"commit", stateData.Commit,
