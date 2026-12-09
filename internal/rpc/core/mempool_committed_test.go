@@ -2,7 +2,9 @@ package core
 
 import (
 	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -12,7 +14,9 @@ import (
 	"github.com/dashpay/tenderdash/config"
 	"github.com/dashpay/tenderdash/internal/mempool"
 	"github.com/dashpay/tenderdash/internal/state/indexer"
+	indexermocks "github.com/dashpay/tenderdash/internal/state/indexer/mocks"
 	kvsink "github.com/dashpay/tenderdash/internal/state/indexer/sink/kv"
+	nullsink "github.com/dashpay/tenderdash/internal/state/indexer/sink/null"
 	dbm "github.com/dashpay/tenderdash/libs/db"
 	"github.com/dashpay/tenderdash/libs/log"
 	"github.com/dashpay/tenderdash/rpc/coretypes"
@@ -95,6 +99,34 @@ func TestBroadcastTxIndexedDuplicate(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, abci.CodeTypeOK, res.Code)
 			require.Equal(t, types.Txs{fresh}, mp.ReapMaxTxs(-1))
+		})
+	}
+}
+
+// A transaction index that cannot be read does not answer for the mempool:
+// the transaction is checked as new, and a null sink is never consulted.
+func TestBroadcastTxIndexUnavailable(t *testing.T) {
+	for name, route := range checkingBroadcastRoutes {
+		t.Run(name, func(t *testing.T) {
+			env, mp := committedTestEnvironment(t)
+			tx := types.Tx("fresh")
+
+			broken := indexermocks.NewEventSink(t)
+			broken.On("Type").Return(indexer.KV)
+			broken.On("GetTxByHash", []byte(tx.Hash())).Return(nil, errors.New("index closed"))
+			env.EventSinks = []indexer.EventSink{nullsink.NewEventSink(), broken}
+
+			ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+			defer cancel()
+			err := route(ctx, env, tx)
+			if name == "broadcast_tx_commit" {
+				// Nothing commits the transaction, so waiting for it times out.
+				require.Error(t, err)
+				assert.NotErrorIs(t, err, types.ErrTxInCache)
+			} else {
+				require.NoError(t, err)
+			}
+			require.Equal(t, types.Txs{tx}, mp.ReapMaxTxs(-1))
 		})
 	}
 }
