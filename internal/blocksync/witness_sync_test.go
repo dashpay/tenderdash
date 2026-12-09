@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -652,4 +653,27 @@ func TestPrefetchedSidecarAboveItsReservation(t *testing.T) {
 	require.Empty(t, pool.pendingWitness)
 	require.True(t, pool.pendingToApply[2].prefetchRefused)
 	require.True(t, pool.peerStore.HasWitnessPeer(2))
+}
+
+// From activation a block whose field 6 does not decode as a witness part set
+// header does not decode, so it is refused before it is processed.
+func TestMalformedWitnessFieldRefusedFromActivation(t *testing.T) {
+	for name, field := range malformedWitnessFields {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			genDoc, privVals := factory.RandGenesisDoc(1, factory.ConsensusParams())
+			app := &processProposalRecorder{}
+			applier, blockStore := newRealApplier(ctx, t, genDoc, app, enableWitnesses(t))
+			wb := makeWitnessBlock(ctx, t, applier.State(), privVals[0], 1,
+				types.NewCommit(0, 0, types.BlockID{}, nil, nil), []byte("witness"))
+			served := append(slices.Clone(wb.served), field...)
+			_, commit := commitBlock(ctx, t, applier.State(), privVals[0], wb.block,
+				types.NewPartSetFromData(served, types.BlockPartSizeBytes))
+
+			require.Error(t, applier.ApplyBytes(ctx, served, commit, wb.sidecar))
+			require.Zero(t, blockStore.Height())
+			require.Empty(t, app.requests)
+		})
+	}
 }

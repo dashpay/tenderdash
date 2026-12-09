@@ -301,3 +301,46 @@ func TestWitnessBaseNotReportedWithoutFullBlock(t *testing.T) {
 	}}
 	require.Zero(t, report.base())
 }
+
+// malformedWitnessFields are encodings of block field 6 that do not decode as
+// a witness part set header.
+var malformedWitnessFields = map[string][]byte{
+	"varint":           {0x30, 0x01},
+	"nested wire type": {0x32, 0x02, 0x0a, 0x00},
+}
+
+// withRawField returns a blockBytesFunc that appends field to a block's bytes.
+func withRawField(field []byte) blockBytesFunc {
+	return func(t *testing.T, block *types.Block) []byte {
+		return append(blockBytes(t, block), field...)
+	}
+}
+
+// Before activation a block whose committed field 6 does not decode as a
+// witness part set header is received and applied as earlier releases receive
+// and apply it: they skip the field unparsed.
+func TestMalformedWitnessFieldIgnoredBeforeActivation(t *testing.T) {
+	for name, field := range malformedWitnessFields {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			genDoc, privVals := factory.RandGenesisDoc(1, factory.ConsensusParams())
+			app := &processProposalRecorder{}
+			applier, blockStore := newRealApplier(ctx, t, genDoc, app)
+			block, blockID, _, seenCommit := makeNextBlockWithBytes(ctx, t, applier.State(), privVals[0], 1,
+				types.NewCommit(0, 0, types.BlockID{}, nil, nil), withRawField(field))
+			served := withRawField(field)(t, block)
+
+			resp, err := BlockResponseFromProto(&bcproto.BlockResponse{Block: served, Commit: seenCommit.ToProto()}, "peer")
+			require.NoError(t, err)
+			require.Equal(t, served, resp.BlockBytes)
+			require.Nil(t, resp.WitnessHeader)
+
+			require.NoError(t, applier.ApplyBytes(ctx, served, seenCommit, nil))
+			require.Equal(t, served, loadBlockBytes(blockStore, 1), "stored bytes")
+			require.True(t, blockID.Equals(blockStore.LoadBlockMeta(1).BlockID), "block ID")
+			require.Len(t, app.requests, 1)
+			require.Nil(t, app.requests[0].WitnessPartSetHeader)
+		})
+	}
+}
