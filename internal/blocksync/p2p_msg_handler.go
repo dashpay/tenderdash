@@ -50,7 +50,7 @@ type (
 		// witnessBase returns the witness base to report in a status; nil reports none.
 		witnessBase func() int64
 		// witnessesActive says CONSENSUS_VERSION_3 is in force at the latest
-		// stored height; until it is, witness requests are unknown messages.
+		// stored height; until it is, witness requests are dropped unanswered.
 		witnessesActive func() bool
 
 		responseMtx     sync.Mutex

@@ -265,7 +265,8 @@ func (s *Synchronizer) refusedBeforeVerification(height int64) bool {
 // A peer that does not hold the sidecar of a verified block is not at fault and
 // is not asked for it, or a lower one, again; a refusal before the block is
 // verified only defers the request until it is. A sidecar above its
-// reservation was held by the peer: it is fetched again, after verification. A malformed response makes the peer faulty; other failures count toward
+// reservation was held by the peer: it is fetched again, after verification.
+// A malformed response makes the peer faulty; other failures count toward
 // maxConsecutiveFailures, as for blocks.
 func (s *Synchronizer) consumeWitnessResult(ctx context.Context, res workerpool.Result) (handled, apply bool) {
 	var wErr *errWitnessFetch

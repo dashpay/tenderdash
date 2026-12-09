@@ -829,9 +829,9 @@ func (suite *BlockP2PMessageHandlerTestSuite) TestStatusRequestReportsTheWitness
 	suite.Require().NoError(suite.handleMessage(ctx, &bcproto.StatusRequest{}, "peer"))
 }
 
-// Before activation a WitnessRequest is dropped like a message of an unknown
-// type, as earlier releases drop it: no error, which the client would log at
-// Error, and nothing is sent: no Send expectation.
+// Before activation a WitnessRequest is dropped without an answer and without
+// an error, so the requesting peer is not penalised (earlier releases refuse it
+// as an unrecognized message and mark the peer bad): no Send expectation.
 func (suite *BlockP2PMessageHandlerTestSuite) TestWitnessRequestBeforeActivationIsRefused() {
 	for name, active := range map[string]func() bool{
 		"not wired":         nil,
