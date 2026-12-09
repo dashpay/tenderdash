@@ -728,3 +728,87 @@ func TestReplayChecksHeaderWithValidatorsOfTheHeight(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, final.LastAppHash, tmbytes.HexBytes(got))
 }
+
+// witnessKeys returns the keys that saving block h of c with its sidecar adds
+// to a store, beside the keys SaveBlock writes.
+func witnessKeys(t *testing.T, c *witnessChain, h int64) map[string][]byte {
+	t.Helper()
+	keys := func(save sidecarSave) map[string][]byte {
+		db := dbm.NewMemDB()
+		bs := store.NewBlockStore(db)
+		i := h - 1
+		if save == savedLegacy {
+			bs.SaveBlock(c.blocks[i], c.parts[i], c.commits[i])
+		} else {
+			require.NoError(t, bs.SaveBlockWithWitness(c.blocks[i], c.parts[i], c.commits[i], c.witnesses[i],
+				types.WitnessStatusValidated))
+		}
+		itr, err := db.Iterator(nil, nil)
+		require.NoError(t, err)
+		defer itr.Close()
+		kv := map[string][]byte{}
+		for ; itr.Valid(); itr.Next() {
+			kv[string(itr.Key())] = append([]byte(nil), itr.Value()...)
+		}
+		return kv
+	}
+	legacy, full := keys(savedLegacy), keys(savedValidated)
+	for k := range legacy {
+		delete(full, k)
+	}
+	return full
+}
+
+// A corrupt witness status or sidecar part stops replay with an error that
+// names the height, instead of a panic.
+func TestReplayStopsOnCorruptWitnessRecords(t *testing.T) {
+	const chainSize = 2
+	c := buildWitnessChain(t, chainSize)
+	final := c.states[chainSize-1]
+	extra := witnessKeys(t, c, chainSize)
+	require.Len(t, extra, 1+int(c.witnesses[chainSize-1].Total()), "the status and the sidecar parts")
+
+	for _, tc := range []struct {
+		name    string
+		corrupt func(key, value []byte) []byte // nil keeps the record
+	}{
+		{"witness status", func(_, v []byte) []byte {
+			if len(v) == 1 {
+				return []byte{9}
+			}
+			return nil
+		}},
+		{"sidecar part", func(_, v []byte) []byte {
+			if len(v) > 1 {
+				return []byte{0xff, 0xff, 0xff}
+			}
+			return nil
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := dbm.NewMemDB()
+			bs := store.NewBlockStore(db)
+			for i := range c.blocks {
+				require.NoError(t, bs.SaveBlockWithWitness(c.blocks[i], c.parts[i], c.commits[i], c.witnesses[i],
+					types.WitnessStatusValidated))
+			}
+			corrupted := 0
+			for k, v := range extra {
+				if bad := tc.corrupt([]byte(k), v); bad != nil && corrupted == 0 {
+					require.NoError(t, db.Set([]byte(k), bad))
+					corrupted++
+				}
+			}
+			require.Equal(t, 1, corrupted)
+
+			app := newReplayApp(t)
+			var err error
+			require.NotPanics(t, func() {
+				_, _, err = c.with(bs).replay(t, app, final, 0, make([]byte, crypto.DefaultAppHashSize))
+			})
+			require.ErrorContains(t, err, fmt.Sprintf("height %d", chainSize))
+			assert.ErrorContains(t, err, "re-sync")
+			assert.Equal(t, []int64{1}, app.finalizedHeights())
+		})
+	}
+}
