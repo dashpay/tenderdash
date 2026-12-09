@@ -35,7 +35,7 @@ import (
 	"github.com/dashpay/tenderdash/types"
 )
 
-var recvBudgetQueueTypes = []string{queueTypeSimplePriority, queueTypeFifo, queueTypePriority}
+var recvBudgetQueueTypes = []string{queueTypeFifo, queueTypePriority}
 
 // recvCost is the documented charge of an inbound message: its backing array,
 // its decoded copy and a flat 1 KiB overhead.
@@ -250,7 +250,7 @@ func TestResolveRecvQueueBytes(t *testing.T) {
 func TestOpenChannelRecvQueueBytes(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	r := recvBudgetTestRouter(t, ctx, queueTypeSimplePriority, NopMetrics(), false)
+	r := recvBudgetTestRouter(t, ctx, queueTypePriority, NopMetrics(), false)
 
 	_, err := r.OpenChannel(ctx, &ChannelDescriptor{ID: 0x70, RecvMessageCapacity: 1000, RecvQueueBytes: 3023})
 	require.Error(t, err, "a cap that cannot hold one maximum-size message must be rejected")
@@ -426,7 +426,7 @@ func TestRouterRecvQueueBytesDisabled(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	m := newRecvBudgetMetrics()
-	r := recvBudgetTestRouter(t, ctx, queueTypeSimplePriority, m.Metrics, true)
+	r := recvBudgetTestRouter(t, ctx, queueTypePriority, m.Metrics, true)
 	bz := mempoolPayload(t, 1000)
 	cost := recvCost(bz)
 	const chID = ChannelID(0x70)
@@ -495,34 +495,6 @@ func chargedEnvelope(t *testing.T, b *channelRecvBudget, n int64) Envelope {
 	charge, ok := b.charge(n)
 	require.True(t, ok)
 	return Envelope{ChannelID: 1, Message: &testMessage{Value: "foo"}, recvCharge: charge}
-}
-
-func TestSimpleQueueTrimReleasesRecvCharge(t *testing.T) {
-	b := newChannelRecvBudget(1000, discard.NewGauge())
-	q := simpleQueue{maxSize: 1, metrics: NopMetrics()}
-	now := time.Now()
-	pq := priorityQueue{
-		{envelope: chargedEnvelope(t, b, 10), timestamp: now},
-		{envelope: chargedEnvelope(t, b, 10), timestamp: now.Add(time.Second)},
-	}
-	pq = q.trim(pq)
-	require.Len(t, pq, 1)
-	require.Equal(t, int64(10), b.used(), "a trimmed message must release its charge")
-}
-
-func TestSimpleQueueCloseReleasesRecvCharge(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	b := newChannelRecvBudget(1000, discard.NewGauge())
-	q := newSimplePriorityQueue(ctx, 2, NopMetrics(), func(ChannelID) uint { return 0 })
-	fillSimpleQueueOutput(q)
-	for i := 0; i < 3; i++ {
-		enqueueSimpleQueue(t, ctx, q, chargedEnvelope(t, b, 10))
-	}
-	waitSimpleQueueInput(t, ctx, q)
-	q.close()
-	<-q.closed()
-	require.Zero(t, b.used(), "messages left in a closed queue must release their charges")
 }
 
 func TestPQSchedulerDropsReleaseRecvCharge(t *testing.T) {

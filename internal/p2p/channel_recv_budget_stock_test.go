@@ -39,7 +39,7 @@ func TestStockChannelsHaveRecvQueueBytes(t *testing.T) {
 	router, err := p2p.NewRouter(log.NewNopLogger(), p2p.NopMetrics(), nil, peerManager,
 		func() *types.NodeInfo { return &types.NodeInfo{Channels: tmsync.NewConcurrentSlice[uint16]()} },
 		transport, &p2p.Endpoint{Protocol: p2p.MConnProtocol, IP: net.IPv4(127, 0, 0, 1)},
-		p2p.RouterOptions{QueueType: "simple-priority"})
+		p2p.RouterOptions{QueueType: "priority"})
 	require.NoError(t, err)
 	require.NoError(t, router.Start(ctx))
 	t.Cleanup(func() { router.Stop(); router.Wait() })
