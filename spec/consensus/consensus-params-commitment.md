@@ -319,9 +319,13 @@ it is valid (positive). Each supplied group is
 the complete intended replacement under the normal update semantics; zero scalar
 values are intentional values where valid.
 
-The voting threshold is merged by presence, like the synchrony and timeout
-durations after activation; unlike them, it may also be absent in the
-activating update (see below). A present
+From consensus version 3, the voting threshold is merged by presence, like the
+synchrony and timeout durations after activation; unlike them, it may also be
+absent in the activating update (see below). The rule applies to every update
+whose merged result is at version 3 or later, the activating update included.
+Below version 3, `UpdateConsensusParams` keeps its current behaviour: a present
+validator group replaces the whole group, so an absent threshold clears the
+override. From version 3, a present
 validator group replaces `pub_key_types`, while its optional
 `voting_power_threshold` is applied by presence: absent keeps the previous
 value, `0` clears the override so the live threshold follows the quorum type
@@ -507,7 +511,10 @@ The following remain for the implementation:
    `UpdateConsensusParams` replaces the whole validator group, so an absent
    threshold clears the override instead of keeping it
    ([`types/params.go:514`](../../types/params.go)); merge the threshold by
-   presence. `valsetUpdate` keeps the copied threshold when the merged value is
+   presence for updates whose merged result is at version 3 or later, and keep
+   the whole-group replacement below it. Test both: below version 3 an absent
+   threshold in a present validator group clears the override; from version 3
+   (the activating update included) it keeps it. `valsetUpdate` keeps the copied threshold when the merged value is
    unset ([`internal/state/current_round_state.go:329`](../../internal/state/current_round_state.go),
    `:346`); derive it from the merged parameters.
 4. Update persisted-state conversions, replay and startup handling. Update both
@@ -524,7 +531,7 @@ The following remain for the implementation:
 | --- | --- |
 | Coverage | Mutate every mapped scalar and each list element/order; test nil, present zero and positive threshold separately. Every effective change changes the full hash. |
 | Updates | Different patches reaching the same state hash equally; omitted groups/durations retain values only after activation; invalid values, unknown consensus versions, unsupported fields and any consensus-version decrease, including a present version group with 0, fail closed. |
-| Transition | Complete H-1 proposal accepted, incomplete transition rejected; current/next hashes at H-2/H-1/H agree across proposer, validators, stored state and RPC. With unchanged members, an update (activating or later) with an absent threshold keeps a positive override, `0` clears it and resets the derived threshold, and a positive value replaces it; an update without a validator group keeps it. Complete genesis at consensus version 3 works. An InitChain response raising the version from below 3 is checked for completeness on its own: complete accepted (an absent threshold keeps the genesis value), missing group or duration rejected; a response lowering the version of a version 3 genesis rejected. |
+| Transition | Complete H-1 proposal accepted, incomplete transition rejected; current/next hashes at H-2/H-1/H agree across proposer, validators, stored state and RPC. With unchanged members, an update (activating or later) with an absent threshold keeps a positive override, `0` clears it and resets the derived threshold, and a positive value replaces it; an update without a validator group keeps it. Below version 3, a present validator group with an absent threshold still clears the override. Complete genesis at consensus version 3 works. An InitChain response raising the version from below 3 is checked for completeness on its own: complete accepted (an absent threshold keeps the genesis value), missing group or duration rejected; a response lowering the version of a version 3 genesis rejected. |
 | Encoding | Cross-language bytes and hashes for valid complete snapshots, zero-value omission, threshold presence, `max_gas = -1`, list order, UTF-8 and duration boundaries; reject duplicate/unknown fields and nonminimal encodings. |
 | Authentication | Substitute each previously unhashed field in RPC/P2P responses; correlate response height and signed header; require per-height thresholds when validator sets cross an update. |
 | Application version | Proposal with zero `app_version` rejected; committed and rolled-back state follow the header app version; legacy hashes unchanged; field 1 from an old application and in genesis JSON ignored; state sync accepts Info above the header version and rejects below. |
