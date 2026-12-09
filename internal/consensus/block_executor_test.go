@@ -129,7 +129,7 @@ func (suite *BlockExecutorTestSuite) TestCreate() {
 					Once().
 					Return(tc.wantBlock, (*types.PartSet)(nil), tc.wantCRS, nil)
 			}
-			actualBlock, err := suite.blockExec.create(ctx, &stateData.RoundState, tc.round)
+			actualBlock, _, err := suite.blockExec.create(ctx, &stateData.RoundState, tc.round)
 			require.NoError(suite.T(), err)
 			require.Equal(suite.T(), tc.wantBlock, actualBlock)
 			require.Equal(suite.T(), tc.wantCRS, stateData.CurrentRoundState)
@@ -269,7 +269,7 @@ func (suite *BlockExecutorTestSuite) TestConcurrentCommittedStateUpdate() {
 
 	for range 100 {
 		rs := cstypes.RoundState{Height: 1, ProposalBlock: block}
-		got, err := suite.blockExec.create(ctx, &rs, 0)
+		got, _, err := suite.blockExec.create(ctx, &rs, 0)
 		suite.Require().NoError(err)
 		suite.Require().Same(block, got)
 		suite.Require().NoError(suite.blockExec.ensureProcess(ctx, &rs, 0))

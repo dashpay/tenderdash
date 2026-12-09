@@ -176,7 +176,7 @@ func (c *AddProposalBlockPartAction) addProposalBlockPart(
 			return added, err
 		}
 
-		block, err := types.ReceivedBlockFromProto(pbb)
+		block, err := receivedBlockFromProto(stateData, pbb)
 		if err != nil {
 			return added, err
 		}
@@ -190,13 +190,16 @@ func (c *AddProposalBlockPartAction) addProposalBlockPart(
 		if proposal := stateData.Proposal; proposal != nil {
 			derived := block.BlockID(stateData.ProposalBlockParts)
 			if !bytes.Equal(derived.Hash, proposal.BlockID.Hash) ||
-				!derived.PartSetHeader.Equals(proposal.BlockID.PartSetHeader) {
+				!derived.PartSetHeader.Equals(proposal.BlockID.PartSetHeader) ||
+				!witnessHeadersEqual(proposal.WitnessPartSetHeader, block.WitnessPartSetHeader) {
 				c.logger.Error("proposal block ID does not describe the proposed block; dropping the proposal",
 					"height", stateData.Height,
 					"round", stateData.Round,
 					"proposer_pro_tx_hash", stateData.Validators.Proposer().ProTxHash.ShortString(),
 					"proposal_block_id", proposal.BlockID,
 					"block_id", derived,
+					"proposal_witness_part_set_header", proposal.WitnessPartSetHeader,
+					"block_witness_part_set_header", block.WitnessPartSetHeader,
 					"peer", peerID,
 				)
 				stateData.Proposal = nil
@@ -212,6 +215,7 @@ func (c *AddProposalBlockPartAction) addProposalBlockPart(
 		}
 
 		stateData.ProposalBlock = block
+		stateData.adoptBlockWitness()
 		err = stateData.Save()
 		if err != nil {
 			return false, err

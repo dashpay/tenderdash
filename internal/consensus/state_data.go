@@ -348,12 +348,15 @@ func (s *StateData) updateToState(state sm.State, commit *types.Commit, blockSto
 	s.ProposalReceiveTime = time.Time{}
 	s.ProposalBlock = nil
 	s.ProposalBlockParts = nil
+	s.ProposalWitness = nil
 	s.LockedRound = -1
 	s.LockedBlock = nil
 	s.LockedBlockParts = nil
+	s.LockedWitness = nil
 	s.ValidRound = -1
 	s.ValidBlock = nil
 	s.ValidBlockParts = nil
+	s.ValidWitness = nil
 	s.Commit = nil
 	s.Votes = cstypes.NewHeightVoteSet(state.ChainID, height, validators, cstypes.WithLogger(s.logger))
 	s.CommitRound = -1
@@ -441,6 +444,7 @@ func (s *StateData) updateValidBlock() bool {
 			s.ValidBlockRecvTime = s.ProposalReceiveTime
 		}
 		s.ValidBlockParts = s.ProposalBlockParts
+		s.ValidWitness = s.ProposalWitness
 
 		return true
 	}
@@ -461,6 +465,7 @@ func (s *StateData) updateLockedBlock() {
 	s.LockedRound = s.Round
 	s.LockedBlock = s.ProposalBlock
 	s.LockedBlockParts = s.ProposalBlockParts
+	s.LockedWitness = s.ProposalWitness
 }
 
 // readyToApplyCommit verifies commit's threshold signature against the commit's
@@ -626,6 +631,7 @@ func (s *StateData) retargetTo(blockID types.BlockID, reason retargetReason) {
 		// The assembled block goes with the set it was assembled from: a block
 		// outliving its parts reads as held over a set with nothing in it.
 		s.ProposalBlock = nil
+		s.ProposalWitness = nil
 		s.metrics.MarkBlockGossipStarted()
 		s.ProposalBlockParts = types.NewPartSetFromHeader(blockID.PartSetHeader)
 	} else if !s.ProposalBlock.HashesTo(blockID.Hash) {
@@ -675,6 +681,7 @@ func (s *StateData) replaceProposalBlockOnLockedBlock(blockID types.BlockID) {
 	s.dropStaleProposal(blockID, retargetOnLockedBlock)
 	s.ProposalBlock = s.LockedBlock
 	s.ProposalBlockParts = s.LockedBlockParts
+	s.ProposalWitness = s.LockedWitness
 	s.logger.Trace("commit is for a locked block; set ProposalBlock=LockedBlock", "block_hash", blockID.Hash)
 }
 

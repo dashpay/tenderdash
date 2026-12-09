@@ -93,7 +93,7 @@ func proposeAs(
 ) (*types.Proposal, *types.Block, *types.PartSet) {
 	t.Helper()
 	stateData := cs.GetStateData()
-	block, err := cs.blockExecutor.create(ctx, &stateData.RoundState, round)
+	block, _, err := cs.blockExecutor.create(ctx, &stateData.RoundState, round)
 	require.NoError(t, err)
 	require.NoError(t, stateData.Save())
 	proTxHash, err := vs.GetProTxHash(ctx)
