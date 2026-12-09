@@ -166,7 +166,8 @@ gh workflow run docker.yml --ref dev -f source_ref=refs/tags/TAG
 
 Use a workflow ref containing the build/promotion flow and the exact reviewed
 tag as `source_ref`; do not use the manual-publication `tag` input. Wait for
-success and record the staged GHCR digest/source SHA before publishing. A PR's
+success and record the staged GHCR digest/source SHA before publishing. A rerun
+keeps an already verified staged image, so the digest does not change. A PR's
 head SHA can differ from the merge SHA; its build does not replace this step.
 The release tag must itself contain the new workflow/helper: release events
 execute the workflow at that tag, regardless of the staging workflow ref.

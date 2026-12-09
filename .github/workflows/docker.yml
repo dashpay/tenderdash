@@ -13,7 +13,7 @@ on:
 
       source_ref:
         type: string
-        description: "Stage only: full source SHA or refs/heads/... or refs/tags/... (exclusive with tag)"
+        description: "Stage only: full SHA, refs/heads/... or refs/tags/... (exclusive with tag); prefer the release tag"
         required: false
 
       platforms:
@@ -77,7 +77,27 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # A verified image already staged for this commit is kept, so a rerun
+      # cannot replace the digest the release owner recorded.
+      - name: Look for a verified staged image
+        id: existing
+        env:
+          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
+          VERSION: ${{ steps.source.outputs.version }}
+          BUILD_OPTIONS: ${{ steps.source.outputs.build_options }}
+        run: python3 scripts/docker-metadata.py --resolve-staged
+      - name: Set staged image labels
+        if: steps.existing.outputs.digest == ''
+        id: stage_meta
+        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
+        with:
+          images: ghcr.io/dashpay/tenderdash
+          labels: |
+            org.opencontainers.image.version=${{ steps.source.outputs.version }}
+            org.opencontainers.image.revision=${{ steps.source.outputs.source_sha }}
+            org.dashpay.tenderdash.build-options=${{ steps.source.outputs.build_options }}
       - name: Stage both architectures without release tags
+        if: steps.existing.outputs.digest == ''
         id: image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
@@ -86,19 +106,14 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ghcr.io/dashpay/tenderdash:sha-${{ steps.source.outputs.source_sha }}
-          # TODO: Add remaining OCI config labels here; promotion must preserve the digest.
-          labels: |
-            org.opencontainers.image.source=https://github.com/${{ github.repository }}
-            org.opencontainers.image.version=${{ steps.source.outputs.version }}
-            org.opencontainers.image.revision=${{ steps.source.outputs.source_sha }}
-            org.dashpay.tenderdash.build-options=${{ steps.source.outputs.build_options }}
+          labels: ${{ steps.stage_meta.outputs.labels }}
           cache-from: type=gha,scope=docker-stage
           cache-to: type=gha,scope=docker-stage,mode=max
           build-args: |
             TENDERMINT_BUILD_OPTIONS=${{ steps.source.outputs.build_options }}
             VERSION=${{ steps.source.outputs.version }}
-      # TODO: Verify GHCR package access and cross-registry promotion in GitHub Actions.
       - name: Verify staged platforms and labels by digest
+        if: steps.existing.outputs.digest == ''
         id: verified
         env:
           SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
@@ -109,9 +124,12 @@ jobs:
       - name: Record staged digest
         env:
           SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
-          DIGEST: ${{ steps.verified.outputs.digest }}
+          VERSION: ${{ steps.source.outputs.version }}
+          BUILD_OPTIONS: ${{ steps.source.outputs.build_options }}
+          DIGEST: ${{ steps.existing.outputs.digest || steps.verified.outputs.digest }}
         run: |
           echo "Staged source: $SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
+          echo "Version: $VERSION (build options: $BUILD_OPTIONS)" >> "$GITHUB_STEP_SUMMARY"
           echo "ghcr.io/dashpay/tenderdash@$DIGEST" >> "$GITHUB_STEP_SUMMARY"
 
   build:

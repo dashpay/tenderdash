@@ -125,7 +125,9 @@ accepts a full SHA or `refs/heads/...` or `refs/tags/...` in `source_ref`, mutua
 exclusive with `tag`. Tags supply the version; SHA/branch sources use their
 `TMVersionDefault`. Staging always builds both Linux architectures and pushes only
 `ghcr.io/dashpay/tenderdash:sha-<full SHA>`, with no Docker Hub writes, version tags
-or aliases. Maintainers must allow this repository's Actions token to write the
+or aliases. A rerun keeps an already staged image that passes the same platform
+and label checks; to rebuild it, delete that GHCR package version first.
+Maintainers must allow this repository's Actions token to write the
 GHCR package and choose its visibility/retention policy; retain staged digests
 until promotion completes. Private staging is supported through `packages: read`.
 
