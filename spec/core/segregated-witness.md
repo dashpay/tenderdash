@@ -311,7 +311,11 @@ While witnesses are forbidden (`consensus_version < 3` or
   carries field 6 is judged as the same block without it and keeps the block
   ID of its committed bytes. Rejecting it would let new and old nodes judge
   the same block differently. A well-formed `witness_part_set_header`
-  (field 10) of a proposal is ignored too;
+  (field 10) of a proposal is ignored too. Known limitation: a node decodes
+  the new fields of existing consensus messages (`Proposal` field 10,
+  `NewValidBlock` fields 6 and 7) strictly at every version, so a malformed
+  value fails the whole message, where earlier releases skip it. Earlier
+  releases never send these fields;
 - at `CONSENSUS_VERSION_3` or higher, a block with a `WitnessPartSetHeader`,
   or a proposal with a `witness_part_set_header`, is invalid;
 - the mempool rejects a transaction that arrives with a non-empty witness;
