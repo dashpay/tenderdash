@@ -355,13 +355,6 @@ func (txmp *TxMempool) CheckWitness(tx types.Tx, witness []byte) error {
 	return txmp.checkWitness(tx, witness)
 }
 
-// GetTxByHash returns transaction by key from the mempool. If the transaction
-// does not exist, it returns nil.
-func (txmp *TxMempool) GetTxByHash(txHash types.TxKey) types.Tx {
-	tx, _ := txmp.GetTxWithWitnessByHash(txHash)
-	return tx
-}
-
 // GetTxWithWitnessByHash returns a transaction by key from the mempool, and its
 // witness, empty for none. If the transaction does not exist, it returns nil.
 func (txmp *TxMempool) GetTxWithWitnessByHash(txHash types.TxKey) (types.Tx, []byte) {
@@ -524,7 +517,8 @@ func (txmp *TxMempool) TxsWaitChan() <-chan struct{} { return txmp.txs.WaitChan(
 // It will be nil if the mempool is empty.
 func (txmp *TxMempool) TxsFront() *clist.CElement { return txmp.txs.Front() }
 
-// ReapMaxTxs returns up to max transactions from the mempool. The results are
+// ReapMaxTxsWithWitnesses returns up to max transactions from the mempool, and
+// the witness of each, at the same index, empty for none. The results are
 // ordered by nonincreasing priority with ties broken by increasing order of
 // arrival. Reaping transactions does not remove them from the mempool.
 //
@@ -532,13 +526,6 @@ func (txmp *TxMempool) TxsFront() *clist.CElement { return txmp.txs.Front() }
 //
 // The result may have fewer than max elements (possibly zero) if the mempool
 // does not have that many transactions available.
-func (txmp *TxMempool) ReapMaxTxs(max int) types.Txs {
-	txs, _ := txmp.ReapMaxTxsWithWitnesses(max)
-	return txs
-}
-
-// ReapMaxTxsWithWitnesses reaps as ReapMaxTxs does, and also returns the
-// witness of each transaction, at the same index, empty for none.
 func (txmp *TxMempool) ReapMaxTxsWithWitnesses(max int) (types.Txs, [][]byte) {
 	var (
 		keep      []types.Tx
