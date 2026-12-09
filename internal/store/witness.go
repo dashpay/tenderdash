@@ -3,6 +3,7 @@ package store
 import (
 	"errors"
 	"fmt"
+	"sort"
 
 	"github.com/cosmos/gogoproto/proto"
 	"github.com/google/orderedcode"
@@ -220,7 +221,8 @@ func (bs *BlockStore) ValidatedBase() (base int64, ok bool) {
 
 // witnessBase returns one above the highest gap of gapPrefix at or above the
 // lowest full block, or that block's height. Heights that hold only a signed
-// header count as gaps; state sync saves them below the lowest full block.
+// header count as gaps; SaveSignedHeader saves them only below the lowest full
+// block.
 func (bs *BlockStore) witnessBase(gapPrefix int64) (int64, bool) {
 	lowest := bs.lowestFullBlockHeight()
 	if lowest == 0 {
@@ -244,31 +246,39 @@ func (bs *BlockStore) witnessBase(gapPrefix int64) (int64, bool) {
 	return lowest, true
 }
 
-// lowestFullBlockHeight returns the height of the lowest stored block, skipping
-// heights saved by SaveSignedHeader, or 0 if there is none.
+// lowestFullBlockHeight returns the height of the lowest stored full block, or 0
+// if there is none. Signed headers lie below every full block (see
+// SaveSignedHeader) and pruning deletes from the bottom, so the heights from
+// Base to Height are signed headers or pruned, then full blocks: a binary
+// search finds the first full one in O(log n) reads.
 func (bs *BlockStore) lowestFullBlockHeight() int64 {
-	iter, err := bs.db.Iterator(blockMetaKey(1), blockMetaKey(1<<63-1))
+	base, height := bs.Base(), bs.Height()
+	if base == 0 || height < base {
+		return 0
+	}
+	n := height - base + 1
+	i := sort.Search(int(n), func(i int) bool { return bs.isFullBlock(base + int64(i)) })
+	if int64(i) == n {
+		return 0
+	}
+	return base + int64(i)
+}
+
+// isFullBlock reports whether a full block, not only a signed header, is stored
+// at height.
+func (bs *BlockStore) isFullBlock(height int64) bool {
+	bz, err := bs.db.Get(blockMetaKey(height))
 	if err != nil {
 		panic(err)
 	}
-	defer iter.Close()
-	for ; iter.Valid(); iter.Next() {
-		pbbm := new(tmproto.BlockMeta)
-		if err := proto.Unmarshal(iter.Value(), pbbm); err != nil {
-			panic(fmt.Errorf("unmarshal block meta while looking for the lowest full block: %w", err))
-		}
-		if pbbm.BlockSize >= 0 {
-			height, err := decodeBlockMetaKey(iter.Key())
-			if err != nil {
-				panic(err)
-			}
-			return height
-		}
+	if len(bz) == 0 {
+		return false
 	}
-	if err := iter.Error(); err != nil {
-		panic(err)
+	pbbm := new(tmproto.BlockMeta)
+	if err := proto.Unmarshal(bz, pbbm); err != nil {
+		panic(fmt.Errorf("unmarshal block meta while looking for the lowest full block: %w", err))
 	}
-	return 0
+	return pbbm.BlockSize >= 0
 }
 
 func witnessPartKey(height int64, partIndex int) []byte {

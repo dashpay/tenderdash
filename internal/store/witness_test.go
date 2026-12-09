@@ -334,3 +334,67 @@ func requireNoWitnessKeys(t *testing.T, db dbm.DB, low, high int64) {
 		require.NoError(t, iter.Close())
 	}
 }
+
+// countingDB counts point reads, iterator seeks and iterator steps.
+type countingDB struct {
+	dbm.DB
+	reads int
+}
+
+type countingIterator struct {
+	dbm.Iterator
+	db *countingDB
+}
+
+func (db *countingDB) Get(key []byte) ([]byte, error) {
+	db.reads++
+	return db.DB.Get(key)
+}
+
+func (db *countingDB) Iterator(start, end []byte) (dbm.Iterator, error) {
+	db.reads++
+	iter, err := db.DB.Iterator(start, end)
+	return &countingIterator{Iterator: iter, db: db}, err
+}
+
+func (db *countingDB) ReverseIterator(start, end []byte) (dbm.Iterator, error) {
+	db.reads++
+	iter, err := db.DB.ReverseIterator(start, end)
+	return &countingIterator{Iterator: iter, db: db}, err
+}
+
+func (it *countingIterator) Next() {
+	it.db.reads++
+	it.Iterator.Next()
+}
+
+// TestWitnessBasesReadLogarithmically checks that the bases of a state-synced
+// store, with many signed headers below its blocks, cost O(log n) reads: block
+// sync answers them on every status request.
+func TestWitnessBasesReadLogarithmically(t *testing.T) {
+	db := &countingDB{DB: dbm.NewMemDB()}
+	bs := NewBlockStore(db)
+	const headers = 4096
+	saveSignedHeaders(t, bs, 1, headers)
+	block, parts, seen, _, _ := witnessBlock(t, headers+1)
+	require.NoError(t, bs.SaveBlockWithWitness(block, parts, seen, nil, WitnessStatusOmitted))
+	plain, plainParts, plainSeen := fixedBlock(t, headers+2, nil, types.Tx("plain"))
+	require.NoError(t, bs.SaveBlockWithWitness(plain, plainParts, plainSeen, nil, WitnessStatusNone))
+
+	for _, query := range []func() (int64, bool){bs.WitnessBase, bs.ValidatedBase} {
+		db.reads = 0
+		base, ok := query()
+		require.True(t, ok)
+		require.EqualValues(t, headers+2, base)
+		require.LessOrEqual(t, db.reads, 64)
+	}
+
+	// Without gaps the bases are the lowest full block.
+	bs2 := NewBlockStore(&countingDB{DB: dbm.NewMemDB()})
+	saveSignedHeaders(t, bs2, 1, 3)
+	for h := int64(4); h <= 6; h++ {
+		block, parts, seen := fixedBlock(t, h, nil, types.Tx("plain"))
+		require.NoError(t, bs2.SaveBlockWithWitness(block, parts, seen, nil, WitnessStatusNone))
+	}
+	requireBases(t, bs2, 4, 4)
+}
