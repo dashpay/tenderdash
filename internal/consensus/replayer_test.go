@@ -619,3 +619,113 @@ func TestInitChainConsensusParams(t *testing.T) {
 		})
 	}
 }
+
+// A chain raising its consensus version to 3 at height H commits each height's
+// params by their own version. The proposer and a validator derive the same
+// next params at every height (see buildChain); block H-1 carries the legacy current hash and the
+// full next hash, and the stored per-height params reproduce every header hash.
+// Replay into a fresh application, starting before, at or after H, reproduces
+// the original state, though blocks before H returned version groups below 3.
+func TestBlockReplayerReplayAcrossVersion3Activation(t *testing.T) {
+	tmtypes.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
+	ctx := t.Context()
+	const (
+		chainSize   = 6
+		raiseHeight = 2 // returns version 2, used from height 3
+		activation  = 5 // H: the update returned at H-1 raises the version to 3
+	)
+
+	params := factory.ConsensusParams()
+	full := *params
+	full.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+	full.Timeout.ProposerHeartbeat, full.Timeout.ProposerSilence = 2*time.Second, 9*time.Second
+	updates := map[int64]tmproto.ConsensusParams{
+		raiseHeight:    {Version: &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_CONSENSUS_VERSION_2}},
+		activation - 1: full.ToProto(),
+		activation:     {Block: &tmproto.BlockParams{MaxBytes: params.Block.MaxBytes - 1, MaxGas: -1}},
+	}
+	withUpdates := func(app *kvstore.Application) error {
+		for height, update := range updates {
+			app.AddConsensusParamsUpdate(update, height)
+		}
+		return nil
+	}
+
+	genDoc, genesis, validator, states := buildChain(t, params, chainSize, withUpdates)
+
+	for height := int64(1); height <= chainSize; height++ {
+		block := validator.blockStore.LoadBlock(height)
+		require.NotNil(t, block)
+		current, err := validator.stateStore.LoadConsensusParams(height)
+		require.NoError(t, err)
+		next, err := validator.stateStore.LoadConsensusParams(height + 1)
+		require.NoError(t, err)
+		assert.Equal(t, current.HashConsensusParams(), block.ConsensusHash, "height %d", height)
+		assert.Equal(t, next.HashConsensusParams(), block.NextConsensusHash, "height %d", height)
+
+		wantVersion := int32(0)
+		switch {
+		case height >= activation:
+			wantVersion = 3
+		case height > raiseHeight:
+			wantVersion = 2
+		}
+		assert.Equal(t, wantVersion, current.Version.ConsensusVersion, "height %d", height)
+	}
+	atH, err := validator.stateStore.LoadConsensusParams(activation)
+	require.NoError(t, err)
+	legacyAtH := atH
+	legacyAtH.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_2)
+	assert.NotEqual(t, legacyAtH.HashConsensusParams(), validator.blockStore.LoadBlock(activation-1).NextConsensusHash,
+		"block H-1 commits the next params by the full hash")
+
+	final := states[chainSize-1]
+	stored, err := validator.stateStore.Load()
+	require.NoError(t, err)
+	assert.Equal(t, final.ConsensusParams, stored.ConsensusParams, "the stored state round-trips")
+	assert.EqualValues(t, 3, stored.ConsensusParams.Version.ConsensusVersion)
+
+	replay := func(t *testing.T, state sm.State, appHeight int64, wantBlocks int) {
+		t.Helper()
+		opts := []kvstore.OptFunc{withUpdates}
+		if appHeight > 0 {
+			opts = append(opts,
+				kvstore.WithState(appHeight, states[appHeight-1].LastAppHash),
+				kvstore.WithValidatorSetUpdates(map[int64]abci.ValidatorSetUpdate{
+					0: tmtypes.TM2PB.ValidatorUpdates(genesis.Validators),
+				}))
+		}
+		app, err := kvstore.NewMemoryApp(opts...)
+		require.NoError(t, err)
+		proxyApp := proxy.New(abciclient.NewLocalClient(log.NewNopLogger(), app), log.NewNopLogger(), proxy.NopMetrics())
+		eventBus := eventbus.NewDefault(log.NewNopLogger())
+		require.NoError(t, eventBus.Start(ctx))
+		replayer := newBlockReplayer(validator.stateStore, validator.blockStore, genDoc, eventBus, proxyApp,
+			genesis.Validators.GetByIndex(0).ProTxHash)
+		appHash := make([]byte, crypto.DefaultAppHashSize)
+		if appHeight > 0 {
+			appHash = states[appHeight-1].LastAppHash
+		}
+		got, err := replayer.Replay(ctx, state, appHash, appHeight)
+		require.NoError(t, err)
+		assert.Equal(t, final.LastAppHash, tmbytes.HexBytes(got))
+		assert.Equal(t, wantBlocks, replayer.nBlocks)
+	}
+
+	t.Run("state after H, application from genesis", func(t *testing.T) {
+		replay(t, final, 0, chainSize)
+	})
+	t.Run("state after H, application at H-1", func(t *testing.T) {
+		replay(t, final, activation-1, chainSize-activation+1)
+	})
+	t.Run("state one block behind, application before H-1", func(t *testing.T) {
+		const appHeight = activation - 2
+		updateStateStoreWithState(states[chainSize-2], validator.stateStore)
+		replay(t, states[chainSize-2], appHeight, chainSize-appHeight)
+		restarted, err := validator.stateStore.Load()
+		require.NoError(t, err)
+		assert.Equal(t, final.ConsensusParams, restarted.ConsensusParams)
+		assert.Equal(t, final.LastBlockID, restarted.LastBlockID)
+		assert.Equal(t, final.LastAppHash, restarted.LastAppHash)
+	})
+}
