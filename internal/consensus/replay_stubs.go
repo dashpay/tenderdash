@@ -50,6 +50,9 @@ func (emptyMempool) TxsAvailable() <-chan struct{}           { return make(chan 
 func (emptyMempool) EnableTxsAvailable()                     {}
 func (emptyMempool) SizeBytes() int64                        { return 0 }
 
+func (emptyMempool) GetTxWithWitnessByHash(types.TxKey) (types.Tx, []byte) { return nil, nil }
+func (emptyMempool) ReapMaxTxsWithWitnesses(int) (types.Txs, [][]byte)     { return types.Txs{}, nil }
+
 func (emptyMempool) TxsFront() *clist.CElement    { return nil }
 func (emptyMempool) TxsWaitChan() <-chan struct{} { return nil }
 
