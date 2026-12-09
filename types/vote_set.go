@@ -322,8 +322,8 @@ func (voteSet *VoteSet) addVote(
 			fmt.Errorf("failed to verify vote with ChainID %s and PubKey %s ProTxHash %s: %w",
 				voteSet.chainID, val.PubKey, val.ProTxHash, err))
 	}
-	// Only a signature that verifies makes a second signature of a known vote
-	// non-deterministic: any sender can attach an invalid one to a copy.
+	// BLS signatures are deterministic: a second signature of a known vote is
+	// non-deterministic only if it verifies; otherwise it is an invalid signature.
 	if known {
 		return false, fmt.Errorf(
 			"existing vote: %v; new vote: %v: %w", existing, vote, ErrVoteNonDeterministicSignature,

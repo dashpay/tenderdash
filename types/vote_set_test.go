@@ -83,8 +83,8 @@ func TestVoteSet_AddVoteWithVerificationBudget_DenialIsNotInvalidSignature(t *te
 }
 
 // A stored vote that comes again with another signature is verified before it
-// is reported as non-deterministic. Anyone can copy a stored vote and replace
-// its signature, so a signature that does not verify is an invalid vote.
+// is reported as non-deterministic; a signature that does not verify is an
+// invalid vote.
 func TestVoteSet_AddVote_DifferentSignatureIsVerifiedFirst(t *testing.T) {
 	ctx := context.Background()
 	const (
