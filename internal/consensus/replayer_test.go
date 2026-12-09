@@ -728,4 +728,61 @@ func TestBlockReplayerReplayAcrossVersion3Activation(t *testing.T) {
 		assert.Equal(t, final.LastBlockID, restarted.LastBlockID)
 		assert.Equal(t, final.LastAppHash, restarted.LastAppHash)
 	})
+
+	// A node stopped with its state at height k and block k+1 already stored
+	// applies block k+1 on restart, verifying its hashes against the params of
+	// k+1: the activating block H-1, block H and the block after it.
+	for _, k := range []int64{activation - 2, activation - 1, activation} {
+		for _, appHeight := range []int64{0, k} {
+			name := fmt.Sprintf("restart with state at %d, block %d stored, application at %d", k, k+1, appHeight)
+			t.Run(name, func(t *testing.T) {
+				stateStore := sm.NewStore(dbm.NewMemDB())
+				require.NoError(t, stateStore.Save(genesis))
+				for _, s := range states[:k] {
+					require.NoError(t, stateStore.Save(s))
+				}
+				blockStore := store.NewBlockStore(dbm.NewMemDB())
+				for h := int64(1); h <= k+1; h++ {
+					block := validator.blockStore.LoadBlock(h)
+					parts, err := block.MakePartSet(tmtypes.BlockPartSizeBytes)
+					require.NoError(t, err)
+					blockStore.SaveBlock(block, parts, validator.blockStore.LoadSeenCommitAt(h))
+				}
+
+				opts := []kvstore.OptFunc{withUpdates}
+				appHash := make([]byte, crypto.DefaultAppHashSize)
+				if appHeight > 0 {
+					appHash = states[appHeight-1].LastAppHash
+					opts = append(opts,
+						kvstore.WithState(appHeight, appHash),
+						kvstore.WithValidatorSetUpdates(map[int64]abci.ValidatorSetUpdate{
+							0: tmtypes.TM2PB.ValidatorUpdates(genesis.Validators),
+						}))
+				}
+				app, err := kvstore.NewMemoryApp(opts...)
+				require.NoError(t, err)
+				proxyApp := proxy.New(abciclient.NewLocalClient(log.NewNopLogger(), app), log.NewNopLogger(), proxy.NopMetrics())
+				eventBus := eventbus.NewDefault(log.NewNopLogger())
+				require.NoError(t, eventBus.Start(ctx))
+				replayer := newBlockReplayer(stateStore, blockStore, genDoc, eventBus, proxyApp,
+					genesis.Validators.GetByIndex(0).ProTxHash)
+
+				got, err := replayer.Replay(ctx, states[k-1], appHash, appHeight)
+				require.NoError(t, err)
+				want := states[k]
+				assert.Equal(t, want.LastAppHash, tmbytes.HexBytes(got))
+				assert.Equal(t, int(k+1-appHeight), replayer.nBlocks)
+
+				restarted, err := stateStore.Load()
+				require.NoError(t, err)
+				assert.Equal(t, k+1, restarted.LastBlockHeight)
+				assert.Equal(t, want.ConsensusParams, restarted.ConsensusParams)
+				assert.Equal(t, want.LastBlockID, restarted.LastBlockID)
+				assert.Equal(t, want.LastAppHash, restarted.LastAppHash)
+				next, err := stateStore.LoadConsensusParams(k + 2)
+				require.NoError(t, err)
+				assert.Equal(t, want.ConsensusParams, next)
+			})
+		}
+	}
 }
