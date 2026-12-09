@@ -181,3 +181,29 @@ func TestGeneratedConfigHasWitnessArchivePeers(t *testing.T) {
 	require.Equal(t, cfg.P2P.WitnessArchivePeers, v.GetString("p2p.witness-archive-peers"))
 	require.Empty(t, DefaultConfig().P2P.WitnessArchivePeers, "no archive peers by default")
 }
+
+// The generated file carries both sidecar pruning settings at their defaults,
+// pruning off, and a node reads back what an operator sets there.
+func TestGeneratedConfigSidecarPruning(t *testing.T) {
+	cfg := DefaultConfig()
+	require.False(t, cfg.SidecarPruning, "sidecar pruning is off by default")
+	require.Zero(t, cfg.SidecarRetention)
+
+	var buf bytes.Buffer
+	require.NoError(t, configTemplate.Execute(&buf, cfg))
+	rendered := buf.String()
+	require.Contains(t, rendered, "\nsidecar-pruning = false\n")
+	require.Contains(t, rendered, "\nsidecar-retention = 0\n")
+
+	cfg.SidecarPruning = true
+	cfg.SidecarRetention = 1234
+	buf.Reset()
+	require.NoError(t, configTemplate.Execute(&buf, cfg))
+	v := viper.New()
+	v.SetConfigType("toml")
+	require.NoError(t, v.ReadConfig(&buf))
+	read := DefaultConfig()
+	require.NoError(t, v.Unmarshal(read))
+	require.True(t, read.SidecarPruning)
+	require.EqualValues(t, 1234, read.SidecarRetention)
+}
