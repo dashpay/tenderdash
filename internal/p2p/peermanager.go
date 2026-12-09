@@ -2231,10 +2231,11 @@ func (m *PeerManager) RotatePeer(peerID types.NodeID) bool {
 }
 
 // rotationDelay returns how long a rotated-out peer is still neither dialed nor
-// accepted. The caller must hold the mutex lock.
+// accepted. A peer that holds a reserved slot now has none. The caller must hold
+// the mutex lock.
 func (m *PeerManager) rotationDelay(peerID types.NodeID) time.Duration {
 	rotation, ok := m.rotated[peerID]
-	if !ok {
+	if !ok || m.options.isPersistent(peerID) || m.protectedPeers[peerID] {
 		return 0
 	}
 	return time.Until(rotation.until)
