@@ -387,3 +387,47 @@ func TestWitnessBasesReadLogarithmically(t *testing.T) {
 	}
 	requireBases(t, bs2, 4, 4)
 }
+
+// probeHookDB runs onProbe once, before the first block meta read, while the
+// bases search the block metas.
+type probeHookDB struct {
+	dbm.DB
+	onProbe func()
+}
+
+func (db *probeHookDB) Get(key []byte) ([]byte, error) {
+	if hook := db.onProbe; hook != nil && bytes.HasPrefix(key, blockMetaKey(0)[:1]) {
+		db.onProbe = nil
+		hook()
+	}
+	return db.DB.Get(key)
+}
+
+// TestWitnessBasesWhilePrunedPastTheSearch checks that the bases still find a
+// full block when, after the search reads Base and Height, new blocks are saved
+// and every block up to the old Height is pruned.
+func TestWitnessBasesWhilePrunedPastTheSearch(t *testing.T) {
+	db := &probeHookDB{DB: dbm.NewMemDB()}
+	bs := NewBlockStore(db)
+	save := func(h int64) {
+		block, parts, seen, witnessParts, _ := witnessBlock(t, h)
+		require.NoError(t, bs.SaveBlockWithWitness(block, parts, seen, witnessParts, WitnessStatusValidated))
+	}
+	for h := int64(1); h <= 4; h++ {
+		save(h)
+	}
+
+	for _, query := range []func() (int64, bool){bs.WitnessBase, bs.ValidatedBase} {
+		db.onProbe = func() {
+			next := bs.Height() + 1
+			save(next)
+			save(next + 1)
+			_, err := bs.PruneBlocks(next + 1)
+			require.NoError(t, err)
+		}
+		base, ok := query()
+		require.Nil(t, db.onProbe, "the search read no block meta")
+		require.True(t, ok, "base reported no full block while one is stored")
+		require.Equal(t, bs.Base(), base)
+	}
+}
