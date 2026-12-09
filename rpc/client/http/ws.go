@@ -347,7 +347,8 @@ func (w *wsEvents) unsubscribeOrphanQuery(ctx context.Context, query string) err
 	return w.ws.Unsubscribe(ctx, query)
 }
 
-// maxQueryLength mirrors the node, which rejects longer queries before parsing.
+// maxQueryLength mirrors maxQueryLength in internal/rpc/core/events.go: the node
+// rejects longer queries before parsing. Keep the two equal.
 const maxQueryLength = 512
 
 // canonicalQuery returns the node's key for a query it accepts.

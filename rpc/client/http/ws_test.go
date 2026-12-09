@@ -302,8 +302,9 @@ func TestUnsubscribeAllReleasesBlockedDelivery(t *testing.T) {
 }
 
 // UnsubscribeAll returns without waiting for the resubscribe's in-flight send.
-// The resubscribe skips the other forgotten queries and asynchronously unsubscribes
-// the in-flight query after its send completes. Events for forgotten queries are dropped.
+// The resubscribe skips the other forgotten queries; events for forgotten queries
+// are dropped. TestResubscribeOfForgottenQueryIsUnsubscribed covers the in-flight
+// query being unsubscribed after its send completes.
 func TestUnsubscribeAllDuringResubscribe(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -317,8 +318,8 @@ func TestUnsubscribeAllDuringResubscribe(t *testing.T) {
 		5*time.Second, time.Millisecond)
 	// Only after the reconnect: unread events would stop the client noticing the drop.
 	upstream.setEvents(map[string][]string{
-		"a EXISTS": {"a", "a", "a"},
-		"b EXISTS": {"b", "b", "b"},
+		"a EXISTS": {"a EXISTS", "a EXISTS", "a EXISTS"},
+		"b EXISTS": {"b EXISTS", "b EXISTS", "b EXISTS"},
 		"other":    {"other"},
 	})
 
