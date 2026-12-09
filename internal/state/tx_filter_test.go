@@ -9,6 +9,7 @@ import (
 
 	sm "github.com/dashpay/tenderdash/internal/state"
 	"github.com/dashpay/tenderdash/internal/test/factory"
+	dbm "github.com/dashpay/tenderdash/libs/db"
 	tmrand "github.com/dashpay/tenderdash/libs/rand"
 	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	"github.com/dashpay/tenderdash/types"
@@ -78,4 +79,19 @@ func TestTxFilterReservesWitnessHeader(t *testing.T) {
 	fits := largest(legacyMax - types.MaxWitnessPartSetHeaderBytes)
 	assert.NoError(t, f(fits))
 	assert.Error(t, f(append(fits, 0)))
+}
+
+// The mempool reads the consensus parameters in force from the stored state,
+// as saved after a handshake replay.
+func TestConsensusParamsFromStore(t *testing.T) {
+	genDoc := factory.MinimalGenesisDoc()
+	state, err := sm.MakeGenesisState(&genDoc)
+	require.NoError(t, err)
+	state.ConsensusParams.Block.MaxBytes = 12345
+	store := sm.NewStore(dbm.NewMemDB())
+	require.NoError(t, store.Save(state))
+
+	params, err := sm.ConsensusParamsFromStore(store)()
+	require.NoError(t, err)
+	assert.Equal(t, state.ConsensusParams, params)
 }

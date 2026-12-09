@@ -59,6 +59,9 @@ type TxMempool struct {
 	postCheck    PostCheckFunc
 	height       int64 // the latest height passed to Update
 	witnessRules witnessRules
+	// paramsSource, while set, gives the consensus parameters in force instead
+	// of witnessRules; the first Update that passes new parameters unsets it.
+	paramsSource func() (types.ConsensusParams, error)
 
 	txs        *clist.CList // valid transactions (passed CheckTx)
 	txByKey    map[types.TxKey]*clist.CElement
@@ -129,10 +132,11 @@ func WithPostCheck(f PostCheckFunc) TxMempoolOption {
 	return func(txmp *TxMempool) { txmp.postCheck = f }
 }
 
-// WithConsensusParams sets the consensus parameters in force until the first
-// Update that passes new ones.
-func WithConsensusParams(params types.ConsensusParams) TxMempoolOption {
-	return func(txmp *TxMempool) { txmp.witnessRules = newWitnessRules(params) }
+// WithConsensusParamsSource sets the function that the mempool reads the
+// consensus parameters in force from, until the first Update that passes new
+// ones. Without it, witnesses are forbidden until then.
+func WithConsensusParamsSource(f func() (types.ConsensusParams, error)) TxMempoolOption {
+	return func(txmp *TxMempool) { txmp.paramsSource = f }
 }
 
 // WithMetrics sets the mempool's metrics collector.
@@ -204,10 +208,10 @@ func (txmp *TxMempool) TxsAvailable() <-chan struct{} {
 //
 // CheckTx reports an error without adding tx if:
 //
-// - The size of tx and its witness (txInfo.Witness) together exceeds the
-// configured maximum transaction size.
-// - The consensus parameters in force refuse the witness, or the pair is
-// malformed (see CheckWitness).
+// - The pair of tx and its witness (txInfo.Witness) is malformed, or the
+// consensus parameters in force refuse the witness (see CheckWitness).
+// - The size of tx and its witness together exceeds the configured maximum
+// transaction size.
 // - The pre-check hook is defined and reports an error for tx.
 // - The transaction was committed recently (types.ErrTxAlreadyCommitted).
 // - The transaction already exists in the mempool or the cache.
@@ -244,15 +248,15 @@ func (txmp *TxMempool) CheckTx(
 		txmp.mtx.RLock()
 		defer txmp.mtx.RUnlock()
 
+		// A refused pair leaves no trace in the cache, so that it cannot block
+		// the matching pair. Whether it is well formed is checked first.
+		if err := txmp.checkWitness(tx, witness); err != nil {
+			return 0, nil, err
+		}
+
 		// Reject transactions in excess of the configured maximum transaction size.
 		if size := len(tx) + len(witness); size > txmp.config.MaxTxBytes {
 			return 0, nil, types.ErrTxTooLarge{Max: txmp.config.MaxTxBytes, Actual: size}
-		}
-
-		// A refused pair leaves no trace in the cache, so that it cannot block
-		// the matching pair.
-		if err := txmp.witnessRules.check(tx, witness); err != nil {
-			return 0, nil, err
 		}
 
 		// If a precheck hook is defined, call it before invoking the application.
@@ -335,7 +339,7 @@ func (txmp *TxMempool) CheckTx(
 func (txmp *TxMempool) CheckWitness(tx types.Tx, witness []byte) error {
 	txmp.mtx.RLock()
 	defer txmp.mtx.RUnlock()
-	return txmp.witnessRules.check(tx, witness)
+	return txmp.checkWitness(tx, witness)
 }
 
 // GetTxByHash returns transaction by key from the mempool. If the transaction
@@ -527,7 +531,7 @@ func (txmp *TxMempool) Update(
 		txmp.postCheck = newPostFn
 	}
 	if newParams != nil {
-		txmp.setWitnessRules(newWitnessRules(*newParams))
+		txmp.updateWitnessRules(*newParams)
 	}
 
 	for i, tx := range blockTxs {
@@ -842,7 +846,7 @@ func (txmp *TxMempool) installRefusal(wtx *WrappedTx) error {
 			"tx", tmstrings.LazySprintf("%X", wtx.hash))
 		return types.ErrTxInCache
 	}
-	if err := txmp.witnessRules.check(wtx.tx, wtx.witness); err != nil {
+	if err := txmp.checkWitness(wtx.tx, wtx.witness); err != nil {
 		txmp.cache.Remove(wtx.tx)
 		txmp.logger.Debug("dropped transaction refused by the witness rules in force",
 			"tx", tmstrings.LazySprintf("%X", wtx.hash), "err", err)
