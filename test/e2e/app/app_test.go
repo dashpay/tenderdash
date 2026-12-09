@@ -217,3 +217,19 @@ func b64(s string) []byte {
 	}
 	return bz
 }
+
+func TestPrepareProposalKeepsWitnesses(t *testing.T) {
+	app := newApp(t)
+	witness := []byte("witness")
+	resp, err := app.PrepareProposal(context.TODO(), &abci.RequestPrepareProposal{
+		Height:     1,
+		Time:       time.Now(),
+		MaxTxBytes: 1024,
+		Txs:        [][]byte{[]byte("a=1"), []byte("b=2")},
+		Witnesses:  [][]byte{nil, witness},
+	})
+	require.NoError(t, err)
+	require.Len(t, resp.TxRecords, 2)
+	assert.Empty(t, resp.TxRecords[0].Witness)
+	assert.Equal(t, witness, resp.TxRecords[1].Witness)
+}

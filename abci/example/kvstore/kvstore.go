@@ -379,6 +379,12 @@ func (app *Application) ProcessProposal(_ context.Context, req *abci.RequestProc
 		app.processedProposals[req.Round] = bytes.Clone(req.Hash)
 	}
 
+	// Only a block with a sidecar has witnesses to check.
+	if i := missingWitness(req.Txs, req.Witnesses); i >= 0 && req.WitnessPartSetHeader != nil && !req.WitnessesOmitted {
+		app.logger.Error("transaction without witness in process proposal request", "height", req.Height, "index", i)
+		return &abci.ResponseProcessProposal{Status: abci.ResponseProcessProposal_REJECT}, nil
+	}
+
 	roundState, txResults, err := app.executeProposal(req.Height, req.Round, types.NewTxs(req.Txs))
 	if err != nil {
 		return &abci.ResponseProcessProposal{
