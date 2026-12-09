@@ -381,4 +381,15 @@ func TestBlockReplayerReplayAcrossConsensusVersionRaise(t *testing.T) {
 		assert.Equal(t, final.ConsensusParams, restarted.ConsensusParams)
 		assert.Equal(t, final.LastBlockID, restarted.LastBlockID)
 	})
+	// The blocks replayed before the final one include the height-1 update,
+	// which lowers the version relative to the persisted state's params.
+	t.Run("state one block behind, application from genesis", func(t *testing.T) {
+		updateStateStoreWithState(states[chainSize-2], node.stateStore)
+		replay(t, states[chainSize-2], 0, chainSize)
+		restarted, err := node.stateStore.Load()
+		require.NoError(t, err)
+		assert.Equal(t, final.ConsensusParams, restarted.ConsensusParams)
+		assert.Equal(t, final.LastBlockID, restarted.LastBlockID)
+	})
 }
+
