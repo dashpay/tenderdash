@@ -163,3 +163,42 @@ func TestLoadWitnessDataMissingPart(t *testing.T) {
 	require.Nil(t, bs.LoadWitnessData(1))
 	require.NotNil(t, bs.LoadWitnessPart(1, 0))
 }
+
+// TestLowestFullBlockShapes sweeps store shapes: k backfilled signed headers
+// below m full blocks starting at an initial height, pruned below p, and checks
+// the bases against the first full block that survives the prune.
+func TestLowestFullBlockShapes(t *testing.T) {
+	const initial = int64(100)
+	for k := int64(0); k <= 5; k++ {
+		for m := int64(0); m <= 4; m++ {
+			for p := initial; p <= initial+k+m; p++ {
+				t.Run(fmt.Sprintf("headers=%d,blocks=%d,prune=%d", k, m, p), func(t *testing.T) {
+					bs := NewBlockStore(dbm.NewMemDB())
+					if k > 0 {
+						saveSignedHeaders(t, bs, initial, initial+k-1)
+					}
+					for h := initial + k; h < initial+k+m; h++ {
+						block, parts, seen := fixedBlock(t, h, nil, types.Tx("plain"))
+						require.NoError(t, bs.SaveBlockWithWitness(block, parts, seen, nil, WitnessStatusNone))
+					}
+					if p > initial && p <= bs.Height() {
+						_, err := bs.PruneBlocks(p)
+						require.NoError(t, err)
+					}
+					if m == 0 {
+						_, ok := bs.WitnessBase()
+						require.False(t, ok)
+						_, ok = bs.ValidatedBase()
+						require.False(t, ok)
+						return
+					}
+					want := initial + k
+					if base := bs.Base(); base > want {
+						want = base
+					}
+					requireBases(t, bs, want, want)
+				})
+			}
+		}
+	}
+}
