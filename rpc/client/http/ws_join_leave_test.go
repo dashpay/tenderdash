@@ -164,13 +164,13 @@ func forgetDuringResubscribe(ctx context.Context, t *testing.T, query, replaceme
 	require.Eventually(t, w.ws.IsReconnecting, 5*time.Second, time.Millisecond)
 	if replacement != "" {
 		// Queue the live stream first so the upstream accepts it before the resend.
-		sending := goroutinesIn("(*WSClient).Send")
+		sending := sendsQueued()
 		joined := make(chan error, 1)
 		go func() {
 			_, err := w.Subscribe(ctx, "B", replacement)
 			joined <- err
 		}()
-		require.Eventually(t, func() bool { return goroutinesIn("(*WSClient).Send") == sending+1 },
+		require.Eventually(t, func() bool { return sendsQueued() == sending+1 },
 			5*time.Second, time.Millisecond)
 		resume := release
 		release = func() {
@@ -183,10 +183,10 @@ func forgetDuringResubscribe(ctx context.Context, t *testing.T, query, replaceme
 			}
 		}
 	}
-	sending := goroutinesIn("(*WSClient).Send")
+	sending := sendsQueued()
 	done := make(chan struct{})
 	go func() { defer close(done); w.redoSubscriptionsAfter(ctx, 0) }()
-	require.Eventually(t, func() bool { return goroutinesIn("(*WSClient).Send") == sending+1 },
+	require.Eventually(t, func() bool { return sendsQueued() == sending+1 },
 		5*time.Second, time.Millisecond)
 
 	cleanupCtx, cancelCleanup := context.WithTimeout(ctx, 10*time.Millisecond)
@@ -237,13 +237,13 @@ func TestResubscribeOfForgottenQueryKeepsRejoin(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	w, upstream, resubscribed, release := forgetDuringResubscribe(ctx, t, "tm.event = 'NewBlock'", "")
-	sending := goroutinesIn("(*WSClient).Send")
+	sending := sendsQueued()
 	joined := make(chan error, 1)
 	go func() {
 		_, err := w.Subscribe(ctx, "B", "tm.event = 'NewBlock'")
 		joined <- err
 	}()
-	require.Eventually(t, func() bool { return goroutinesIn("(*WSClient).Send") == sending+1 },
+	require.Eventually(t, func() bool { return sendsQueued() == sending+1 },
 		5*time.Second, time.Millisecond)
 
 	release()

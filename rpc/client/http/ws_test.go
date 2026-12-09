@@ -441,6 +441,20 @@ func goroutinesIn(function string) int {
 	return strings.Count(string(stacks[:runtime.Stack(stacks, true)]), function+"(")
 }
 
+// sendsQueued counts goroutines parked in WSClient.Send. Unlike goroutinesIn, it
+// skips senders not yet queued on its unbuffered channel, which serves them in order.
+func sendsQueued() int {
+	stacks := make([]byte, 1<<24)
+	queued := 0
+	for _, stack := range strings.Split(string(stacks[:runtime.Stack(stacks, true)]), "\n\n") {
+		header, _, _ := strings.Cut(stack, "\n")
+		if strings.Contains(header, "[select") && strings.Contains(stack, "(*WSClient).Send(") {
+			queued++
+		}
+	}
+	return queued
+}
+
 // requireListenerExited must hold as soon as the join returns, so it does not wait.
 func requireListenerExited(t *testing.T, w *wsEvents) {
 	t.Helper()
