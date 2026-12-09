@@ -23,6 +23,22 @@ removed and reserved; `types.VersionParams.AppVersion` is gone.
 A genesis at consensus version 3 or later must set `timeout.proposer_heartbeat`
 and `timeout.proposer_silence`. This release still rejects consensus version 3.
 
+### BREAKING: consensus parameter updates cannot lower the consensus version
+
+Tenderdash refuses a consensus parameter update, including
+`ResponseInitChain.consensus_params`, whose result has a lower
+`version.consensus_version` than the parameters it updates. Protobuf cannot
+tell an omitted enum from 0, so a present version group without
+`consensus_version` lowers a non-zero version and is refused; omit the group to
+keep the version.
+
+`BlockParams.max_witness_bytes` and `witness_retention` (protobuf fields 4 and
+5; genesis JSON `consensus_params.block.max_witness_bytes` and
+`witness_retention`) are carried instead of being dropped, and must be 0 until
+segregated witness is implemented: parameters setting either are refused. A
+present block group sets them as it sets `max_bytes` and `max_gas`, so an
+omitted one becomes 0. `/consensus_params` and `/genesis` report both.
+
 ### Service lifecycle
 
 `WSRPCConnection` implementations must provide `Go(func(context.Context)) bool`

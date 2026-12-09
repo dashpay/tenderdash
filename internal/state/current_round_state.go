@@ -171,6 +171,9 @@ func (candidate *CurrentRoundState) populateConsensusParams() error {
 	// NOTE: must not mutate state.ConsensusParams
 	nextParams := current.UpdateConsensusParams(updates)
 	err := nextParams.ValidateConsensusParams()
+	if err == nil {
+		err = current.ValidateUpdate(nextParams)
+	}
 	if err != nil {
 		return fmt.Errorf("error updating consensus params: %w", err)
 	}
@@ -190,7 +193,13 @@ func (candidate *CurrentRoundState) populateValsetUpdates() error {
 
 	base := candidate.Base
 
-	newValSet, err := valsetUpdate(update, base.Validators, candidate.NextConsensusParams.Validator)
+	valParams := candidate.NextConsensusParams.Validator
+	// FULL params decide the live threshold even when unset, so a threshold left
+	// over from legacy params cannot outlive them.
+	if candidate.NextConsensusParams.Version.FullCommitmentEnabled() && valParams.VotingPowerThreshold == nil {
+		valParams.VotingPowerThreshold = new(uint64)
+	}
+	newValSet, err := valsetUpdate(update, base.Validators, valParams)
 	if err != nil {
 		return fmt.Errorf("validator set updates: %w", err)
 	}
