@@ -48,8 +48,9 @@ Entered through `EnterCommitAction` → `TryFinalizeCommitAction`
 
 - **Precondition:** `Step == ApplyCommit`, `maj23(Precommits(CommitRound))`
   is a non-nil `B`.
-- If the node does not hold `B` (`!ProposalBlock.HashesTo(B.Hash)`) the
-  action returns quietly; `EnterCommit` has already retargeted the part set
+- If the node does not hold `B`
+  (`!ProposalBlock.BlockID(ProposalBlockParts).Equals(B)`) the action
+  returns quietly; `EnterCommit` has already retargeted the part set
   to `B` and published a `ValidBlock` event, so peers send `B`'s parts; when
   the last part arrives `ProposalCompletedAction` (step `ApplyCommit`)
   dispatches `TryFinalizeCommit` again.
