@@ -51,6 +51,13 @@ type BlockStore interface {
 	LoadBlockCommit(height int64) *types.Commit
 	LoadSeenCommit() *types.Commit
 	LoadSeenCommitAt(height int64) *types.Commit
+
+	// LoadWitnessData returns the sidecar of the block at height as committed,
+	// or nil if the store does not hold it.
+	LoadWitnessData(height int64) []byte
+	// WitnessBase returns the lowest height from which the store holds the
+	// sidecar of every block that has one; ok is false when it holds no full block.
+	WitnessBase() (base int64, ok bool)
 }
 
 //-----------------------------------------------------------------------------

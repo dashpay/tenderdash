@@ -16,7 +16,6 @@ import (
 	"github.com/dashpay/tenderdash/internal/store"
 	"github.com/dashpay/tenderdash/libs/log"
 	"github.com/dashpay/tenderdash/libs/service"
-	bcproto "github.com/dashpay/tenderdash/proto/tendermint/blocksync"
 	"github.com/dashpay/tenderdash/types"
 )
 
@@ -212,7 +211,8 @@ func (r *Reactor) OnStart(ctx context.Context) error {
 		r.Go(ctx, func(ctx context.Context) { r.requestRoutine(ctx, r.p2pClient) })
 		r.Go(ctx, func(ctx context.Context) { r.poolRoutine(ctx, false) })
 	}
-	consumer, messageHandler := consumerHandler(ctx, r.logger, r.store, r.synchronizer)
+	witnessBase := &witnessBaseReport{store: r.store, params: r.stateStore.LoadConsensusParams}
+	consumer, messageHandler := consumerHandler(ctx, r.logger, r.store, r.synchronizer, witnessBase.base)
 	r.messageHandler = messageHandler
 	r.Go(ctx, func(ctx context.Context) {
 		err := r.p2pClient.Consume(ctx, consumer)
@@ -273,11 +273,8 @@ func (r *Reactor) processPeerUpdate(
 	case p2p.PeerStatusUp:
 		// send a status update the newly added peer
 		err := client.Send(ctx, p2p.Envelope{
-			To: peerUpdate.NodeID,
-			Message: &bcproto.StatusResponse{
-				Base:   r.store.Base(),
-				Height: r.store.Height(),
-			},
+			To:      peerUpdate.NodeID,
+			Message: messageHandler.statusResponse(),
 		})
 		if err != nil {
 			r.synchronizer.RemovePeer(peerUpdate.NodeID)
