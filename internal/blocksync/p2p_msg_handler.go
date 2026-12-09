@@ -131,7 +131,8 @@ func (h *blockP2PMessageHandler) stop() {
 func (h *blockP2PMessageHandler) Handle(ctx context.Context, p2pClient *client.Client, envelope *p2p.Envelope) error {
 	resp := client.ResponseFuncFromEnvelope(p2pClient, envelope)
 	if _, ok := envelope.Message.(*bcproto.WitnessRequest); ok && (h.witnessesActive == nil || !h.witnessesActive()) {
-		return fmt.Errorf("received unknown message: %T", envelope.Message)
+		h.logger.Debug("dropping witness request received before activation", "peer", envelope.From)
+		return nil
 	}
 	switch msg := envelope.Message.(type) {
 	case *bcproto.BlockRequest, *bcproto.WitnessRequest:
