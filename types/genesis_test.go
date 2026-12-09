@@ -408,7 +408,8 @@ func randomGenesisDoc() *GenesisDoc {
 
 // A genesis that starts at consensus version 3 or later must set the proposer
 // liveness pair explicitly, so InitChain carries every duration. Older
-// genesis files may still leave it unset.
+// genesis files may still leave it unset. This binary still rejects version 3
+// itself (MaxConsensusVersion), so a complete version 3 genesis fails only that.
 func TestGenesisDocProposerLivenessRequiredFromVersion3(t *testing.T) {
 	genesis := func(version, pair string) []byte {
 		return []byte(`{
@@ -425,21 +426,21 @@ func TestGenesisDocProposerLivenessRequiredFromVersion3(t *testing.T) {
 		}`)
 	}
 	const both = `, "proposer_heartbeat": "1000000000", "proposer_silence": "5000000000"`
+	const pairErr = "proposer_heartbeat and proposer_silence"
 	for _, tc := range []struct {
-		version, pair string
-		valid         bool
+		version, pair, err string
 	}{
-		{"2", "", true},
-		{"2", `, "proposer_heartbeat": "1000000000"`, true},
-		{"3", both, true},
-		{"3", "", false},
-		{"3", `, "proposer_heartbeat": "1000000000"`, false},
-		{"3", `, "proposer_silence": "5000000000"`, false},
+		{"2", "", ""},
+		{"2", `, "proposer_heartbeat": "1000000000"`, ""},
+		{"3", both, "unknown consensus version 3"},
+		{"3", "", pairErr},
+		{"3", `, "proposer_heartbeat": "1000000000"`, pairErr},
+		{"3", `, "proposer_silence": "5000000000"`, pairErr},
 	} {
 		t.Run("v"+tc.version+tc.pair, func(t *testing.T) {
 			genDoc, err := GenesisDocFromJSON(genesis(tc.version, tc.pair))
-			if !tc.valid {
-				assert.ErrorContains(t, err, "proposer_heartbeat and proposer_silence")
+			if tc.err != "" {
+				assert.ErrorContains(t, err, tc.err)
 				return
 			}
 			require.NoError(t, err)
