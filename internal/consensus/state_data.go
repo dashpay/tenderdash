@@ -636,8 +636,9 @@ func (s *StateData) retargetTo(blockID types.BlockID, reason retargetReason) {
 		s.metrics.MarkBlockGossipStarted()
 		s.ProposalBlockParts = types.NewPartSetFromHeader(blockID.PartSetHeader)
 	} else if !s.ProposalBlock.HashesTo(blockID.Hash) {
+		// The parts are kept, and the sidecar with them: the block assembled
+		// from these parts has the same witness part set header.
 		s.ProposalBlock = nil
-		s.ProposalWitness = nil
 	}
 }
 

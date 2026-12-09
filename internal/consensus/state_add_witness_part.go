@@ -40,7 +40,7 @@ func (c *AddWitnessPartAction) Execute(ctx context.Context, stateEvent StateEven
 	if err != nil || !validated {
 		return err
 	}
-	commitRejected := !commitNotExist && stateData.Commit == nil
+	commitRejected := !commitNotExist && stateData.Commit == nil && stateData.Height == event.Msg.Height
 	if commitNotExist || commitRejected {
 		return stateEvent.Ctrl.Dispatch(ctx, &ProposalCompletedEvent{
 			Height:     event.Msg.Height,

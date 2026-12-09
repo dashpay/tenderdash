@@ -1414,8 +1414,15 @@ func (r *Reactor) handleMessage(ctx context.Context, envelope *p2p.Envelope, cha
 		// A recognized message failed structural validation.
 		return fmt.Errorf("%w: %w", p2p.ErrInvalidData, err)
 	}
-	if wp, ok := msg.(*WitnessPartMessage); ok && !r.witnessPartsRecognized(wp.Height) {
-		return fmt.Errorf("%w: %w: %T before CONSENSUS_VERSION_3", p2p.ErrUnrecognizedMessage, ErrUnrecognizedMessage, wp)
+	if wp, ok := msg.(*WitnessPartMessage); ok {
+		stateData := r.state.stateDataStore.Get()
+		if !witnessPartsRecognized(&stateData) {
+			return fmt.Errorf("%w: %w: %T before CONSENSUS_VERSION_3", p2p.ErrUnrecognizedMessage, ErrUnrecognizedMessage, wp)
+		}
+		if wp.Height < stateData.Height {
+			// Sent before the peer saw this node move on, as a stale block part is.
+			return nil
+		}
 	}
 
 	switch envelope.ChannelID {
@@ -1434,13 +1441,14 @@ func (r *Reactor) handleMessage(ctx context.Context, envelope *p2p.Envelope, cha
 	return err
 }
 
-// witnessPartsRecognized reports whether a witness part for height can be
-// valid. Below CONSENSUS_VERSION_3 a node refuses it as earlier releases do.
-// A part for a later height, whose parameters are not known yet, is passed on
-// and dropped there, as a block part for it is.
-func (r *Reactor) witnessPartsRecognized(height int64) bool {
-	stateData := r.state.stateDataStore.Get()
-	return height > stateData.Height || witnessRulesAt(&stateData, height)
+// witnessPartsRecognized reports whether the node recognizes witness parts. It
+// decides by the consensus version of the node's own height, for a part of any
+// height: the version of a later height is not known until this one commits,
+// and a part for an earlier height is never used. Below CONSENSUS_VERSION_3
+// the node refuses every witness part, as earlier releases do, so none reaches
+// the write-ahead log.
+func witnessPartsRecognized(stateData *StateData) bool {
+	return stateData.state.ConsensusParams.Version.SegregatedWitnessEnabled()
 }
 
 // processMsgCh initiates a blocking process where we listen for and handle
