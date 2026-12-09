@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"strconv"
+	"sync/atomic"
+	"testing"
 	"time"
 
 	"github.com/dashpay/tenderdash/crypto/bls12381"
@@ -57,6 +60,12 @@ type HashedParams struct {
 type BlockParams struct {
 	MaxBytes int64 `json:"max_bytes,string"`
 	MaxGas   int64 `json:"max_gas,string"`
+	// MaxWitnessBytes is the maximum length of the witness sidecar of one block;
+	// 0 forbids witnesses.
+	MaxWitnessBytes int64 `json:"max_witness_bytes,string"`
+	// WitnessRetention is the minimum number of the latest blocks whose witness
+	// sidecars a node keeps.
+	WitnessRetention int64 `json:"witness_retention,string"`
 }
 
 // EvidenceParams determine how we handle evidence of malfeasance.
@@ -79,6 +88,40 @@ type VersionParams struct {
 
 // MaxConsensusVersion is the highest consensus version this binary implements.
 const MaxConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_2)
+
+// maxConsensusVersionForTesting, when above MaxConsensusVersion, is the highest
+// consensus version validation accepts. Only SetMaxConsensusVersionForTesting
+// sets it, and only in a test binary.
+var maxConsensusVersionForTesting atomic.Int32
+
+func maxConsensusVersion() int32 {
+	return max(MaxConsensusVersion, maxConsensusVersionForTesting.Load())
+}
+
+// SetMaxConsensusVersionForTesting makes validation accept consensus versions up
+// to v, a defined version above MaxConsensusVersion, until tb ends, so tests can
+// exercise a version this binary does not release yet. It panics outside a test
+// binary, and in a parallel test, as the limit is global.
+func SetMaxConsensusVersionForTesting(tb testing.TB, v int32) {
+	if !testing.Testing() {
+		panic("SetMaxConsensusVersionForTesting should only be used in tests")
+	}
+	tb.Helper()
+	if _, ok := tmproto.VersionParams_ConsensusVersion_name[v]; !ok || v <= MaxConsensusVersion {
+		tb.Fatalf("consensus version %d is not a defined version above %d", v, MaxConsensusVersion)
+	}
+	// Setenv refuses parallel tests; nothing reads the variable.
+	tb.Setenv("TENDERDASH_MAX_CONSENSUS_VERSION_FOR_TESTING", strconv.Itoa(int(v)))
+	prev := maxConsensusVersionForTesting.Swap(v)
+	tb.Cleanup(func() { maxConsensusVersionForTesting.Store(prev) })
+}
+
+// FullCommitmentEnabled reports whether the parameters are FULL, which
+// CONSENSUS_VERSION_3 introduced: they merge the voting threshold of an update
+// by presence.
+func (v VersionParams) FullCommitmentEnabled() bool {
+	return v.ConsensusVersion >= int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+}
 
 // ProposerLivenessEnabled reports whether the proposer of a round that waits for
 // transactions sends heartbeats, which CONSENSUS_VERSION_2 introduced.
@@ -369,6 +412,12 @@ func (params ConsensusParams) ValidateConsensusParams() error {
 			params.Block.MaxGas)
 	}
 
+	if params.Block.MaxWitnessBytes != 0 || params.Block.WitnessRetention != 0 {
+		return fmt.Errorf("block.MaxWitnessBytes (%d) and block.WitnessRetention (%d) must be 0: "+
+			"this binary does not implement segregated witness",
+			params.Block.MaxWitnessBytes, params.Block.WitnessRetention)
+	}
+
 	if params.Evidence.MaxAgeNumBlocks <= 0 {
 		return fmt.Errorf("evidence.MaxAgeNumBlocks must be greater than 0. Got %d",
 			params.Evidence.MaxAgeNumBlocks)
@@ -435,8 +484,8 @@ func (params ConsensusParams) ValidateConsensusParams() error {
 			tp.ProposerSilence, tp.ProposerHeartbeat)
 	}
 
-	if v := params.Version.ConsensusVersion; v < 0 || v > MaxConsensusVersion {
-		return fmt.Errorf("unknown consensus version %d; this binary implements 0 to %d", v, MaxConsensusVersion)
+	if v, maxV := params.Version.ConsensusVersion, maxConsensusVersion(); v < 0 || v > maxV {
+		return fmt.Errorf("unknown consensus version %d; this binary implements 0 to %d", v, maxV)
 	}
 
 	if len(params.Validator.PubKeyTypes) == 0 {
@@ -489,6 +538,16 @@ func (params ConsensusParams) HashConsensusParams() tmbytes.HexBytes {
 	return sum[:]
 }
 
+// ValidateUpdate checks that next, the result of an update to params, does not
+// lower the consensus version. ValidateConsensusParams checks next on its own.
+func (params ConsensusParams) ValidateUpdate(next ConsensusParams) error {
+	if next.Version.ConsensusVersion < params.Version.ConsensusVersion {
+		return fmt.Errorf("consensus version must not decrease: %d to %d",
+			params.Version.ConsensusVersion, next.Version.ConsensusVersion)
+	}
+	return nil
+}
+
 func (params *ConsensusParams) Equals(params2 *ConsensusParams) bool {
 	return params.Block == params2.Block &&
 		params.Evidence == params2.Evidence &&
@@ -496,7 +555,16 @@ func (params *ConsensusParams) Equals(params2 *ConsensusParams) bool {
 		params.Synchrony == params2.Synchrony &&
 		params.Timeout == params2.Timeout &&
 		params.ABCI == params2.ABCI &&
-		tmstrings.StringSliceEqual(params.Validator.PubKeyTypes, params2.Validator.PubKeyTypes)
+		tmstrings.StringSliceEqual(params.Validator.PubKeyTypes, params2.Validator.PubKeyTypes) &&
+		thresholdEqual(params.Validator.VotingPowerThreshold, params2.Validator.VotingPowerThreshold)
+}
+
+// thresholdEqual compares two optional voting thresholds by presence and value.
+func thresholdEqual(a, b *uint64) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 // Update returns a copy of the params with updates from the non-zero fields of p2.
@@ -510,19 +578,30 @@ func (params ConsensusParams) UpdateConsensusParams(params2 *tmproto.ConsensusPa
 
 	// we must defensively consider any structs may be nil
 	if params2.Block != nil {
-		res.Block.MaxBytes = params2.Block.MaxBytes
-		res.Block.MaxGas = params2.Block.MaxGas
+		res.Block = BlockParams{
+			MaxBytes:         params2.Block.MaxBytes,
+			MaxGas:           params2.Block.MaxGas,
+			MaxWitnessBytes:  params2.Block.MaxWitnessBytes,
+			WitnessRetention: params2.Block.WitnessRetention,
+		}
 	}
 	if params2.Evidence != nil {
 		res.Evidence.MaxAgeNumBlocks = params2.Evidence.MaxAgeNumBlocks
 		res.Evidence.MaxAgeDuration = params2.Evidence.MaxAgeDuration
 		res.Evidence.MaxBytes = params2.Evidence.MaxBytes
 	}
-	if params2.Validator != nil {
-		res.Validator = ValidatorParamsFromProto(params2.Validator)
-	}
 	if params2.Version != nil {
 		res.Version.ConsensusVersion = int32(params2.Version.ConsensusVersion)
+	}
+	if params2.Validator != nil {
+		validator := ValidatorParamsFromProto(params2.Validator)
+		// FULL params, the activating update's included, keep the threshold the
+		// update leaves out; below them the group is replaced whole, as history
+		// was built.
+		if res.Version.FullCommitmentEnabled() && validator.VotingPowerThreshold == nil {
+			validator.VotingPowerThreshold = res.Validator.VotingPowerThreshold
+		}
+		res.Validator = validator
 	}
 	if params2.Synchrony != nil {
 		if params2.Synchrony.MessageDelay != nil {
@@ -578,8 +657,10 @@ func (params ConsensusParams) UpdateConsensusParams(params2 *tmproto.ConsensusPa
 func (params *ConsensusParams) ToProto() tmproto.ConsensusParams {
 	pb := tmproto.ConsensusParams{
 		Block: &tmproto.BlockParams{
-			MaxBytes: params.Block.MaxBytes,
-			MaxGas:   params.Block.MaxGas,
+			MaxBytes:         params.Block.MaxBytes,
+			MaxGas:           params.Block.MaxGas,
+			MaxWitnessBytes:  params.Block.MaxWitnessBytes,
+			WitnessRetention: params.Block.WitnessRetention,
 		},
 		Evidence: &tmproto.EvidenceParams{
 			MaxAgeNumBlocks: params.Evidence.MaxAgeNumBlocks,
@@ -621,8 +702,10 @@ func ConsensusParamsFromProto(pbParams tmproto.ConsensusParams) ConsensusParams 
 	c := ConsensusParams{}
 	if pbParams.Block != nil {
 		c.Block = BlockParams{
-			MaxBytes: pbParams.Block.MaxBytes,
-			MaxGas:   pbParams.Block.MaxGas,
+			MaxBytes:         pbParams.Block.MaxBytes,
+			MaxGas:           pbParams.Block.MaxGas,
+			MaxWitnessBytes:  pbParams.Block.MaxWitnessBytes,
+			WitnessRetention: pbParams.Block.WitnessRetention,
 		}
 	}
 
