@@ -2,6 +2,7 @@ package consensus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"sync"
@@ -339,28 +340,28 @@ type sidecarStore struct {
 	reads    *int
 }
 
-func (s sidecarStore) LoadWitnessData(height int64) []byte {
+func (s sidecarStore) ReadWitnessData(height int64) ([]byte, error) {
 	if s.reads != nil {
 		*s.reads++
 	}
 	if s.hidden[height] {
-		return nil
+		return nil, nil
 	}
-	bz := s.BlockStore.LoadWitnessData(height)
+	bz, err := s.BlockStore.ReadWitnessData(height)
 	if s.tampered[height] && len(bz) > 0 {
 		bz[len(bz)-1] ^= 0xff
 	}
-	return bz
+	return bz, err
 }
 
-func (s sidecarStore) LoadWitnessStatus(height int64) types.WitnessStatus {
+func (s sidecarStore) ReadWitnessStatus(height int64) (types.WitnessStatus, error) {
 	if s.reads != nil {
 		*s.reads++
 	}
 	if status, ok := s.statuses[height]; ok {
-		return status
+		return status, nil
 	}
-	return s.BlockStore.LoadWitnessStatus(height)
+	return s.BlockStore.ReadWitnessStatus(height)
 }
 
 // The witness mode of each replayed block follows S "ABCI handshake": the
@@ -807,8 +808,48 @@ func TestReplayStopsOnCorruptWitnessRecords(t *testing.T) {
 				_, _, err = c.with(bs).replay(t, app, final, 0, make([]byte, crypto.DefaultAppHashSize))
 			})
 			require.ErrorContains(t, err, fmt.Sprintf("height %d", chainSize))
+			assert.ErrorIs(t, err, store.ErrCorruptRecord)
 			assert.ErrorContains(t, err, "re-sync")
 			assert.Equal(t, []int64{1}, app.finalizedHeights())
 		})
 	}
+
+	// A failed database read is not reported as a corrupt record.
+	for key := range extra {
+		db := dbm.NewMemDB()
+		bs := store.NewBlockStore(db)
+		for i := range c.blocks {
+			require.NoError(t, bs.SaveBlockWithWitness(c.blocks[i], c.parts[i], c.commits[i], c.witnesses[i],
+				types.WitnessStatusValidated))
+		}
+		t.Run(fmt.Sprintf("read error on key %X", key), func(t *testing.T) {
+			failing := store.NewBlockStore(getFailingDB{DB: db, fail: key})
+			app := newReplayApp(t)
+			var err error
+			require.NotPanics(t, func() {
+				_, _, err = c.with(failing).replay(t, app, final, 0, make([]byte, crypto.DefaultAppHashSize))
+			})
+			require.ErrorIs(t, err, errGetFailed)
+			assert.NotErrorIs(t, err, store.ErrCorruptRecord)
+			assert.ErrorContains(t, err, fmt.Sprintf("height %d", chainSize))
+			assert.ErrorContains(t, err, "check the node's database and disk")
+			assert.NotContains(t, err.Error(), "re-sync")
+			assert.Equal(t, []int64{1}, app.finalizedHeights())
+		})
+	}
+}
+
+var errGetFailed = errors.New("disk read failed")
+
+// getFailingDB fails every Get of the key fail with errGetFailed.
+type getFailingDB struct {
+	dbm.DB
+	fail string
+}
+
+func (db getFailingDB) Get(key []byte) ([]byte, error) {
+	if string(key) == db.fail {
+		return nil, errGetFailed
+	}
+	return db.DB.Get(key)
 }

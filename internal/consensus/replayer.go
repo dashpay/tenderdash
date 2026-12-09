@@ -11,6 +11,7 @@ import (
 	"github.com/dashpay/tenderdash/crypto/merkle"
 	"github.com/dashpay/tenderdash/internal/eventbus"
 	sm "github.com/dashpay/tenderdash/internal/state"
+	"github.com/dashpay/tenderdash/internal/store"
 	"github.com/dashpay/tenderdash/libs/log"
 	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	"github.com/dashpay/tenderdash/types"
@@ -398,16 +399,29 @@ func (r *BlockReplayer) replayWitnesses(
 	}
 }
 
-// loadWitness reads the witness status and the sidecar stored for height. The
-// store panics on a corrupt record; replay stops with an error instead.
-func (r *BlockReplayer) loadWitness(height int64) (status types.WitnessStatus, sidecar []byte, err error) {
-	defer func() {
-		if p := recover(); p != nil {
-			err = replayStopError(height, "read the stored witness status and sidecar",
-				fmt.Errorf("corrupt witness record: %v", p))
-		}
-	}()
-	return r.store.LoadWitnessStatus(height), r.store.LoadWitnessData(height), nil
+// loadWitness reads the witness status and the sidecar stored for height.
+func (r *BlockReplayer) loadWitness(height int64) (types.WitnessStatus, []byte, error) {
+	status, err := r.store.ReadWitnessStatus(height)
+	if err != nil {
+		return types.WitnessStatusNone, nil, witnessReadError(height, "witness status", err)
+	}
+	sidecar, err := r.store.ReadWitnessData(height)
+	if err != nil {
+		return types.WitnessStatusNone, nil, witnessReadError(height, "witness sidecar", err)
+	}
+	return status, sidecar, nil
+}
+
+// witnessReadError stops replay on a failed read of the stored record at
+// height: a record that does not decode, or a database read error.
+func witnessReadError(height int64, record string, err error) error {
+	if errors.Is(err, store.ErrCorruptRecord) {
+		return replayStopError(height, "decode the stored "+record, err)
+	}
+	return fmt.Errorf(
+		"blockReplayer read the stored %s at height %d; check the node's database and disk, then restart the node: %w",
+		record, height, err,
+	)
 }
 
 // filterWitnessFields clears the witness part set header of block, a stored
