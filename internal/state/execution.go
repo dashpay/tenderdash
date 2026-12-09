@@ -321,9 +321,7 @@ func (blockExec *BlockExecutor) CreateProposalBlock(
 
 	block.SetTxs(itxs)
 
-	if ver := response.GetAppVersion(); ver > 0 {
-		block.Version.App = ver
-	}
+	block.Version.App = response.GetAppVersion()
 
 	rp, err := RoundParamsFromPrepareProposal(response, round)
 	if err != nil {
@@ -832,8 +830,6 @@ func (state State) Update(
 ) (State, error) {
 
 	nextVersion := state.Version
-	// The proposer's PrepareProposal response sets the committed header's app version.
-	nextVersion.Consensus.App = header.Version.App
 
 	// NOTE: LastBlockRound, LastStateIDHash, AppHash and VoteExtension has not been populated.
 	// It will be filled on state.Save.

@@ -49,6 +49,7 @@ import (
 	tmtime "github.com/dashpay/tenderdash/libs/time"
 	"github.com/dashpay/tenderdash/rpc/coretypes"
 	"github.com/dashpay/tenderdash/types"
+	"github.com/dashpay/tenderdash/version"
 )
 
 func TestNodeStartStop(t *testing.T) {
@@ -404,13 +405,22 @@ func TestNodeSetAppVersion(t *testing.T) {
 	// default config uses the kvstore app
 	appVersion := kvstore.ProtocolVersion
 
-	// check version is set in state
-	state, err := n.stateStore.Load()
-	require.NoError(t, err)
-	assert.Equal(t, state.Version.Consensus.App, appVersion)
+	// node info reports the version returned by the handshake
+	assert.Equal(t, appVersion, n.nodeInfo.ProtocolVersion.App)
+}
 
-	// check version is set in node info
-	assert.Equal(t, n.nodeInfo.ProtocolVersion.App, appVersion)
+// A seed runs no application, so it reports application version 0.
+func TestSeedNodeInfoReportsNoAppVersion(t *testing.T) {
+	cfg, err := config.ResetTestRoot(t.TempDir(), "seed_node_info_app_version")
+	require.NoError(t, err)
+	cfg.Mode = config.ModeSeed
+	genDoc := &types.GenesisDoc{ChainID: "seed-node-info-app-version"}
+	state := sm.State{Version: sm.InitStateVersion}
+
+	nodeInfo, err := makeSeedNodeInfo(cfg, types.GenNodeKey(), genDoc, state)
+	require.NoError(t, err)
+	assert.Equal(t, version.BlockProtocol, nodeInfo.ProtocolVersion.Block)
+	assert.Zero(t, nodeInfo.ProtocolVersion.App)
 }
 
 // create a proposal block using real and full
@@ -697,7 +707,6 @@ func TestMaxProposalBlockSize(t *testing.T) {
 	state.LastResultsHash = crypto.Checksum([]byte("last_results_hash"))
 	state.LastAppHash = crypto.Checksum([]byte("app_hash"))
 	state.Version.Consensus.Block = math.MaxInt64
-	state.Version.Consensus.App = math.MaxInt64
 	maxChainID := ""
 	for i := 0; i < types.MaxChainIDLen; i++ {
 		maxChainID += "𠜎"

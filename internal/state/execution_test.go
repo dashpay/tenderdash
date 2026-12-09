@@ -38,6 +38,7 @@ import (
 	"github.com/dashpay/tenderdash/libs/rand"
 	tmtypes "github.com/dashpay/tenderdash/proto/tendermint/types"
 	"github.com/dashpay/tenderdash/types"
+	"github.com/dashpay/tenderdash/version"
 )
 
 var (
@@ -111,7 +112,6 @@ func TestApplyBlock(t *testing.T) {
 	assert.Equal(t, validatorsBefore, block.ValidatorsHash, "validators should change from the next block")
 
 	// TODO check state and mempool
-	assert.EqualValues(t, 1, state.Version.Consensus.App, "App version wasn't updated")
 }
 
 // TestFinalizeBlockByzantineValidators ensures we send byzantine validators list.
@@ -525,7 +525,11 @@ func TestOverrideAppVersion(t *testing.T) {
 	lastCommit := types.NewCommit(height-1, 0, types.BlockID{}, nil, nil)
 	txResults := factory.ExecTxResults(txs)
 
-	app.On("PrepareProposal", mock.Anything, mock.Anything).Return(&abci.ResponsePrepareProposal{
+	// PrepareProposal carries only the block version; the application chooses the app version.
+	app.On("PrepareProposal", mock.Anything,
+		mock.MatchedBy(func(r *abci.RequestPrepareProposal) bool {
+			return r.Version.Block == version.BlockProtocol && r.Version.App == 0
+		})).Return(&abci.ResponsePrepareProposal{
 		TxRecords:  txsToTxRecords(txs),
 		AppHash:    rand.Bytes(crypto.DefaultAppHashSize),
 		TxResults:  txResults,
@@ -556,6 +560,16 @@ func TestOverrideAppVersion(t *testing.T) {
 	_, err = blockExec.ProcessProposal(ctx, block1, round, state, true, types.VerifiedCommit{})
 	require.NoError(t, err)
 	assert.EqualValues(t, appVersion, block1.Version.App, "App version should be overridden by PrepareProposal")
+
+	// The header takes its app version only from the response, so zero is rejected.
+	pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(txs).Once()
+	app.On("PrepareProposal", mock.Anything, mock.Anything).Return(&abci.ResponsePrepareProposal{
+		TxRecords: txsToTxRecords(txs),
+		AppHash:   rand.Bytes(crypto.DefaultAppHashSize),
+		TxResults: txResults,
+	}, nil).Once()
+	_, _, err = blockExec.CreateProposalBlock(ctx, height, round, state, lastCommit, proposer.ProTxHash, 1)
+	require.ErrorContains(t, err, "app version cannot be 0")
 
 	app.AssertExpectations(t)
 }

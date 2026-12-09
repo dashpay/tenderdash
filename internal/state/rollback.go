@@ -73,11 +73,8 @@ func Rollback(bs BlockStore, ss Store) (int64, []byte, error) {
 	// build the new state from the old state and the prior block
 	rolledBackState := State{
 		Version: Version{
-			Consensus: version.Consensus{
-				Block: version.BlockProtocol,
-				App:   rollbackBlock.Header.Version.App,
-			},
-			Software: version.TMCoreSemVer,
+			Consensus: ConsensusVersion{Block: version.BlockProtocol},
+			Software:  version.TMCoreSemVer,
 		},
 		// immutable fields
 		ChainID:       invalidState.ChainID,

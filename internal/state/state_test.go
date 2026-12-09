@@ -618,9 +618,7 @@ func TestStateMakeBlock(t *testing.T) {
 	tearDown, _, state := setupTestCase(t)
 	defer tearDown(t)
 
-	stateVersion := state.Version.Consensus
-	// temporary workaround; state.Version.Consensus is deprecated and will be removed
-	stateVersion.App = kvstore.ProtocolVersion
+	stateVersion := version.Consensus{Block: state.Version.Consensus.Block, App: kvstore.ProtocolVersion}
 	var height int64 = 2
 	state.LastBlockHeight = height - 1
 	proposerProTxHash := state.GetProposerFromState(height, 0).ProTxHash
@@ -772,25 +770,27 @@ func assertLLMQDataWithValidatorSet(t *testing.T, ld *llmq.Data, valSet *types.V
 	require.Equal(t, ld.ThresholdPubKey, valSet.ThresholdPublicKey)
 }
 
-// The application version recorded in state follows the committed block header,
-// which the proposer's PrepareProposal response sets; consensus parameters carry
-// no application version.
-func TestStateUpdateTakesAppVersionFromCommittedHeader(t *testing.T) {
+// A state stored while it carried the application version still loads; the
+// version is ignored and not written back.
+func TestStateFromProtoIgnoresStoredAppVersion(t *testing.T) {
 	tearDown, _, state := setupTestCase(t)
 	defer tearDown(t)
 
-	state.Version.Consensus.App = 1
-	ctx := dash.ContextWithProTxHash(context.Background(), state.Validators.GetByIndex(0).ProTxHash)
-	changes, err := state.NewStateChangeset(ctx, sm.RoundParams{})
+	pb, err := state.ToProto()
+	require.NoError(t, err)
+	pb.Version.Consensus.App = 7
+	stored, err := pb.Marshal()
 	require.NoError(t, err)
 
-	header := types.Header{
-		Version: version.Consensus{Block: version.BlockProtocol, App: 7},
-		Height:  state.LastBlockHeight + 1,
-	}
-	newState, err := state.Update(types.BlockID{}, &header, &changes)
+	var decoded tmstate.State
+	require.NoError(t, decoded.Unmarshal(stored))
+	loaded, err := sm.FromProto(&decoded)
 	require.NoError(t, err)
-	assert.EqualValues(t, 7, newState.Version.Consensus.App)
+	assert.Equal(t, state.Version.Consensus.Block, loaded.Version.Consensus.Block)
+
+	reencoded, err := loaded.ToProto()
+	require.NoError(t, err)
+	assert.Zero(t, reencoded.Version.Consensus.App)
 }
 
 func TestStateRejectsUnsupportedConsensusVersion(t *testing.T) {

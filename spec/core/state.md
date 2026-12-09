@@ -15,7 +15,7 @@ and the signed `StateID` have their own definitions in
 | `ConsensusParams` | Parameters used to validate the next block. |
 | `LastAppHash`, `LastResultsHash` | Application state and transaction-result commitments of the last committed block. |
 | `LastHeightValidatorsChanged`, `LastHeightConsensusParamsChanged` | Heights at which changes become active. |
-| `Version` | Consensus block/application versions and software version. |
+| `Version` | Block protocol version and software version. Block headers carry the application version. |
 
 The ephemeral [round state](../consensus/consensus.md#round-state) is separate
 from this committed state. Pending next validators and parameters are held in

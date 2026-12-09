@@ -46,6 +46,9 @@ type StateProvider interface {
 	Commit(ctx context.Context, height uint64) (*types.Commit, error)
 	// State returns a state object at the given height.
 	State(ctx context.Context, height uint64) (sm.State, error)
+	// AppVersion returns the application version of the block after the given
+	// height, which the application reports once it restores a snapshot there.
+	AppVersion(ctx context.Context, height uint64) (uint64, error)
 }
 
 // stateProviderRPC is a state provider using RPC to communicate with light clients.
@@ -135,6 +138,17 @@ func (s *stateProviderRPC) AppHash(ctx context.Context, height uint64) (tmbytes.
 	return header.AppHash, nil
 }
 
+// AppVersion implements StateProvider.
+func (s *stateProviderRPC) AppVersion(ctx context.Context, height uint64) (uint64, error) {
+	s.Lock()
+	defer s.Unlock()
+	lightBlock, err := s.verifyLightBlockAtHeight(ctx, height+1, time.Now())
+	if err != nil {
+		return 0, err
+	}
+	return lightBlock.Version.App, nil
+}
+
 // Commit implements StateProvider.
 func (s *stateProviderRPC) Commit(ctx context.Context, height uint64) (*types.Commit, error) {
 	s.Lock()
@@ -174,7 +188,7 @@ func (s *stateProviderRPC) State(ctx context.Context, height uint64) (sm.State, 
 	}
 
 	state.Version = sm.Version{
-		Consensus: currentLightBlock.Version,
+		Consensus: sm.ConsensusVersion{Block: currentLightBlock.Version.Block},
 		Software:  version.TMCoreSemVer,
 	}
 	state.LastBlockHeight = lastLightBlock.Height
@@ -292,6 +306,17 @@ func (s *stateProviderP2P) AppHash(ctx context.Context, height uint64) (tmbytes.
 	return header.AppHash, nil
 }
 
+// AppVersion implements StateProvider.
+func (s *stateProviderP2P) AppVersion(ctx context.Context, height uint64) (uint64, error) {
+	s.Lock()
+	defer s.Unlock()
+	lightBlock, err := s.verifyLightBlockAtHeight(ctx, height+1, time.Now())
+	if err != nil {
+		return 0, err
+	}
+	return lightBlock.Version.App, nil
+}
+
 // Commit implements StateProvider.
 func (s *stateProviderP2P) Commit(ctx context.Context, height uint64) (*types.Commit, error) {
 	s.Lock()
@@ -331,7 +356,7 @@ func (s *stateProviderP2P) State(ctx context.Context, height uint64) (sm.State, 
 	}
 
 	state.Version = sm.Version{
-		Consensus: currentLightBlock.Version,
+		Consensus: sm.ConsensusVersion{Block: currentLightBlock.Version.Block},
 		Software:  version.TMCoreSemVer,
 	}
 	state.LastBlockHeight = lastLightBlock.Height
