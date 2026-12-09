@@ -53,8 +53,8 @@ application's `(LastBlockHeight, LastBlockAppHash)`:
 
 Each replayed block is processed with the consensus parameters in force at
 its height. From `CONSENSUS_VERSION_3`, a block that has a witness sidecar is
-processed as the segregated witness specification ("ABCI handshake")
-requires (`BlockReplayer.replayWitnesses`):
+processed as `spec/core/segregated-witness.md` ("ABCI handshake", added by
+#1673) requires (`BlockReplayer.replayWitnesses`):
 
 | Sidecar held | Witness status | Block applied (height ≤ state height) | `ProcessProposal` |
 | -------------- | ---------------- | --------------------------------------- | ------------------- |
@@ -74,12 +74,15 @@ each height and compares the `ProcessProposal` result with the stored header
 Below version 3 a loaded block's witness part set header is cleared.
 
 Replay stops, and the node does not start, when a sidecar it needs is not
-held, a stored witness status or sidecar part is corrupt, the stored sidecar
-does not match the block or is invalid, the application rejects the block,
+held, a stored witness status or sidecar part is corrupt or cannot be read,
+the stored sidecar does not match the block or is invalid, the application
+rejects the block,
 the `ProcessProposal` result does not match the header, or the parameters or
 validators of a height are not stored. The error names the height, the failed
 step and the remedy: check the application and the stores, or roll back and
-re-sync the node. Replay never falls back to omitting witnesses.
+re-sync the node; for a failed database read, check the database and disk
+and restart. Replay never falls back to omitting witnesses. `LoadBlock`,
+`LoadBlockMeta` and `LoadSeenCommitAt` still panic on a corrupt record.
 
 ## Start-up: WAL catch-up
 
