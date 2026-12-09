@@ -464,9 +464,10 @@ func (txmp *TxMempool) allEntriesSorted() []*WrappedTx {
 
 // ReapMaxBytesMaxGas returns a slice of valid transactions that fit within the
 // size and gas constraints, and their witnesses, which fit in maxWitnessBytes
-// as the entries of a sidecar. The results are ordered by nonincreasing
-// priority, with ties broken by increasing order of arrival.  Reaping
-// transactions does not remove them from the mempool.
+// as the entries of a sidecar. It stops at the first transaction over the size
+// or gas limit and skips one over the witness limit. The results are ordered
+// by nonincreasing priority, with ties broken by increasing order of arrival.
+// Reaping transactions does not remove them from the mempool.
 //
 // If maxBytes < 0, no limit is set on the total size in bytes.
 // If maxGas < 0, no limit is set on the total gas cost.
@@ -484,16 +485,21 @@ func (txmp *TxMempool) ReapMaxBytesMaxGas(maxBytes, maxGas, maxWitnessBytes int6
 	for _, w := range txmp.allEntriesSorted() {
 		// N.B. When computing byte size, we need to include the overhead for
 		// encoding as protobuf to send to the application.
-		totalGas += w.gasWanted
-		totalBytes += types.ComputeProtoSizeForTxs([]types.Tx{w.tx})
-		// A sidecar has an entry for every transaction, empty ones included.
-		sidecarBytes += types.WitnessEntrySize(w.witness)
-		withWitness := hasWitness || len(w.witness) != 0
-		if (maxGas >= 0 && totalGas > maxGas) || (maxBytes >= 0 && totalBytes > maxBytes) ||
-			(maxWitnessBytes >= 0 && withWitness && sidecarBytes > maxWitnessBytes) {
+		gas := totalGas + w.gasWanted
+		size := totalBytes + types.ComputeProtoSizeForTxs([]types.Tx{w.tx})
+		if (maxGas >= 0 && gas > maxGas) || (maxBytes >= 0 && size > maxBytes) {
 			break
 		}
-		hasWitness = withWitness
+		// A sidecar has an entry for every transaction, empty ones included.
+		sidecar := sidecarBytes + types.WitnessEntrySize(w.witness)
+		withWitness := hasWitness || len(w.witness) != 0
+		// A transaction that overflows the witness budget is skipped, not
+		// counted: the mempool admits a witness as large as the whole budget,
+		// which would otherwise hold back every transaction after it.
+		if maxWitnessBytes >= 0 && withWitness && sidecar > maxWitnessBytes {
+			continue
+		}
+		totalGas, totalBytes, sidecarBytes, hasWitness = gas, size, sidecar, withWitness
 		keep = append(keep, w.tx)
 		witnesses = append(witnesses, w.witness)
 	}
