@@ -299,9 +299,10 @@ Stable-marshaler options in the source schema support the implementation but are
 not the cross-language definition. Generic “deterministic protobuf” serialization
 alone is not a sufficient contract; see the official
 [serialization is not canonical](https://protobuf.dev/programming-guides/serialization-not-canonical/)
-guidance. Implementations MUST satisfy these rules and the shared conformance
-vectors. The domain prefix is included only for FULL;
-never apply it retroactively to a legacy hash.
+guidance. Implementations MUST satisfy these rules and the shared
+[conformance vectors](https://github.com/dashpay/tenderdash/blob/b4f0bd2bb379d25d2bed81a07b1be4d4a06178f7/spec/consensus/consensus-params-commitment-vectors.json)
+(`spec/consensus/consensus-params-commitment-vectors.json`). The domain prefix is
+included only for FULL; never apply it retroactively to a legacy hash.
 
 ## Activation and ordinary updates
 
@@ -335,10 +336,11 @@ validator group replaces `pub_key_types`, while its optional
 `voting_power_threshold` is applied by presence: absent keeps the previous
 value, `0` clears the override so the live threshold follows the quorum type
 (the canonical LLMQ threshold, or the size-based floor of an unknown type), and
-a positive value sets the override. Recompute the candidate validator set's
-live voting threshold from the merged parameters whenever the threshold is
-present, even when membership does not change, so a cleared override resets a
-copied one to the quorum-default representation (`VotingPowerThreshold = 0`).
+a positive value sets the override. At version 3 or later, derive the candidate
+validator set's live voting threshold from the merged parameters, even when
+membership does not change: a positive value is the live threshold, and an unset
+or zero value gives the quorum-default representation
+(`VotingPowerThreshold = 0`), so a previously copied threshold never survives it.
 The snapshot keeps the merged value, so a never-set threshold and an explicit
 zero stay distinct while selecting the same runtime default. A signed parameter
 hash MUST NOT coexist with a validator-set threshold that differs from the
@@ -423,22 +425,14 @@ The implementation does the following:
    Tenderdash does not check `Version.App` on non-proposers
    ([`internal/state/validation.go:114`](../../internal/state/validation.go)); the
    application MUST verify it in ProcessProposal.
-3. **Committed state.** `State.Update` sets `State.Version.Consensus.App` from the
-   committed header's `Version.App`
-   ([`internal/state/execution.go:827`](../../internal/state/execution.go)), not
-   from parameters. InitChain keeps the value that the handshake took from
-   `ResponseInfo` at height 0
-   ([`internal/consensus/replay.go:304`](../../internal/consensus/replay.go)).
-   Rollback takes it from the header of the block rolled back to
-   ([`internal/state/rollback.go:78`](../../internal/state/rollback.go)).
-4. **Example applications.** The kvstore example and the e2e application do not
+3. **Example applications.** The kvstore example and the e2e application do not
    send the field in parameter updates.
-5. **InitChain.** `RequestInitChain.consensus_params` carries no application
+4. **InitChain.** `RequestInitChain.consensus_params` carries no application
    version, and Tenderdash adds no dedicated field for it. The application MUST
    determine its initial protocol version itself, for example per network, from
    its own configuration or from the genesis `app_state`, which Tenderdash passes
    unchanged in `RequestInitChain.app_state_bytes`.
-6. **Compatibility.** Protobuf decoding ignores field 1 sent by older applications
+5. **Compatibility.** Protobuf decoding ignores field 1 sent by older applications
    in `InitChain`, `PrepareProposal` or `ProcessProposal` parameter updates, and in
    stored parameters. Genesis JSON containing
    `consensus_params.version.app_version` still loads, because
@@ -474,10 +468,6 @@ The following remain for the implementation:
    [`node/setup.go:447`](../../node/setup.go) for seeds, which have no application
    and report 0). Peer compatibility checks only the block version
    ([`types/node_info.go:148`](../../types/node_info.go)).
-
-State sync's own application-version check (`verifyApp`) is not part of this
-work: state sync is unsupported (see
-[Light verification and history](#light-verification-and-history)).
 
 ## Integration and implementation sequence
 
@@ -537,7 +527,7 @@ work: state sync is unsupported (see
 | Transition | Complete H-1 proposal accepted, incomplete transition rejected; current/next hashes at H-2/H-1/H agree across proposer, validators, stored state and RPC. With unchanged members, an update (activating or later) with an absent threshold keeps a positive override, `0` clears it and resets the derived threshold, and a positive value replaces it; an update without a validator group keeps it. Below version 3, a present validator group with an absent threshold still clears the override. Complete genesis at consensus version 3 works. An InitChain response raising the version from below 3 is checked for completeness on its own: complete accepted (an absent threshold keeps the genesis value), missing group or duration rejected; a response lowering the genesis consensus version rejected, whatever the genesis version. |
 | Encoding | Cross-language bytes and hashes for valid complete snapshots, zero-value omission, threshold presence, `max_gas = -1`, list order, UTF-8 and duration boundaries; reject duplicate/unknown fields and nonminimal encodings. |
 | Authentication | Substitute each previously unhashed field in RPC responses that a light client verifies; correlate response height and signed header. State sync is not tested: it is unsupported. |
-| Application version | Proposal with zero `app_version` rejected; committed and rolled-back state follow the header app version; legacy hashes unchanged; field 1 from an old application and in genesis JSON ignored. |
+| Application version | Proposal with zero `app_version` rejected; legacy hashes unchanged; field 1 from an old application and in genesis JSON ignored. |
 | Recovery | Replay and restart before/at/after H; historical signature/block-ID vectors unchanged; persisted consensus version and optional threshold survive round trips. |
 | Quorum and policy | Retain Core-backed membership/key binding and all legacy trust defenses; authenticate FULL mutable thresholds without genesis pinning; do not claim raised-threshold signer-count attestation. |
 

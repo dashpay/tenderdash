@@ -397,7 +397,7 @@ parameter is absent from a particular header-hash subset.
 
 | Name        | Type   | Description                   | Field Number |
 |-------------|--------|-------------------------------|--------------|
-| consensus_version | `ConsensusVersion` | Version of the consensus protocol, selecting the [proposer strategy](../consensus/proposer-selection.md). `CONSENSUS_VERSION_2` also enables [proposer liveness](../consensus/consensus-proposer-liveness.md), and `CONSENSUS_VERSION_3` selects the [full consensus parameter commitment](../consensus/consensus-params-commitment.md) and [segregated witness](https://github.com/dashpay/tenderdash/pull/1673) (both draft). | 2 |
+| consensus_version | `ConsensusVersion` | Version of the consensus protocol, selecting the [proposer strategy](../consensus/proposer-selection.md). `CONSENSUS_VERSION_2` also enables [proposer liveness](../consensus/consensus-proposer-liveness.md), and `CONSENSUS_VERSION_3` selects the [full consensus parameter commitment](../consensus/consensus-params-commitment.md) and [segregated witness](https://github.com/dashpay/tenderdash/pull/1673) (both draft). An update MUST NOT lower it ([never decrease](../consensus/consensus-params-commitment.md#consensus-version-selects-the-hash-rule)). | 2 |
 
 Field 1 (`app_version`) is reserved. The application version is not a consensus
 parameter; see
