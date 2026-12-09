@@ -151,6 +151,18 @@ func onlyValidatorIsUs(state sm.State, proTxHash types.ProTxHash) bool {
 	return state.Validators.Size() == 1 && state.Validators.HasProTxHash(proTxHash)
 }
 
+// blockExecutorOptions returns the options of the node's block executor.
+func blockExecutorOptions(cfg *config.Config, logger log.Logger, metrics *sm.Metrics) []func(*sm.BlockExecutor) {
+	opts := []func(*sm.BlockExecutor){
+		sm.BlockExecWithLogger(logger.With("module", "state")),
+		sm.BockExecWithMetrics(metrics),
+	}
+	if cfg.SidecarPruning {
+		opts = append(opts, sm.BlockExecWithSidecarPruning(cfg.SidecarRetention))
+	}
+	return opts
+}
+
 func createMempoolReactor(
 	logger log.Logger,
 	cfg *config.Config,

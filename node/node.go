@@ -332,13 +332,6 @@ func makeNode(
 	node.services = append(node.services, mpReactor)
 
 	// make block executor for consensus and blockchain reactors to execute blocks
-	blockExecOpts := []func(*sm.BlockExecutor){
-		sm.BlockExecWithLogger(logger.With("module", "state")),
-		sm.BockExecWithMetrics(nodeMetrics.state),
-	}
-	if cfg.SidecarPruning {
-		blockExecOpts = append(blockExecOpts, sm.BlockExecWithSidecarPruning(cfg.SidecarRetention))
-	}
 	blockExec := sm.NewBlockExecutor(
 		stateStore,
 		proxyApp,
@@ -346,7 +339,7 @@ func makeNode(
 		evPool,
 		blockStore,
 		eventBus,
-		blockExecOpts...,
+		blockExecutorOptions(cfg, logger, nodeMetrics.state)...,
 	)
 
 	// Determine whether we should attempt state sync.
