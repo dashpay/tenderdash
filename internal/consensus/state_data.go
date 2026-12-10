@@ -526,7 +526,7 @@ func (s *StateData) readyToApplyCommit(
 		return false, fmt.Errorf("error verifying commit: %w", err)
 	}
 
-	// Matching complete parts already determine the block; a conflicting hash
+	// Matching complete parts already determine the block; a conflicting BlockID
 	// cannot be resolved by parking the commit and waiting for more parts.
 	if s.ProposalBlock != nil && s.ProposalBlockParts.IsComplete() &&
 		s.ProposalBlockParts.HasHeader(commit.BlockID.PartSetHeader) &&

@@ -81,10 +81,9 @@ func (cs *TryAddCommitAction) Execute(ctx context.Context, stateEvent StateEvent
 			// rollback: prepareCommitForApply has already retargeted the round state
 			// to commit.BlockID, but when the block is still held afterwards that
 			// retarget kept the block and its parts. It can only have dropped a
-			// Proposal whose BlockID differs from the commit's in the state ID; such
-			// a commit fails verifyHeldCommit's block check anyway (it needs a quorum
-			// signature over a wrong state ID), and losing that Proposal costs at
-			// most a nil prevote in this round.
+			// Proposal whose BlockID differs from the commit's in the state ID, which
+			// takes a quorum signature over a wrong state ID; losing that Proposal
+			// costs at most a nil prevote in this round.
 			held := stateData.holdsProposalBlock(commit.BlockID)
 			if held {
 				if err := verifyHeldCommit(ctx, cs.logger, cs.blockExec, stateData, commit); err != nil {
@@ -245,14 +244,14 @@ func verifyCommitBlock(
 		// The part set header agrees (checked above), so the hash or the state ID
 		// differs; the operator is told which.
 		if !bytes.Equal(block.Hash(), commit.BlockID.Hash) {
-			logger.Error("proposal block does not match the commit BlockID",
+			logger.Error("proposal block hash does not match the commit BlockID",
 				"height", commit.Height,
 				"node_proTxHash", proTxHash.ShortString(),
 				"block", block,
 				"commit", commit,
 				"complete_proposal", stateData.isProposalComplete(),
 			)
-			return false, fmt.Errorf("cannot finalize commit; proposal block does not match the commit BlockID")
+			return false, fmt.Errorf("cannot finalize commit; proposal block hash does not match the commit BlockID")
 		}
 		// The third field, and the only one nothing else here would notice. A commit
 		// agreeing on hash and part set header while naming a different state ID is

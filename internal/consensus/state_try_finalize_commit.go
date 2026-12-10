@@ -81,7 +81,8 @@ func (cs *TryFinalizeCommitAction) finalizeCommit(ctx context.Context, ctrl *Con
 	block, blockParts := stateData.ProposalBlock, stateData.ProposalBlockParts
 
 	// Decomposed rather than asked through holdsProposalBlock: each arm names
-	// which half broke, and that name is all the operator gets from a panic.
+	// what broke (the commit's majority, the part set header, the block against
+	// the complete BlockID), and that name is all the operator gets from a panic.
 	if !ok {
 		panic("cannot finalize commit; commit does not have 2/3 majority")
 	}
