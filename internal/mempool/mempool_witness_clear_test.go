@@ -77,7 +77,7 @@ func TestTxMempool_RefusalStartedBeforeCacheClear(t *testing.T) {
 
 			assert.True(t, txmp.cache.Has(tc.tx), "the entry made after the clear stays")
 			assert.Nil(t, txmp.cache.Rejection(tc.tx), "no refusal is stored for the entry made after the clear")
-			assert.Nil(t, txmp.GetTxByHash(tc.tx.Key()))
+			assert.Nil(t, heldTx(txmp, tc.tx.Key()))
 		})
 	}
 }
@@ -129,14 +129,14 @@ func TestTxMempool_RecheckRefusalStartedBeforeCacheClear(t *testing.T) {
 			txmp.Flush()
 			_, err = submit(ctx, txmp, tx, TxInfo{})
 			require.NoError(t, err)
-			require.NotNil(t, txmp.GetTxByHash(tx.Key()), "the copy submitted after the flush is held")
+			require.NotNil(t, heldTx(txmp, tx.Key()), "the copy submitted after the flush is held")
 
 			release()
 			txmp.recheckWorkers.Wait()
 
 			assert.True(t, txmp.cache.Has(tx), "the entry made after the flush stays")
 			assert.Nil(t, txmp.cache.Rejection(tx), "no refusal is stored for the entry made after the flush")
-			assert.NotNil(t, txmp.GetTxByHash(tx.Key()), "the copy submitted after the flush stays held")
+			assert.NotNil(t, heldTx(txmp, tx.Key()), "the copy submitted after the flush stays held")
 		})
 	}
 }

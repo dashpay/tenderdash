@@ -98,7 +98,7 @@ func TestTxMempool_CommittedBeforeWitnessRules(t *testing.T) {
 			_, err := submit(ctx, txmp, tx, tc.info)
 			tc.verify(t, err)
 			assert.Zero(t, app.calls())
-			assert.Nil(t, txmp.GetTxByHash(tx.Key()))
+			assert.Nil(t, heldTx(txmp, tx.Key()))
 		})
 	}
 }
