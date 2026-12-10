@@ -132,6 +132,7 @@
     "latest_app_hash": "2525252525252525252525252525252525252525252525252525252525252525",
     "latest_block_height": "2",
     "latest_block_time": "2026-12-09T00:00:02Z",
+    "latest_app_version": "1",
     "earliest_block_hash": "23C321E960AD48AF402271803C76E4E4C287308333378B9707BF5C139C2F2C6F",
     "earliest_app_hash": "2525252525252525252525252525252525252525252525252525252525252525",
     "earliest_block_height": "1",
