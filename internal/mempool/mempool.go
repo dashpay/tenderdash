@@ -209,12 +209,13 @@ func (txmp *TxMempool) TxsAvailable() <-chan struct{} {
 //
 // CheckTx reports an error without adding tx if:
 //
-// - The pair of tx and its witness (txInfo.Witness) is malformed, or the
-// consensus parameters in force refuse the witness (see CheckWitness).
+// - The pair of tx and its witness (txInfo.Witness) is malformed (see
+// CheckWitness).
 // - The size of tx and its witness together exceeds the configured maximum
 // transaction size.
 // - The pre-check hook is defined and reports an error for tx.
 // - The transaction was committed recently (types.ErrTxAlreadyCommitted).
+// - The consensus parameters in force refuse the witness (see CheckWitness).
 // - The transaction already exists in the mempool or the cache.
 // - The proxy connection to the application fails.
 //
@@ -251,7 +252,11 @@ func (txmp *TxMempool) CheckTx(
 
 		// A refused pair leaves no trace in the cache, so that it cannot block
 		// the matching pair. Whether it is well formed is checked first.
-		if err := txmp.checkWitness(tx, witness); err != nil {
+		rules, err := txmp.rulesInForce()
+		if err != nil {
+			return 0, 0, nil, err
+		}
+		if err := rules.checkWellFormed(tx, witness); err != nil {
 			return 0, 0, nil, err
 		}
 
@@ -278,6 +283,12 @@ func (txmp *TxMempool) CheckTx(
 				return 0, 0, nil, types.ErrTxAlreadyCommitted{Height: height}
 			}
 			return 0, 0, nil, types.ErrTxInCache
+		}
+
+		// A committed transaction is answered as such even when the witness
+		// rules in force refuse its witness.
+		if err := rules.checkFits(witness); err != nil {
+			return 0, 0, nil, err
 		}
 
 		// A transaction in the pool is a duplicate even if the LRU cache has
@@ -337,9 +348,9 @@ func (txmp *TxMempool) CheckTx(
 	return err
 }
 
-// CheckWitness returns the error with which CheckTx refuses the pair
-// (tx, witness) before the application sees it, under the consensus
-// parameters in force, or nil.
+// CheckWitness returns why the consensus parameters in force refuse the pair
+// (tx, witness), or nil. CheckTx refuses a malformed pair before anything
+// else, and a witness that does not fit unless tx was committed recently.
 func (txmp *TxMempool) CheckWitness(tx types.Tx, witness []byte) error {
 	txmp.mtx.RLock()
 	defer txmp.mtx.RUnlock()

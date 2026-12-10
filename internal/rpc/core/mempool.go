@@ -62,8 +62,7 @@ func (env *Environment) BroadcastTxSync(ctx context.Context, req *coretypes.Requ
 // DeliverTx result.
 // More: https://docs.tendermint.com/master/rpc/#/Tx/broadcast_tx_sync
 func (env *Environment) BroadcastTx(ctx context.Context, req *coretypes.RequestBroadcastTx) (*coretypes.ResultBroadcastTx, error) {
-	// A refused pair gets no duplicate answer, not even from the index.
-	if err := env.Mempool.CheckWitness(req.Tx, req.Witness); err != nil {
+	if err := env.refusalBeforeIndex(req.Tx, req.Witness); err != nil {
 		return nil, err
 	}
 	if height, ok := env.indexedTxHeight(req.Tx); ok {
@@ -112,7 +111,7 @@ func (env *Environment) BroadcastTx(ctx context.Context, req *coretypes.RequestB
 // BroadcastTxCommit returns with the responses from CheckTx and DeliverTx.
 // More: https://docs.tendermint.com/master/rpc/#/Tx/broadcast_tx_commit
 func (env *Environment) BroadcastTxCommit(ctx context.Context, req *coretypes.RequestBroadcastTx) (*coretypes.ResultBroadcastTxCommit, error) {
-	if err := env.Mempool.CheckWitness(req.Tx, req.Witness); err != nil {
+	if err := env.refusalBeforeIndex(req.Tx, req.Witness); err != nil {
 		return nil, err
 	}
 	if height, ok := env.indexedTxHeight(req.Tx); ok {
@@ -192,6 +191,20 @@ func (env *Environment) BroadcastTxCommit(ctx context.Context, req *coretypes.Re
 			}
 		}
 	}
+}
+
+// refusalBeforeIndex returns the refusal of the pair (tx, witness) that comes
+// before an answer from the transaction index: a malformed pair gets no
+// duplicate answer, while a committed transaction is answered as such even
+// when the witness rules in force refuse its witness. CheckTx reports those
+// refusals for a transaction the index does not hold.
+func (env *Environment) refusalBeforeIndex(tx types.Tx, witness []byte) error {
+	err := env.Mempool.CheckWitness(tx, witness)
+	var tooLarge types.ErrWitnessTooLarge
+	if errors.Is(err, types.ErrWitnessesForbidden) || errors.As(err, &tooLarge) {
+		return nil
+	}
+	return err
 }
 
 // indexedTxHeight returns the height at which the transaction index recorded

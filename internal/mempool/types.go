@@ -43,9 +43,10 @@ type Mempool interface {
 	// GetTxByHash returns a transaction from the mempool, if it exists, or nil.
 	GetTxByHash(txHash types.TxKey) types.Tx
 
-	// CheckWitness returns the error with which CheckTx refuses the pair
-	// (tx, witness) before the application sees it, under the consensus
-	// parameters in force, or nil.
+	// CheckWitness returns why the consensus parameters in force refuse the
+	// pair (tx, witness), or nil. CheckTx refuses a malformed pair before
+	// anything else, and a witness that does not fit unless tx was committed
+	// recently.
 	CheckWitness(tx types.Tx, witness []byte) error
 
 	// ReapMaxBytesMaxGas reaps transactions from the mempool up to maxBytes
