@@ -47,6 +47,25 @@ func TestRoundStateBlockHasID(t *testing.T) {
 	otherParts.PartSetHeader.Total++
 	assert.False(t, rs.ProposalBlockHasID(otherParts))
 
+	// The slot's own part set is used, not one rebuilt from the block.
+	for name, slot := range map[string]struct {
+		set   func(*cstypes.RoundState, *types.PartSet)
+		hasID func(*cstypes.RoundState, types.BlockID) bool
+		block *types.Block
+		id    types.BlockID
+	}{
+		"proposal": {func(r *cstypes.RoundState, p *types.PartSet) { r.ProposalBlockParts = p }, (*cstypes.RoundState).ProposalBlockHasID, proposal, proposalID},
+		"locked":   {func(r *cstypes.RoundState, p *types.PartSet) { r.LockedBlockParts = p }, (*cstypes.RoundState).LockedBlockHasID, locked, lockedID},
+		"valid":    {func(r *cstypes.RoundState, p *types.PartSet) { r.ValidBlockParts = p }, (*cstypes.RoundState).ValidBlockHasID, valid, validID},
+	} {
+		smallParts, err := slot.block.MakePartSet(64)
+		require.NoError(t, err, name)
+		small := rs
+		slot.set(&small, smallParts)
+		assert.True(t, slot.hasID(&small, slot.block.BlockID(smallParts)), name)
+		assert.False(t, slot.hasID(&small, slot.id), name)
+	}
+
 	// An empty slot has no ID, not even the zero one.
 	empty := cstypes.RoundState{}
 	assert.False(t, empty.ProposalBlockHasID(proposalID))
