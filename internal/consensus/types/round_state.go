@@ -212,8 +212,8 @@ func (rs *RoundState) BlockID() types.BlockID {
 }
 
 // ProposalBlockHasID reports whether blockID is the complete BlockID of the proposal
-// block under its part set: hash, part set header and state ID. No proposal block has
-// no ID.
+// block under its part set: hash, part set header and state ID. An empty slot matches
+// no BlockID, not even the zero one.
 func (rs *RoundState) ProposalBlockHasID(blockID types.BlockID) bool {
 	return rs.ProposalBlock.IsIdentifiedBy(rs.ProposalBlockParts, blockID)
 }
