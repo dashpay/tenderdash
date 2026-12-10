@@ -91,7 +91,7 @@ func (txmp *TxMempool) setWitnessRules(next witnessRules) {
 
 	clearCache := prev.clearsCache(next)
 	if clearCache {
-		txmp.cache.Reset()
+		txmp.resetCache()
 	}
 	if !clearCache && next.maxBytes >= prev.maxBytes {
 		return
