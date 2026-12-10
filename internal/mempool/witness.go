@@ -21,15 +21,27 @@ func newWitnessRules(params types.ConsensusParams) witnessRules {
 }
 
 // check returns why the pair (tx, witness) is refused under r, or nil: first
-// a pair that is not well formed, then a witness while witnesses are
-// forbidden, then a witness above the limit. Before the rules apply
-// ENVELOPE_MARKER has no meaning, so only a witness is refused.
+// a pair that is not well formed, then a witness that does not fit.
 func (r witnessRules) check(tx types.Tx, witness []byte) error {
-	if r.enabled {
-		if err := types.ValidateWitnessPair(tx, witness); err != nil {
-			return err
-		}
+	if err := r.checkWellFormed(tx, witness); err != nil {
+		return err
 	}
+	return r.checkFits(witness)
+}
+
+// checkWellFormed returns why the pair (tx, witness) is not well formed under
+// r, or nil. Before the rules apply ENVELOPE_MARKER has no meaning, so every
+// pair is well formed.
+func (r witnessRules) checkWellFormed(tx types.Tx, witness []byte) error {
+	if !r.enabled {
+		return nil
+	}
+	return types.ValidateWitnessPair(tx, witness)
+}
+
+// checkFits returns why witness is refused under r, or nil: a witness while
+// witnesses are forbidden, then a witness above the limit.
+func (r witnessRules) checkFits(witness []byte) error {
 	if len(witness) != 0 && (!r.enabled || r.maxBytes <= 0) {
 		return types.ErrWitnessesForbidden
 	}
@@ -51,15 +63,24 @@ func (r witnessRules) clearsCache(next witnessRules) bool {
 // checkWitness returns why the pair (tx, witness) is refused under the rules
 // in force, or nil. The caller must hold txmp.mtx.
 func (txmp *TxMempool) checkWitness(tx types.Tx, witness []byte) error {
-	rules := txmp.witnessRules
-	if txmp.paramsSource != nil {
-		params, err := txmp.paramsSource()
-		if err != nil {
-			return fmt.Errorf("cannot read the consensus parameters in force: %w", err)
-		}
-		rules = newWitnessRules(params)
+	rules, err := txmp.rulesInForce()
+	if err != nil {
+		return err
 	}
 	return rules.check(tx, witness)
+}
+
+// rulesInForce returns the witness rules in force. The caller must hold
+// txmp.mtx.
+func (txmp *TxMempool) rulesInForce() (witnessRules, error) {
+	if txmp.paramsSource == nil {
+		return txmp.witnessRules, nil
+	}
+	params, err := txmp.paramsSource()
+	if err != nil {
+		return witnessRules{}, fmt.Errorf("cannot read the consensus parameters in force: %w", err)
+	}
+	return newWitnessRules(params), nil
 }
 
 // updateWitnessRules installs the rules of params, in force for the next

@@ -122,8 +122,10 @@ paths:
             too large", when the witness, with the tag and length of its
             sidecar entry, exceeds `block.max_witness_bytes`, or the
             transaction and its witness together exceed `mempool.max-tx-bytes`.
-            All but the `mempool.max-tx-bytes` refusal come before any duplicate
-            answer.
+            A malformed pair gets no duplicate answer. A transaction known as
+            committed gets -32006 even when its witness is forbidden or exceeds
+            `block.max_witness_bytes`; those two refusals come before the other
+            duplicate answers.
       responses:
         "200":
           description: Empty
@@ -183,8 +185,10 @@ paths:
             too large", when the witness, with the tag and length of its
             sidecar entry, exceeds `block.max_witness_bytes`, or the
             transaction and its witness together exceed `mempool.max-tx-bytes`.
-            All but the `mempool.max-tx-bytes` refusal come before any duplicate
-            answer.
+            A malformed pair gets no duplicate answer. A transaction known as
+            committed gets -32006 even when its witness is forbidden or exceeds
+            `block.max_witness_bytes`; those two refusals come before the other
+            duplicate answers.
       responses:
         "200":
           description: Empty
@@ -307,8 +311,10 @@ paths:
             too large", when the witness, with the tag and length of its
             sidecar entry, exceeds `block.max_witness_bytes`, or the
             transaction and its witness together exceed `mempool.max-tx-bytes`.
-            All but the `mempool.max-tx-bytes` refusal come before any duplicate
-            answer.
+            A malformed pair gets no duplicate answer. A transaction known as
+            committed gets -32006 even when its witness is forbidden or exceeds
+            `block.max_witness_bytes`; those two refusals come before the other
+            duplicate answers.
       responses:
         "200":
           description: empty answer
