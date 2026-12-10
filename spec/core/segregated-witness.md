@@ -259,9 +259,11 @@ The specification of the full parameter commitment calls these two heights
 - A node MUST refuse a parameter update to a consensus version it does not
   implement, and stop. Software released before this rule does not behave
   that way, which is one more reason to upgrade every node first.
-- Once `CONSENSUS_VERSION_3` is in force, an update to a lower version is
-  invalid. `max_witness_bytes` may be set back to `0`; this forbids witnesses
-  in new blocks and changes nothing about stored ones.
+- An update that lowers the consensus version is invalid at every height, as
+  the full commitment requires
+  ([#1593](https://github.com/dashpay/tenderdash/pull/1593)), so a chain never
+  leaves version 3 for a lower one. `max_witness_bytes` may be set back to `0`;
+  this forbids witnesses in new blocks and changes nothing about stored ones.
 - A chain may start at `CONSENSUS_VERSION_3`. The rules on this page then
   apply from its initial height, its first block may have a sidecar, and no
   block is an activation block. The parameters in force at the initial
@@ -286,8 +288,9 @@ The specification of the full parameter commitment calls these two heights
      on, as the full commitment defines (absent keeps the previous value, `0`
      clears it); synchrony
      and timeout are taken one duration field at a time, and the proposer
-     liveness pair as a pair. A response that raises the consensus version to 3
-     or higher is treated as an activation update: it names every duration,
+     liveness pair as a pair. A response may not lower the genesis consensus
+     version. One that raises it from below 3 to 3 or higher is treated as an
+     activation update: it names every parameter group and every duration,
      the proposer liveness pair included, and Tenderdash validates the
      genesis parameters merged with it.
 
