@@ -213,8 +213,8 @@ func (txmp *TxMempool) TxsAvailable() <-chan struct{} {
 // CheckWitness).
 // - The size of tx and its witness together exceeds the configured maximum
 // transaction size.
-// - The pre-check hook is defined and reports an error for tx.
 // - The transaction was committed recently (types.ErrTxAlreadyCommitted).
+// - The pre-check hook is defined and reports an error for tx.
 // - The consensus parameters in force refuse the witness (see CheckWitness).
 // - The transaction already exists in the mempool or the cache.
 // - The proxy connection to the application fails.
@@ -265,13 +265,6 @@ func (txmp *TxMempool) CheckTx(
 			return 0, 0, nil, types.ErrTxTooLarge{Max: txmp.config.MaxTxBytes, Actual: size}
 		}
 
-		// If a precheck hook is defined, call it before invoking the application.
-		if txmp.preCheck != nil {
-			if err := txmp.preCheck(tx); err != nil {
-				return 0, 0, nil, types.ErrPreCheck{Reason: err}
-			}
-		}
-
 		// Early exit if the proxy connection has an error.
 		if err := txmp.proxyAppConn.Error(); err != nil {
 			return 0, 0, nil, err
@@ -285,8 +278,13 @@ func (txmp *TxMempool) CheckTx(
 			return 0, 0, nil, types.ErrTxInCache
 		}
 
-		// A committed transaction is answered as such even when the witness
-		// rules in force refuse its witness.
+		// A committed transaction is answered as such even when the consensus
+		// parameters in force refuse it: its size (pre-check) or its witness.
+		if txmp.preCheck != nil {
+			if err := txmp.preCheck(tx); err != nil {
+				return 0, 0, nil, types.ErrPreCheck{Reason: err}
+			}
+		}
 		if err := rules.checkFits(witness); err != nil {
 			return 0, 0, nil, err
 		}
