@@ -124,6 +124,9 @@ contains it:
 | `CONSENSUS_VERSION_3` | `FullHash` of the complete `HashedParamsV2` snapshot below |
 | Any other value | Rejected |
 
+This table is normative: a later consensus version, even one that keeps this
+schema, is rejected until this specification gives its hash rule.
+
 `CONSENSUS_VERSION_3` keeps the version 2 behavior, including the version 1
 proposer selection (`NewHeightRoundProposerSelector`) and proposer liveness, and
 adds the full commitment. Segregated witness
