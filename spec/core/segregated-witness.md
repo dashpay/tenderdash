@@ -242,8 +242,8 @@ with a consensus parameter update.
 | `A` | old | The application returns the update. `Header(A).NextConsensusHash` commits to the new parameters. Block `A` follows the old rules and has no sidecar. |
 | `A + 1` and later | new | The rules on this page apply. Blocks may have sidecars once `Block.MaxWitnessBytes > 0`. |
 
-The specification of the full parameter commitment calls these two heights
-`H-1` and `H`.
+The DIP [dashpay/dips#207](https://github.com/dashpay/dips/pull/207) ("Activation and ordinary updates") calls these two heights `A`
+and `H`; the Tenderdash side of the commitment calls them `H-1` and `H`.
 
 - Version 3 activates the rules on this page and the full parameter commitment
   ([#1593](https://github.com/dashpay/tenderdash/pull/1593)) together, as one hard fork.
@@ -268,8 +268,7 @@ The specification of the full parameter commitment calls these two heights
   implement, and stop. Software released before this rule does not behave
   that way, which is one more reason to upgrade every node first.
 - An update that lowers the consensus version is invalid at every height, as
-  the full commitment requires
-  ([#1593](https://github.com/dashpay/tenderdash/pull/1593)), so a chain never
+  the DIP [dashpay/dips#207](https://github.com/dashpay/dips/pull/207) ("Consensus version and the hash rule") requires, so a chain never
   leaves version 3 for a lower one. `max_witness_bytes` may be set back to `0`;
   this forbids witnesses in new blocks and changes nothing about stored ones.
 - A chain may start at `CONSENSUS_VERSION_3`. The rules on this page then
@@ -284,8 +283,8 @@ The specification of the full parameter commitment calls these two heights
      Tenderdash sends these genesis parameters in `RequestInitChain`, as
      before; it does not fill the proposer liveness pair. A genesis at
      consensus version 3 states `proposer_heartbeat` and `proposer_silence`,
-     as the full commitment requires of such a genesis
-     ([#1593](https://github.com/dashpay/tenderdash/pull/1593)), so its
+     as the DIP [dashpay/dips#207](https://github.com/dashpay/dips/pull/207)
+     ("Activation and ordinary updates") requires of such a genesis, so its
      request is complete;
   3. then the update the application returns in `ResponseInitChain`, merged
      as `UpdateConsensusParams` merges any update: an absent group keeps its
@@ -293,8 +292,8 @@ The specification of the full parameter commitment calls these two heights
      whole group, so a block group without the witness parameters sets both
      to zero; a present validator group replaces `pub_key_types`, and its
      `voting_power_threshold` is merged by presence from consensus version 3
-     on, as the full commitment defines (absent keeps the previous value, `0`
-     clears it); synchrony
+     on, as the DIP [dashpay/dips#207](https://github.com/dashpay/dips/pull/207) defines ("Activation and ordinary updates"; absent
+     keeps the previous value, `0` clears it); synchrony
      and timeout are taken one duration field at a time, and the proposer
      liveness pair as a pair. A response may not lower the genesis consensus
      version. One that raises it from below 3 to 3 or higher is treated as an
@@ -303,9 +302,8 @@ The specification of the full parameter commitment calls these two heights
      genesis parameters merged with it.
 
   Presence of single fields of the other groups is out of scope. The merged
-  result MUST be the complete, validated snapshot that the full commitment
-  requires of such a chain
-  ([#1593](https://github.com/dashpay/tenderdash/pull/1593)); there is no
+  result MUST be the complete, validated snapshot that the DIP [dashpay/dips#207](https://github.com/dashpay/dips/pull/207)
+  ("Activation and ordinary updates") requires of such a chain; there is no
   activating update to check completeness later.
 - Proposer selection and proposer liveness under version 3 are those of
   version 2.
