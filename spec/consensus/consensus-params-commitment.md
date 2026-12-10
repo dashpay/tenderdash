@@ -145,12 +145,14 @@ version 3, so it uses the full rule while `ConsensusHash` stays legacy. The doma
 prefix starts with byte `0x74`, which no legacy `HashedParams` encoding (tags 1–5)
 can start with, so legacy and full preimages never coincide.
 
-Validation MUST add two checks that do not exist today:
+Validation MUST enforce two checks:
 
-1. **Known versions only.** `ValidateConsensusParams`
-   ([`types/params.go:354`](../../types/params.go)) does not range-check
-   `Version.ConsensusVersion`. It MUST reject values outside the defined enum,
-   including negative values, for genesis, InitChain and updates.
+1. **Known versions only.** `ValidateConsensusParams` rejects a
+   `Version.ConsensusVersion` that is negative or above `MaxConsensusVersion`
+   ([`types/params.go:440`](../../types/params.go),
+   [#1684](https://github.com/dashpay/tenderdash/pull/1684)). The check MUST
+   apply to genesis, InitChain and updates, and the implementation of version 3
+   MUST raise `MaxConsensusVersion` to 3.
 2. **Never decrease.** Where an ABCI update is merged and validated
    ([`internal/state/current_round_state.go:172`](../../internal/state/current_round_state.go)),
    reject any candidate whose consensus version is lower than the current one.
@@ -488,7 +490,8 @@ The following remain for the implementation:
    parameter merged before activation MUST be added to the mapping, schema and
    vectors before freezing them, and every merged legacy hash variant MUST be
    preserved for replay.
-2. Implement the version range check, the never-decrease check (also between
+2. Raise `MaxConsensusVersion` to 3 in the existing version range check.
+   Implement the never-decrease check (also between
    the genesis parameters and `ResponseInitChain.consensus_params`; test that a
    response lowering the genesis version, including to 0, is refused and one
    keeping or raising it is accepted), conversions,
