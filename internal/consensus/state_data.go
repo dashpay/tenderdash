@@ -659,7 +659,19 @@ func (s *StateData) holdsProposalBlock(blockID types.BlockID) bool {
 // complete BlockID: the header hash does not cover every byte of the block, so
 // another block can share it.
 func (s *StateData) isLockedBlockEqual(blockID types.BlockID) bool {
-	return s.LockedBlock != nil && s.LockedBlock.BlockID(s.LockedBlockParts).Equals(blockID)
+	return s.LockedBlock.IsIdentifiedBy(s.LockedBlockParts, blockID)
+}
+
+// isProposalBlockEqual reports whether blockID names the proposal block, by its
+// complete BlockID.
+func (s *StateData) isProposalBlockEqual(blockID types.BlockID) bool {
+	return s.ProposalBlock.IsIdentifiedBy(s.ProposalBlockParts, blockID)
+}
+
+// isValidBlockEqual reports whether blockID names the valid block, by its
+// complete BlockID.
+func (s *StateData) isValidBlockEqual(blockID types.BlockID) bool {
+	return s.ValidBlock.IsIdentifiedBy(s.ValidBlockParts, blockID)
 }
 
 // replaceProposalBlockOnLockedBlock repoints the round state at blockID using the
@@ -773,8 +785,7 @@ func (s *StateData) isValidForPrevote() error {
 
 	// if this block was not validated yet, we check if it's timely; only the
 	// complete BlockID tells the valid block apart from one sharing its hash
-	if s.ValidBlock == nil ||
-		!s.ProposalBlock.BlockID(s.ProposalBlockParts).Equals(s.ValidBlock.BlockID(s.ValidBlockParts)) {
+	if !s.isValidBlockEqual(s.ProposalBlock.BlockID(s.ProposalBlockParts)) {
 		if err := s.proposalIsTimely(); err != nil {
 			return err
 		}

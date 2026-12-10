@@ -206,6 +206,31 @@ func TestBlockHashesTo(t *testing.T) {
 	assert.True(t, block.HashesTo(block.Hash()))
 }
 
+func TestBlockIsIdentifiedBy(t *testing.T) {
+	block := MakeBlock(int64(3), []Tx{Tx("Hello World")}, nil, nil)
+	block.ValidatorsHash = crypto.CRandBytes(crypto.HashSize)
+	parts, err := block.MakePartSet(BlockPartSizeBytes)
+	require.NoError(t, err)
+	id := block.BlockID(parts)
+
+	assert.True(t, block.IsIdentifiedBy(parts, id))
+	assert.True(t, block.IsIdentifiedBy(nil, id), "a nil part set is rebuilt from the block")
+	assert.False(t, (*Block)(nil).IsIdentifiedBy(nil, id))
+	assert.False(t, (*Block)(nil).IsIdentifiedBy(nil, BlockID{}), "a nil block has no identity")
+
+	otherHash := id
+	otherHash.Hash = crypto.CRandBytes(crypto.HashSize)
+	assert.False(t, block.IsIdentifiedBy(parts, otherHash))
+
+	otherParts := id
+	otherParts.PartSetHeader.Total++
+	assert.False(t, block.IsIdentifiedBy(parts, otherParts))
+
+	otherState := id
+	otherState.StateID = crypto.CRandBytes(crypto.HashSize)
+	assert.False(t, block.IsIdentifiedBy(parts, otherState))
+}
+
 func TestBlockSize(t *testing.T) {
 	size := MakeBlock(int64(3), []Tx{Tx("Hello World")}, nil, nil).Size()
 	if size <= 0 {

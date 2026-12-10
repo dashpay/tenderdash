@@ -48,7 +48,7 @@ func (cs *TryFinalizeCommitAction) Execute(ctx context.Context, stateEvent State
 
 	// Not holding the commit block is routine here, so return quietly. Compare
 	// the complete BlockID, as finalizeCommit's invariant checks expect.
-	if !stateData.ProposalBlock.BlockID(stateData.ProposalBlockParts).Equals(blockID) {
+	if !stateData.isProposalBlockEqual(blockID) {
 		// TODO: this happens every time if we're not a validator (ugly logs)
 		// TODO: ^^ wait, why does it matter that we're a validator?
 		logger.Trace("failed attempt to finalize commit; we do not have the commit block",

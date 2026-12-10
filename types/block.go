@@ -95,6 +95,13 @@ func (b *Block) BlockID(partSet *PartSet) BlockID {
 	return blockID
 }
 
+// IsIdentifiedBy reports whether blockID is the complete BlockID of this block
+// under partSet: hash, part set header and state ID all match. A nil block is
+// identified by no BlockID. If partSet is nil, a part set is built as in BlockID.
+func (b *Block) IsIdentifiedBy(partSet *PartSet, blockID BlockID) bool {
+	return b != nil && b.BlockID(partSet).Equals(blockID)
+}
+
 // ValidateBasic performs basic validation that doesn't involve state data.
 // It checks the internal consistency of the block.
 // Further validation is done using state#ValidateBlock.
