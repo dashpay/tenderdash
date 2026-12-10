@@ -1455,8 +1455,9 @@ func (r *Reactor) handleMessage(ctx context.Context, envelope *p2p.Envelope, cha
 }
 
 // receivedWitnessFields returns msg as this node reads it: before
-// CONSENSUS_VERSION_3, a NewValidBlock without its witness fields, which
-// earlier releases skip, well formed or not.
+// CONSENSUS_VERSION_3, a NewValidBlock without its witness fields, whatever
+// values they hold. Fields that fail protobuf decoding, which earlier releases
+// skip as unknown, never get here: the router rejects the whole message.
 func (r *Reactor) receivedWitnessFields(msg proto.Message) proto.Message {
 	nvb, ok := msg.(*tmcons.NewValidBlock)
 	if !ok || (nvb.WitnessPartSetHeader == nil && nvb.WitnessParts == nil) {

@@ -70,7 +70,7 @@ func TestGossipBytesUnchangedBeforeActivation(t *testing.T) {
 }
 
 // Before CONSENSUS_VERSION_3 a node reads a NewValidBlock as earlier releases
-// do: the witness fields, well formed or not, change nothing.
+// do: decodable witness fields, valid or not, change nothing.
 func TestNewValidBlockWitnessFieldsIgnoredBeforeActivation(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()

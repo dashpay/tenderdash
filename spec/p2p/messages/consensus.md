@@ -114,8 +114,10 @@ Fields 6 and 7 are sent from `CONSENSUS_VERSION_3` on. They tell which witness p
 sender holds, and replace what the receiver recorded for it, as the block fields do; a
 NewValidBlock never makes the receiver start collecting a sidecar. A node that starts
 collecting the sidecar of an assembled block that no proposal named announces it with a
-NewValidBlock. Before `CONSENSUS_VERSION_3` a receiver ignores both fields, well formed or
-not, as earlier releases do; from that version on, a message whose fields are not absent
+NewValidBlock. Before `CONSENSUS_VERSION_3` a receiver ignores the values of both fields,
+as earlier releases do, but each field must still decode as its protobuf type: a message
+whose field 6 or 7 does not, which an earlier release skips as an unknown field, is
+undecodable and invalid. From that version on, a message whose fields are not absent
 together, or whose header is malformed, or whose `total` is 0, above the block part
 limit, or not the length of `witness_parts`, is invalid.
 
