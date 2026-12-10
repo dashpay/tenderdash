@@ -429,7 +429,7 @@ func (s *StateData) updateValidBlock() bool {
 	s.ValidRound = s.Round
 	// we only update valid block if it's not set already; otherwise we might overwrite the recv time
 	blockID := s.ProposalBlock.BlockID(s.ProposalBlockParts)
-	if !s.ValidBlock.BlockID(s.ValidBlockParts).Equals(blockID) {
+	if !s.ValidBlockHasID(blockID) {
 		s.ValidBlock = s.ProposalBlock
 		// Only a proposal for this block dates it; one for another block measures
 		// the arrival of something else and is dropped as stale moments later. With
@@ -530,7 +530,7 @@ func (s *StateData) readyToApplyCommit(
 	// cannot be resolved by parking the commit and waiting for more parts.
 	if s.ProposalBlock != nil && s.ProposalBlockParts.IsComplete() &&
 		s.ProposalBlockParts.HasHeader(commit.BlockID.PartSetHeader) &&
-		!s.isProposalBlockEqual(commit.BlockID) {
+		!s.ProposalBlockHasID(commit.BlockID) {
 		return false, errors.New("cannot accept commit; retained block does not match the commit BlockID")
 	}
 
@@ -628,7 +628,7 @@ func (s *StateData) retargetTo(blockID types.BlockID, reason retargetReason) {
 		s.ProposalBlock = nil
 		s.metrics.MarkBlockGossipStarted()
 		s.ProposalBlockParts = types.NewPartSetFromHeader(blockID.PartSetHeader)
-	} else if !s.isProposalBlockEqual(blockID) {
+	} else if !s.ProposalBlockHasID(blockID) {
 		s.ProposalBlock = nil
 	}
 }
@@ -653,26 +653,7 @@ func (s *StateData) dropStaleProposal(blockID types.BlockID, reason retargetReas
 // names, as an assembled block under a part set built from the same header. A missing
 // part set is excluded: IsIdentifiedBy would rebuild one from the block.
 func (s *StateData) holdsProposalBlock(blockID types.BlockID) bool {
-	return s.ProposalBlockParts != nil && s.isProposalBlockEqual(blockID)
-}
-
-// isLockedBlockEqual reports whether blockID names the locked block. It compares the
-// complete BlockID: the header hash does not cover every byte of the block, so
-// another block can share it.
-func (s *StateData) isLockedBlockEqual(blockID types.BlockID) bool {
-	return s.LockedBlock.IsIdentifiedBy(s.LockedBlockParts, blockID)
-}
-
-// isProposalBlockEqual reports whether blockID names the proposal block, by its
-// complete BlockID.
-func (s *StateData) isProposalBlockEqual(blockID types.BlockID) bool {
-	return s.ProposalBlock.IsIdentifiedBy(s.ProposalBlockParts, blockID)
-}
-
-// isValidBlockEqual reports whether blockID names the valid block, by its
-// complete BlockID.
-func (s *StateData) isValidBlockEqual(blockID types.BlockID) bool {
-	return s.ValidBlock.IsIdentifiedBy(s.ValidBlockParts, blockID)
+	return s.ProposalBlockParts != nil && s.ProposalBlockHasID(blockID)
 }
 
 // replaceProposalBlockOnLockedBlock repoints the round state at blockID using the
@@ -685,7 +666,7 @@ func (s *StateData) replaceProposalBlockOnLockedBlock(blockID types.BlockID) {
 	// The Locked* fields no longer matter.
 	// Move them over to ProposalBlock if they are the committed block,
 	// otherwise they'll be cleared in updateToState.
-	if !s.isLockedBlockEqual(blockID) {
+	if !s.LockedBlockHasID(blockID) {
 		return
 	}
 	s.dropStaleProposal(blockID, retargetOnLockedBlock)
@@ -786,7 +767,7 @@ func (s *StateData) isValidForPrevote() error {
 
 	// if this block was not validated yet, we check if it's timely; only the
 	// complete BlockID tells the valid block apart from one sharing its hash
-	if !s.isValidBlockEqual(s.ProposalBlock.BlockID(s.ProposalBlockParts)) {
+	if !s.ValidBlockHasID(s.ProposalBlock.BlockID(s.ProposalBlockParts)) {
 		if err := s.proposalIsTimely(); err != nil {
 			return err
 		}
