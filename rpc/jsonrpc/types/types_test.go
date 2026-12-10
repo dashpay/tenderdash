@@ -86,6 +86,7 @@ func TestRPCRequestMakeErrorMapsCodes(t *testing.T) {
 	}{
 		{"invalid request", coretypes.ErrInvalidRequest, CodeInvalidRequest},
 		{"tx already in cache", types.ErrTxInCache, CodeTxAlreadyExists},
+		{"tx already committed", fmt.Errorf("%w", types.ErrTxAlreadyCommitted{Height: 1}), CodeTxAlreadyCommitted},
 		{"tx too large", types.ErrTxTooLarge{Max: 1, Actual: 2}, CodeTxTooLarge},
 		{"mempool full", types.ErrMempoolIsFull{}, CodeMempoolIsFull},
 		{"deadline exceeded", context.DeadlineExceeded, CodeTimeout},
@@ -102,4 +103,16 @@ func TestRPCRequestMakeErrorMapsCodes(t *testing.T) {
 			assert.Equal(t, int(tc.want), resp.Error.Code)
 		})
 	}
+}
+
+func TestRPCRequestMakeErrorTxAlreadyCommitted(t *testing.T) {
+	req := RPCRequest{id: json.RawMessage(`"1"`)}
+	resp := req.MakeError(fmt.Errorf("broadcast: %w", types.ErrTxAlreadyCommitted{Height: 12345}))
+	require.NotNil(t, resp.Error)
+	assert.Equal(t, -32006, resp.Error.Code)
+	assert.Equal(t, "Tx already committed", resp.Error.Message)
+
+	out, err := json.Marshal(resp)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"jsonrpc":"2.0","id":"1","error":{"code":-32006,"message":"Tx already committed","data":"12345"}}`, string(out))
 }

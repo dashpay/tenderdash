@@ -43,6 +43,26 @@ dependency context until reactors have been joined, then releases them and the
 stores. After a node startup failure past RPC listener reservation, construct a
 fresh node graph.
 
+### RPC: resubmitting a committed transaction returns TxAlreadyCommitted
+
+`broadcast_tx`, `broadcast_tx_sync` and `broadcast_tx_commit` answer a
+transaction this node knows as committed with the new JSON-RPC error -32006,
+"Tx already committed", instead of -32000, "Tx already exists in cache", or a
+stored `CheckTx` rejection. The error's `data` is the commit height in decimal,
+for example `"12345"`. This holds whatever result the transaction was
+committed with. `broadcast_tx_async` reports no duplicates, as before.
+
+The node knows a committed transaction from a new cache of committed
+transactions, sized by `mempool.committed-cache-size` (default 10000, 0
+disables it), and, with the `kv` transaction index enabled, from the index,
+which keeps the answer available after the cache evicted the transaction.
+Peers' copies of a cached committed transaction are dropped without `CheckTx`.
+In Go, the mempool returns `types.ErrTxAlreadyCommitted`, which wraps
+`types.ErrTxInCache`.
+
+**Before you upgrade:** clients that treat -32000 as "this transaction is
+already known" must also handle -32006.
+
 ## v2.0.0
 
 ### BREAKING: the `[p2p]` config section is now validated at startup
