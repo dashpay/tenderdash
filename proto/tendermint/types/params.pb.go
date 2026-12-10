@@ -172,8 +172,8 @@ type BlockParams struct {
 	// 0 forbids witnesses. Draft, not implemented yet; see
 	// spec/consensus/consensus-params-commitment.md.
 	MaxWitnessBytes int64 `protobuf:"varint,4,opt,name=max_witness_bytes,json=maxWitnessBytes,proto3" json:"max_witness_bytes,omitempty"`
-	// Number of the latest blocks whose witness sidecars a node keeps.
-	// Draft, not implemented yet.
+	// Minimum number of the latest blocks whose witness sidecars a node keeps.
+	// A node may keep more. Draft, not implemented yet.
 	WitnessRetention int64 `protobuf:"varint,5,opt,name=witness_retention,json=witnessRetention,proto3" json:"witness_retention,omitempty"`
 }
 

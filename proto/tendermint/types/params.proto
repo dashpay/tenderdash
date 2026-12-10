@@ -36,8 +36,8 @@ message BlockParams {
   // 0 forbids witnesses. Draft, not implemented yet; see
   // spec/consensus/consensus-params-commitment.md.
   int64 max_witness_bytes = 4;
-  // Number of the latest blocks whose witness sidecars a node keeps.
-  // Draft, not implemented yet.
+  // Minimum number of the latest blocks whose witness sidecars a node keeps.
+  // A node may keep more. Draft, not implemented yet.
   int64 witness_retention = 5;
 }
 
