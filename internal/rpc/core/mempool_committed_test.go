@@ -79,6 +79,25 @@ func TestBroadcastTxCommittedDuplicate(t *testing.T) {
 	}
 }
 
+// A transaction committed recently is answered TxAlreadyCommitted even when
+// the pre-check from the consensus parameters now in force refuses its size.
+func TestBroadcastTxCommittedBeforePreCheck(t *testing.T) {
+	for name, route := range checkingBroadcastRoutes {
+		t.Run(name, func(t *testing.T) {
+			env, mp := committedTestEnvironment(t)
+			tx := types.Tx("committed")
+
+			mp.Lock()
+			err := mp.Update(t.Context(), 4, types.Txs{tx}, []*abci.ExecTxResult{{Code: abci.CodeTypeOK}},
+				mempool.PreCheckMaxBytes(1), nil, nil, false)
+			mp.Unlock()
+			require.NoError(t, err)
+
+			requireCommittedAt(t, route(t.Context(), env, tx), 4)
+		})
+	}
+}
+
 // With the transaction index enabled, a transaction the index holds is
 // answered as committed without reaching the mempool, so the answer outlives
 // the committed cache entry.
