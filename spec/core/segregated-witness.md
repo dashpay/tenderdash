@@ -752,10 +752,10 @@ match is rejected, and compare the complete responses and the vote extensions.
   between zero and a positive value, the mempool clears its cache of
   `TxID`s (not the cache of committed `TxID`s) and removes every held pair
   that is not well formed under the new parameters, in the update after the
-  commit. The result of a `CheckTx` that started before the clear is
-  discarded: it installs no pair and changes nothing in the cache. An entry
-  made while `ENVELOPE_MARKER` had no meaning then cannot block the matching
-  pair. Held pairs keep their uniqueness through the check at install.
+  commit. A refusal by a `CheckTx` that started before the clear changes
+  nothing in the cache. An entry made while `ENVELOPE_MARKER` had no meaning
+  then cannot block the matching pair. Held pairs keep their uniqueness
+  through the check at install.
 - When a block is committed, its transactions are removed from the mempool by
   `TxID`, whatever witness the block carried. Every transaction of the block,
   whatever its result code, enters a bounded cache of committed `TxID`s, each
@@ -851,10 +851,11 @@ match is rejected, and compare the complete responses and the vote extensions.
   for history, as addresses in the format of `persistent-peers`. Empty by
   default. The listed peers are persistent peers: they count toward the
   connection limits, but each holds a reserved slot, so ordinary peers
-  cannot crowd them out. Reserved slots take at most half of `max-connections`,
-  and persistent peers outside the active validator quorum come out of that
-  half first, so a validator that lists archive peers raises `max-connections`
-  to keep a reserved slot for every quorum member. A listed peer whose witness
+  cannot crowd them out. The active validator quorum's reservations are
+  limited to half of `max-connections` minus the persistent peers outside the
+  quorum, so a validator that lists archive peers sets `max-connections` to at
+  least twice the sum of the quorum members and the persistent peers outside
+  the quorum. A listed peer whose witness
   base is not the chain's initial height is reported to the operator; it stays
   a persistent peer and is not preferred for history. The setting is optional:
   no node refuses to start without it.
