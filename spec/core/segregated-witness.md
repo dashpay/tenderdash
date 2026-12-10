@@ -80,7 +80,8 @@ witness_hash = SHA256(witness)
 length in front, and `body` is the rest of the transaction, which belongs to
 the application. A pair `(tx, witness)` is **well formed** when either:
 
-- the first byte of `tx` is not `ENVELOPE_MARKER` and `witness` is empty; or
+- `tx` does not start with `ENVELOPE_MARKER`, which includes an empty `tx`,
+  and `witness` is empty; or
 - `tx` is an envelope of a known `ENVELOPE_VERSION`, at least 34 bytes long,
   `witness` is not empty, and `SHA256(witness)` equals `witness_hash`.
 
@@ -733,7 +734,9 @@ match is rejected, and compare the complete responses and the vote extensions.
   only identifier of a pair and, from this check on, the mempool works as
   today. The cache is an optimisation: uniqueness is guaranteed when a pair
   is installed, under the write lock, by a check that no pair with its
-  `TxID` is held; a duplicate found there is dropped. The checks that depend
+  `TxID` is held; a duplicate found there is dropped. So is a pair whose
+  `TxID` is by then in the cache of committed `TxID`s: a block committed while
+  `CheckTx` ran does not bring its transaction back. The checks that depend
   on the parameters in force (witnesses allowed, well formed, fits) are
   repeated at that point, and a pair refused there leaves no trace in the
   cache. Beyond that: the `TxID` enters the cache before `CheckTx`, so a copy that
@@ -749,9 +752,10 @@ match is rejected, and compare the complete responses and the vote extensions.
   between zero and a positive value, the mempool clears its cache of
   `TxID`s (not the cache of committed `TxID`s) and removes every held pair
   that is not well formed under the new parameters, in the update after the
-  commit. An entry made while `ENVELOPE_MARKER` had no meaning then cannot
-  block the matching pair. Held pairs keep their uniqueness through the
-  check at install.
+  commit. The result of a `CheckTx` that started before the clear is
+  discarded: it installs no pair and changes nothing in the cache. An entry
+  made while `ENVELOPE_MARKER` had no meaning then cannot block the matching
+  pair. Held pairs keep their uniqueness through the check at install.
 - When a block is committed, its transactions are removed from the mempool by
   `TxID`, whatever witness the block carried. Every transaction of the block,
   whatever its result code, enters a bounded cache of committed `TxID`s, each
@@ -847,10 +851,13 @@ match is rejected, and compare the complete responses and the vote extensions.
   for history, as addresses in the format of `persistent-peers`. Empty by
   default. The listed peers are persistent peers: they count toward the
   connection limits, but each holds a reserved slot, so ordinary peers
-  cannot crowd them out. A listed peer whose witness base is not the
-  chain's initial height is reported to the operator; it stays a persistent
-  peer and is not preferred for history. The setting is optional: no node refuses to start
-  without it.
+  cannot crowd them out. Reserved slots take at most half of `max-connections`,
+  and persistent peers outside the active validator quorum come out of that
+  half first, so a validator that lists archive peers raises `max-connections`
+  to keep a reserved slot for every quorum member. A listed peer whose witness
+  base is not the chain's initial height is reported to the operator; it stays
+  a persistent peer and is not preferred for history. The setting is optional:
+  no node refuses to start without it.
 
 ## Synchronization
 
@@ -1133,8 +1140,11 @@ the mempool's cache, so a committed transaction is answered as committed:
   Without either, no such answer is given.
 
 A malformed pair gets none of these answers: it is refused with `TxMalformed`.
+A well-formed pair whose `TxID` is known as committed is answered with
+`TxAlreadyCommitted` even when the parameters now in force would refuse it.
 A pair that `CheckTx` accepted and that the check at install then drops as a
-duplicate is answered with `TxAlreadyExists`; a pair that check refuses for a
+duplicate is answered with `TxAlreadyExists`, or with `TxAlreadyCommitted`
+when its `TxID` has been committed; a pair that check refuses for a
 parameter reason is answered with the code of the matching refusal before
 `CheckTx` (`TxMalformed`, `WitnessesForbidden` or `TxTooLarge`).
 
