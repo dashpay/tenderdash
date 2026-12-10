@@ -207,16 +207,32 @@ func TestBlockHashesTo(t *testing.T) {
 }
 
 func TestBlockIsIdentifiedBy(t *testing.T) {
-	block := MakeBlock(int64(3), []Tx{Tx("Hello World")}, nil, nil)
-	block.ValidatorsHash = crypto.CRandBytes(crypto.HashSize)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	h := int64(3)
+	voteSet, valSet, vals := randVoteSet(ctx, t, h-1, 1, tmproto.PrecommitType, 10)
+	commit, err := makeCommit(ctx, makeBlockIDRandom(), h-1, 1, voteSet, vals)
+	require.NoError(t, err)
+
+	// A block without LastCommit has no hash and a zero BlockID; use a real one.
+	block := MakeBlock(h, []Tx{Tx("Hello World")}, commit, nil)
+	block.ValidatorsHash = valSet.Hash()
 	parts, err := block.MakePartSet(BlockPartSizeBytes)
 	require.NoError(t, err)
 	id := block.BlockID(parts)
+	require.False(t, id.IsNil())
 
 	assert.True(t, block.IsIdentifiedBy(parts, id))
 	assert.True(t, block.IsIdentifiedBy(nil, id), "a nil part set is rebuilt from the block")
+	assert.False(t, block.IsIdentifiedBy(parts, BlockID{}))
 	assert.False(t, (*Block)(nil).IsIdentifiedBy(nil, id))
 	assert.False(t, (*Block)(nil).IsIdentifiedBy(nil, BlockID{}), "a nil block has no identity")
+
+	smallParts, err := block.MakePartSet(64)
+	require.NoError(t, err)
+	assert.False(t, block.IsIdentifiedBy(smallParts, id), "the given part set is part of the identity")
+	assert.True(t, block.IsIdentifiedBy(smallParts, block.BlockID(smallParts)))
 
 	otherHash := id
 	otherHash.Hash = crypto.CRandBytes(crypto.HashSize)
