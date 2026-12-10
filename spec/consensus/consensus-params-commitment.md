@@ -1,6 +1,6 @@
 # Full Consensus Parameter Commitment
 
-**DRAFT.** This is a normative design and source schema proposal,
+**DRAFT.** This is a design proposal for the Tenderdash side of the change,
 not implemented consensus behavior. A separate implementation change adds the
 schema with its generated bindings, part of the application-version removal (see
 [application version](#application-version-is-not-a-consensus-parameter)) and
@@ -10,12 +10,13 @@ are deliberately deferred.
 MUST, MUST NOT and SHOULD describe the target implementation.
 
 The protocol-level content of this change is specified in the DIP
-[Full Consensus Parameter Commitment for Platform](https://github.com/dashpay/dips/pull/207)
+"Full Consensus Parameter Commitment for Platform"
 ([dashpay/dips#207](https://github.com/dashpay/dips/pull/207)), referred to
 below as the commitment DIP: the hash rule per consensus version, the
 `HashedParamsV2` snapshot and its canonical encoding, the activation and update
 rules, the conformance vectors and the Platform side. The commitment DIP is
-normative for that content and this page does not restate it. This page keeps
+normative for that content: this page repeats a rule only where the implementation needs it, and
+where it does, the commitment DIP wins. This page keeps
 what belongs to Tenderdash: where the code stands today, ABCI semantics,
 validation order, genesis handling and node behavior. Where a section below
 only points to the commitment DIP, its heading stays so that existing links
@@ -25,6 +26,11 @@ In this document FULL means effective `Version.ConsensusVersion >= 3`, and
 LEGACY means a lower consensus version.
 
 ## Acceptance scenarios
+
+The outcomes are defined by the commitment DIP; this table lists what the Tenderdash
+implementation is accepted against.
+
+
 
 | Scenario | Required result |
 | --- | --- |
@@ -137,18 +143,16 @@ MUST map version 3 accordingly; today it rejects every value above 2.
 * **Known versions only.** `ValidateConsensusParams` rejects a
   `Version.ConsensusVersion` that is negative or above `MaxConsensusVersion`
   ([`types/params.go:440`](../../types/params.go),
-  [#1684](https://github.com/dashpay/tenderdash/pull/1684)). The check MUST
-  apply to genesis, InitChain and updates, and the implementation of version 3
-  MUST raise `MaxConsensusVersion` to 3.
+  [#1684](https://github.com/dashpay/tenderdash/pull/1684)). The commitment DIP
+  requires the check at genesis, `InitChain` and every update, and the
+  implementation of version 3 MUST raise `MaxConsensusVersion` to 3.
 * **Never decrease.** Where an ABCI update is merged and validated
   ([`internal/state/current_round_state.go:172`](../../internal/state/current_round_state.go)),
   reject any candidate whose consensus version is lower than the current one.
   `ValidateConsensusParams` sees only the candidate, so this check compares the
   current and candidate parameters. This changes today's behavior, which
-  accepts any decrease, including 1 to 0. Tenderdash also refuses a
-  `ResponseInitChain.consensus_params` that lowers the consensus version below
-  the genesis value, including a present version group with 0 against a genesis
-  above 0.
+  accepts any decrease, including 1 to 0. The same check covers a
+  `ResponseInitChain.consensus_params` against the genesis value.
 * **Activation.** The application returns `consensus_param_updates` with
   `version.consensus_version = 3`, as e2e testnets do with
   `consensus_version_updates`
@@ -188,16 +192,14 @@ and completion rules. The effective sources are the Go fields of
 `Timeout.ProposerHeartbeat`, `Timeout.ProposerSilence` and `ABCI.RecheckTx`.
 `Version.AppVersion` is removed and therefore not committed (see
 [application version](#application-version-is-not-a-consensus-parameter)). The
-schema is frozen once this specification merges: changing it afterwards needs a
-separate maintainer decision, applied in step in every repository that implements
-it.
+commitment DIP states when the schema is frozen.
 
 Tags 16 and 17 commit the proposer liveness pair in effect, as
 `TimeoutParams.TimeoutParamsOrDefaults`
 ([`types/params.go:219`](../../types/params.go)) derives it. An update naming
 only one of the two clears the other, which is then derived from the named one
 rather than retained ([`types/params.go:542`](../../types/params.go)).
-Conformance vectors MUST cover updates naming one, both and neither.
+The commitment DIP requires conformance vectors for updates naming one, both and neither.
 
 Tags 18 and 19 commit `BlockParams` fields 4 and 5, which segregated witness
 ([#1673](https://github.com/dashpay/tenderdash/pull/1673)) defines; its
@@ -214,12 +216,11 @@ known gap of this draft that the implementation closes (see
 `FullHash`, the domain prefix and the rules of `EncodeV2` are specified by the
 commitment DIP, "Canonical bytes and hash". Stable-marshaler options in the
 source schema support the implementation but are not the cross-language
-definition. Implementations MUST satisfy the rules of the commitment DIP and the
-shared
+definition. The shared
 [conformance vectors](https://github.com/dashpay/tenderdash/blob/b4f0bd2bb379d25d2bed81a07b1be4d4a06178f7/spec/consensus/consensus-params-commitment-vectors.json)
-(`spec/consensus/consensus-params-commitment-vectors.json`), which stay in this
-repository next to the tests that read them; the commitment DIP embeds one vector
-and links the file.
+(`spec/consensus/consensus-params-commitment-vectors.json`) are kept in this
+repository for now, next to the tests that read them; the commitment DIP embeds
+one vector, links the file and requires implementations to reproduce them.
 
 ## Activation and ordinary updates
 
@@ -229,43 +230,31 @@ threshold, the genesis requirements and the rule for
 `ResponseInitChain.consensus_params` are specified by the commitment DIP,
 "Activation and ordinary updates". Tenderdash implements them as follows.
 
-The software and application upgrade MUST be deployed before height H-1, whose
-candidate already needs to construct and validate a full next-parameter
-commitment.
+
 
 * **Validation order.** Validate completeness before any completion routine can
   fill omissions, which prevents an earlier unauthenticated state-sync parameter
   from seeding the first full snapshot. Then validate the complete candidate
   after normal ABCI processing, and require the proposer and the validator to
   derive identical next commitments before acceptance.
-* **Genesis.** A genesis at consensus version 3 or later MUST set
-  `timeout.proposer_heartbeat` and `timeout.proposer_silence` explicitly;
-  genesis validation rejects it otherwise, and Tenderdash fills in no values.
-  Every other duration is either required or, when its whole group is omitted,
+* **Genesis.** Genesis validation rejects a genesis at consensus version 3 or
+  later that leaves `timeout.proposer_heartbeat` or `timeout.proposer_silence`
+  unset, and Tenderdash fills in no values. Every other duration is either required or, when its whole group is omitted,
   filled with defaults when the genesis loads, so
   `RequestInitChain.consensus_params` then carries every duration. A genesis
   below version 3 may still leave the pair unset.
 * **`ResponseInitChain.consensus_params`.** Tenderdash checks a response that
   raises the version from below 3 to 3 or later for completeness before merging,
   because the merged result always holds the genesis values, then validates the
-  genesis parameters merged with the response before it stores them. A response
-  to a genesis already at version 3 or later is an ordinary update of the genesis
-  snapshot. No response may lower the genesis consensus version
-  ([Never decrease](#consensus-version-selects-the-hash-rule)).
-* **Voting-power threshold.** Below version 3, `UpdateConsensusParams` keeps its
-  current behavior: a present validator group replaces the whole group, so an
-  absent threshold clears the override. From version 3 the threshold is merged by
-  presence (see the commitment DIP). At version 3 or later, derive the candidate
-  validator set's live voting threshold from the merged parameters, even when
-  membership does not change, so that a previously copied threshold never
-  survives; a signed parameter hash MUST NOT coexist with a validator-set
-  threshold that differs from the merged value.
-* **Ordinary updates.** Merge into the last authenticated full state, retain the
-  consensus version when the version group is omitted, validate the result,
-  including the never-decrease rule that holds at every height, and hash the
-  complete effective value. Unchanged updates produce unchanged hashes. Persist
-  the selected current and next states atomically with their normal block
-  application state; restart and replay MUST recover the original transition.
+  genesis parameters merged with the response before it stores them.
+* **Voting-power threshold.** `UpdateConsensusParams` merges the threshold by
+  presence only for a merged result at version 3 or later, as the commitment DIP
+  specifies, and keeps the whole-group replacement below it. At version 3 or
+  later, `valsetUpdate` derives the candidate validator set's live voting
+  threshold from the merged parameters, even when membership does not change.
+* **Persistence.** Persist the selected current and next states atomically with
+  their normal block application state; restart and replay MUST recover the
+  original transition.
 
 ## Light verification and history
 
@@ -274,11 +263,8 @@ specification: nothing here requires the state providers to authenticate
 parameters, and a node that uses state sync gets no guarantee from the full
 commitment.
 
-A light client or other verifier that checks parameters MUST select the hash rule
-from the consensus version of the signed header, verify the parameters against
-that header's hash, and reject mismatches or unknown versions. A claimed version is
-authenticated only by reproducing the signed hash under the rule it selects.
-Authenticate parameters at the height whose `ConsensusHash` is used; if using a
+The commitment DIP states how a verifier selects the hash rule and which claims
+it may not trust. For Tenderdash light clients and RPC, authenticate parameters at the height whose `ConsensusHash` is used; if using a
 prior header's `NextConsensusHash`, bind it to the successor height. Do not infer
 authenticity from structural validation, a claimed response height or a claimed
 version of 3 or higher. Preserve Dash Core quorum membership, key and quorum-hash
@@ -302,21 +288,22 @@ The implementation does the following:
 1. **Schema.** Field 1 and the name `app_version` are reserved in `VersionParams`;
    `types.VersionParams.AppVersion` and its conversions are removed.
 2. **Block header.** `ResponsePrepareProposal.app_version` is the only source of
-   `Header.Version.App` and MUST be non-zero. `ResponsePrepareProposal.Validate`
+   `Header.Version.App`, and the commitment DIP requires it to be non-zero.
+   `ResponsePrepareProposal.Validate`
    already rejects zero ([`abci/types/types.go:275`](../../abci/types/types.go),
    called at [`internal/state/execution.go:302`](../../internal/state/execution.go)),
    so the proposer cannot produce a proposal without it. The value enters
    `StateID.AppVersion` ([`types/block.go:553`](../../types/block.go)) and is signed.
    Tenderdash does not check `Version.App` on non-proposers
    ([`internal/state/validation.go:114`](../../internal/state/validation.go)); the
-   application MUST verify it in ProcessProposal.
+   commitment DIP puts that check on the application.
 3. **Example applications.** The kvstore example and the e2e application do not
    send the field in parameter updates.
 4. **InitChain.** `RequestInitChain.consensus_params` carries no application
-   version, and Tenderdash adds no dedicated field for it. The application MUST
-   determine its initial protocol version itself, for example per network, from
-   its own configuration or from the genesis `app_state`, which Tenderdash passes
-   unchanged in `RequestInitChain.app_state_bytes`.
+   version, and Tenderdash adds no dedicated field for it. The application
+   determines its initial protocol version itself (see the commitment DIP);
+   Tenderdash passes the genesis `app_state` unchanged in
+   `RequestInitChain.app_state_bytes`.
 5. **Compatibility.** Protobuf decoding ignores field 1 sent by older applications
    in `InitChain`, `PrepareProposal` or `ProcessProposal` parameter updates, and in
    stored parameters. Genesis JSON containing

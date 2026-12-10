@@ -6,7 +6,8 @@ order: 2
 
 For the proposed parameter authentication change, see the
 [Full Consensus Parameter Commitment draft](consensus-params-commitment.md).
-It defines a future schema and activation plan; current runtime behavior is unchanged.
+It specifies the Tenderdash side of a future change, whose protocol-level rules are in the DIP
+[dashpay/dips#207](https://github.com/dashpay/dips/pull/207); current runtime behavior is unchanged.
 
 This document and its companions specify the Tenderdash consensus protocol
 **as implemented** in `internal/consensus` and the packages it depends on.
