@@ -31,6 +31,7 @@ type WrappedTx struct {
 	hash      types.TxKey // the transaction hash
 	height    int64       // height when this transaction was initially checked (for expiry)
 	timestamp time.Time   // time when transaction was entered (for TTL)
+	cacheGen  uint64      // TxMempool.cacheGen when tx entered the cache before CheckTx
 
 	mtx       sync.Mutex
 	gasWanted int64           // app: gas required to execute this transaction

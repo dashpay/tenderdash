@@ -30,7 +30,10 @@ type witnessApp struct {
 	requests []*abci.RequestCheckTx
 	gate     chan struct{}
 	entered  chan struct{}
+	fail     atomic.Bool // CheckTx returns errAppFailure
 }
+
+var errAppFailure = errors.New("application failure")
 
 func (app *witnessApp) CheckTx(_ context.Context, req *abci.RequestCheckTx) (*abci.ResponseCheckTx, error) {
 	app.mtx.Lock()
@@ -45,6 +48,9 @@ func (app *witnessApp) CheckTx(_ context.Context, req *abci.RequestCheckTx) (*ab
 	if gate != nil && req.Type == abci.CheckTxType_New {
 		entered <- struct{}{}
 		<-gate
+	}
+	if app.fail.Load() {
+		return nil, errAppFailure
 	}
 	rsp := *app.response.Load()
 	return &rsp, nil
