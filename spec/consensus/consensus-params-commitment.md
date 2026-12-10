@@ -215,9 +215,9 @@ known gap of this draft that the implementation closes (see
 commitment DIP, "Canonical bytes and hash". Stable-marshaler options in the
 source schema support the implementation but are not the cross-language
 definition. The shared
-[conformance vectors](https://github.com/dashpay/tenderdash/blob/b4f0bd2bb379d25d2bed81a07b1be4d4a06178f7/spec/consensus/consensus-params-commitment-vectors.json)
+[conformance vectors](https://github.com/dashpay/tenderdash/blob/feat/consensus-params-v3-hash/spec/consensus/consensus-params-commitment-vectors.json)
 (`spec/consensus/consensus-params-commitment-vectors.json`) are kept in this
-repository for now, next to the tests that read them; the commitment DIP embeds
+repository, next to the tests that read them; the commitment DIP embeds
 one vector, links the file and requires implementations to reproduce them.
 
 ## Activation and ordinary updates
