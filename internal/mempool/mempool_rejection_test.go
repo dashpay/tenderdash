@@ -286,7 +286,7 @@ func TestTxMempool_ResubmitTxRejectedOnRecheck(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 1, txmp.Size())
 
-	txmp.handleRecheckResult(tx, rejection())
+	txmp.handleRecheckResult(txmp.txByKey[tx.Key()].Value.(*WrappedTx), rejection())
 	require.Equal(t, 0, txmp.Size())
 
 	got, err := submit(ctx, txmp, tx, TxInfo{})
