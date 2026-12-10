@@ -3,7 +3,11 @@
 > **Status: draft, not implemented.** This page specifies protocol changes
 > proposed for `CONSENSUS_VERSION_3`, the hard fork that also activates the
 > full consensus parameter commitment
-> ([#1593](https://github.com/dashpay/tenderdash/pull/1593)). No released
+> ([#1593](https://github.com/dashpay/tenderdash/pull/1593)), whose
+> protocol-level rules (the `HashedParamsV2` snapshot, its encoding and the
+> activation and update rules) are in the DIP
+> [Full Consensus Parameter Commitment for Platform](https://github.com/dashpay/dips/pull/207).
+> No released
 > version implements them. Until they are implemented, the other pages of
 > this specification describe the protocol in force and do not mention
 > witnesses. The rationale, the rejected
@@ -189,8 +193,9 @@ In the JSON of the genesis document the two `BlockParams` fields are
 - Under `CONSENSUS_VERSION_3`, `ConsensusHash` is the hash of the complete
   `HashedParamsV2` snapshot of the full parameter commitment
   ([#1593](https://github.com/dashpay/tenderdash/pull/1593)). The two
-  parameters are its tags 18 and 19, after the 17 tags of that
-  specification, which lists them. A zero
+  parameters are its tags 18 and 19, after the 17 tags that the DIP
+  [Full Consensus Parameter Commitment for Platform](https://github.com/dashpay/dips/pull/207)
+  lists in "The parameter set". A zero
   value is omitted, as for every scalar of the snapshot that has no presence. The legacy
   `HashedParams` gains no field: below version 3 both parameters are zero.
 - Field number 3 of `BlockParams` is left unused: upstream Tendermint used it
@@ -246,8 +251,10 @@ The specification of the full parameter commitment calls these two heights
   ([#1583](https://github.com/dashpay/tenderdash/pull/1583)) is not part of
   it; it is planned for `CONSENSUS_VERSION_4`.
   The update returned by block `A` raises the consensus version to 3 and MUST
-  satisfy the activation rule of the full commitment ([#1593](https://github.com/dashpay/tenderdash/pull/1593), "Activation and
-  ordinary updates"): it supplies all seven parameter groups and every
+  satisfy the activation rule of the full commitment (the DIP
+  [dashpay/dips#207](https://github.com/dashpay/dips/pull/207), "Activation and
+  ordinary updates", and its Tenderdash side in
+  [#1593](https://github.com/dashpay/tenderdash/pull/1593)): it supplies all seven parameter groups and every
   duration field, and Tenderdash rejects an incomplete one. The application
   must hold these complete values itself: no ABCI request after `InitChain`
   carries the parameters in force. Its block group

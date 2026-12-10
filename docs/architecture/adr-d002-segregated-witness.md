@@ -354,7 +354,8 @@ light clients.
    at those limits, a protocol upgrade of the application sets
    `consensus_version = 3`, a positive `max_witness_bytes` and a positive
    `witness_retention`, in an update that satisfies the activation rule of
-   the full commitment ([#1593](https://github.com/dashpay/tenderdash/pull/1593)): all seven parameter groups and every duration
+   the full commitment (the DIP [dashpay/dips#207](https://github.com/dashpay/dips/pull/207),
+   "Activation and ordinary updates", and [#1593](https://github.com/dashpay/tenderdash/pull/1593)): all seven parameter groups and every duration
    field. Later updates may be partial. The application's own upgrade voting
    should gate it.
 
