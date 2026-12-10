@@ -894,6 +894,12 @@ type MempoolConfig struct {
 	// Should be much bigger than mempool size.
 	CacheSize int `mapstructure:"cache-size"`
 
+	// Size of the cache of committed transactions, in transactions.
+	// Resubmitting a transaction in this cache over RPC returns the error
+	// TxAlreadyCommitted with the commit height; peers' copies are dropped.
+	// 0 disables the cache.
+	CommittedCacheSize int `mapstructure:"committed-cache-size"`
+
 	// Do not remove invalid transactions from the cache (default: false)
 	// Set to true if it's not possible for any invalid transaction to become
 	// valid again in the future.
@@ -955,13 +961,14 @@ func DefaultMempoolConfig() *MempoolConfig {
 		Broadcast: true,
 		// Each signature verification takes .5ms, Size reduced until we implement
 		// ABCI Recheck
-		Size:           5000,
-		MaxTxsBytes:    1024 * 1024 * 1024, // 1GB
-		CacheSize:      10000,
-		MaxTxBytes:     1024 * 1024, // 1MB
-		TTLDuration:    0 * time.Second,
-		TTLNumBlocks:   0,
-		TimeoutCheckTx: 0,
+		Size:               5000,
+		MaxTxsBytes:        1024 * 1024 * 1024, // 1GB
+		CacheSize:          10000,
+		CommittedCacheSize: 10000,
+		MaxTxBytes:         1024 * 1024, // 1MB
+		TTLDuration:        0 * time.Second,
+		TTLNumBlocks:       0,
+		TimeoutCheckTx:     0,
 	}
 }
 
@@ -983,6 +990,9 @@ func (cfg *MempoolConfig) ValidateBasic() error {
 	}
 	if cfg.CacheSize < 0 {
 		return errors.New("cache-size can't be negative")
+	}
+	if cfg.CommittedCacheSize < 0 {
+		return errors.New("committed-cache-size can't be negative")
 	}
 	if cfg.MaxTxBytes < 0 {
 		return errors.New("max-tx-bytes can't be negative")

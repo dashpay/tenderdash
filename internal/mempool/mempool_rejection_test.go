@@ -180,7 +180,7 @@ func TestTxMempool_RejectedThenCommittedTx(t *testing.T) {
 	require.NoError(t, err)
 
 	got, err := submit(ctx, txmp, tx, TxInfo{})
-	require.ErrorIs(t, err, types.ErrTxInCache)
+	requireCommitted(t, err, 1)
 	assert.Nil(t, got)
 }
 
@@ -202,7 +202,7 @@ func TestTxMempool_CommittedWhileCheckTxInFlight(t *testing.T) {
 	require.NoError(t, txmp.CheckTx(ctx, tx, commit, TxInfo{}))
 
 	got, err := submit(ctx, txmp, tx, TxInfo{})
-	require.ErrorIs(t, err, types.ErrTxInCache)
+	requireCommitted(t, err, 1)
 	assert.Nil(t, got)
 }
 

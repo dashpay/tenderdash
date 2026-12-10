@@ -151,6 +151,7 @@ func TestMempoolConfigValidateBasic(t *testing.T) {
 		"Size",
 		"MaxTxsBytes",
 		"CacheSize",
+		"CommittedCacheSize",
 		"MaxTxBytes",
 	}
 
