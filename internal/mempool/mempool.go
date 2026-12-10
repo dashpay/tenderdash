@@ -906,24 +906,23 @@ func (txmp *TxMempool) insertTx(wtx *WrappedTx) {
 //
 // This method is NOT executed for the initial CheckTx on a new transaction;
 // that case is handled by addNewTransaction instead.
-func (txmp *TxMempool) handleRecheckResult(tx types.Tx, checkTxRes *abci.ResponseCheckTx) {
+func (txmp *TxMempool) handleRecheckResult(wtx *WrappedTx, checkTxRes *abci.ResponseCheckTx) {
 	txmp.metrics.RecheckTimes.Add(1)
 	txmp.mtx.Lock()
 	defer txmp.mtx.Unlock()
 
-	// Find the transaction reported by the ABCI callback. It is possible the
-	// transaction was evicted during the recheck, in which case the transaction
-	// will be gone.
-	elt, ok := txmp.txByKey[tx.Key()]
-	if !ok {
+	// The rechecked copy may have left the mempool during the recheck (evicted,
+	// or flushed and replaced by a later copy whose cache entry it must not
+	// touch).
+	elt, ok := txmp.txByKey[wtx.tx.Key()]
+	if !ok || elt.Value.(*WrappedTx) != wtx {
 		return
 	}
-	wtx := elt.Value.(*WrappedTx)
 
 	// If a postcheck hook is defined, call it before checking the result.
 	var err error
 	if txmp.postCheck != nil {
-		err = txmp.postCheck(tx, checkTxRes)
+		err = txmp.postCheck(wtx.tx, checkTxRes)
 	}
 
 	if checkTxRes.Code == abci.CodeTypeOK && err == nil {
@@ -1005,7 +1004,7 @@ func (txmp *TxMempool) recheckTransactions(ctx context.Context) {
 					txmp.logger.Error("failed to execute CheckTx during recheck",
 						"err", err, "hash", fmt.Sprintf("%x", wtx.hash))
 				} else {
-					txmp.handleRecheckResult(wtx.tx, rsp)
+					txmp.handleRecheckResult(wtx, rsp)
 				}
 				return nil
 			})
