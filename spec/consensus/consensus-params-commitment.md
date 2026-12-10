@@ -30,8 +30,6 @@ LEGACY means a lower consensus version.
 The outcomes are defined by the commitment DIP; this table lists what the Tenderdash
 implementation is accepted against.
 
-
-
 | Scenario | Required result |
 | --- | --- |
 | Change any effective parameter, including evidence limits, timeout or threshold presence | The full commitment changes; a substituted snapshot fails authentication. |
@@ -229,8 +227,6 @@ supplies all seven groups and every duration, the merge rule of the voting-power
 threshold, the genesis requirements and the rule for
 `ResponseInitChain.consensus_params` are specified by the commitment DIP,
 "Activation and ordinary updates". Tenderdash implements them as follows.
-
-
 
 * **Validation order.** Validate completeness before any completion routine can
   fill omissions, which prevents an earlier unauthenticated state-sync parameter
