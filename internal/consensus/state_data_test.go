@@ -636,7 +636,7 @@ func TestRetargetToNeverLeavesABlockOverAnEmptyPartSet(t *testing.T) {
 		ProposalBlock:      block,
 		ProposalBlockParts: types.NewPartSetFromHeader(elsewhere.PartSetHeader),
 	})
-	require.True(t, stateData.ProposalBlock.HashesTo(blockID.Hash))
+	require.True(t, stateData.ProposalBlock.IsIdentifiedBy(parts, blockID))
 	require.False(t, stateData.ProposalBlockParts.HasHeader(blockID.PartSetHeader))
 
 	stateData.retargetTo(blockID, retargetOnParkCommit)
@@ -709,7 +709,7 @@ func TestRetargetToDropsABlockThatDisagreesWithTheKeptPartSet(t *testing.T) {
 	targetParts, err := target.MakePartSet(types.BlockPartSizeBytes)
 	require.NoError(t, err)
 	targetID := target.BlockID(targetParts)
-	require.False(t, held.HashesTo(targetID.Hash))
+	require.False(t, held.IsIdentifiedBy(nil, targetID))
 
 	// Collecting the target's parts while holding some other block.
 	stateData := newReadyToApplyCommitStateData("kept-part-set", cstypes.RoundState{

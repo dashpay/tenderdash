@@ -181,31 +181,6 @@ func TestBlockMakePartSetWithEvidence(t *testing.T) {
 	assert.EqualValues(t, 3, partSet.Total())
 }
 
-func TestBlockHashesTo(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	assert.False(t, (*Block)(nil).HashesTo(nil))
-
-	lastID := makeBlockIDRandom()
-	h := int64(3)
-
-	voteSet, valSet, vals := randVoteSet(ctx, t, h-1, 1, tmproto.PrecommitType, 10)
-	commit, err := makeCommit(ctx, lastID, h-1, 1, voteSet, vals)
-	require.NoError(t, err)
-
-	ev, err := NewMockDuplicateVoteEvidenceWithValidator(ctx, h, time.Now(), vals[0], "block-test-chain", valSet.QuorumType,
-		valSet.QuorumHash)
-	require.NoError(t, err)
-	evList := []Evidence{ev}
-
-	block := MakeBlock(h, []Tx{Tx("Hello World")}, commit, evList)
-	block.ValidatorsHash = valSet.Hash()
-	assert.False(t, block.HashesTo([]byte{}))
-	assert.False(t, block.HashesTo([]byte("something else")))
-	assert.True(t, block.HashesTo(block.Hash()))
-}
-
 func TestBlockIsIdentifiedBy(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

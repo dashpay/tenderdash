@@ -504,7 +504,7 @@ func TestStatePolkaBlockCompletedInPrecommitIsProcessed(t *testing.T) {
 
 	n.deliverParts(t)
 
-	require.True(t, n.sd.ProposalBlock.HashesTo(n.blockID.Hash))
+	require.True(t, n.sd.ProposalBlock.IsIdentifiedBy(n.sd.ProposalBlockParts, n.blockID))
 	calls, _, _ := n.app.counts()
 	require.Equal(t, 1, calls, "the completed polka block is processed once")
 	require.True(t, processedFor(&n.sd.RoundState, 1))
@@ -553,7 +553,7 @@ func TestStatePolkaFormedAfterTheBlockCompletedInPrecommitIsProcessed(t *testing
 	n.timeoutPrevote(t)
 
 	n.deliverParts(t)
-	require.True(t, n.sd.ProposalBlock.HashesTo(n.blockID.Hash))
+	require.True(t, n.sd.ProposalBlock.IsIdentifiedBy(n.sd.ProposalBlockParts, n.blockID))
 	calls, _, _ := n.app.counts()
 	require.Equal(t, 0, calls, "a block without its polka is not processed")
 
@@ -608,7 +608,7 @@ func TestStatePolkaBlockPrecommittedNilOnATimestampMismatchIsProcessed(t *testin
 	n := newRound1Node(ctx, t, &verifyExtensionContractApp{}, cstypes.RoundStepPrevote)
 	n.deliverProposalAt(t, n.block.Time.Add(time.Millisecond))
 	n.deliverParts(t)
-	require.True(t, n.sd.ProposalBlock.HashesTo(n.blockID.Hash))
+	require.True(t, n.sd.ProposalBlock.IsIdentifiedBy(n.sd.ProposalBlockParts, n.blockID))
 
 	n.deliverVotes(t, tmproto.PrevoteType, types.BlockID{}, n.self)
 	n.deliverVotes(t, tmproto.PrevoteType, n.blockID, n.peers...)
@@ -718,7 +718,7 @@ func TestStatePolkaBlockCompletedInProposeVotesAndProcessesOnce(t *testing.T) {
 	require.True(t, processedFor(&n.sd.RoundState, 1))
 	require.Equal(t, cstypes.RoundStepPrecommit, n.sd.Step)
 	require.Equal(t, int32(1), n.sd.LockedRound, "the block is precommitted")
-	require.True(t, n.sd.LockedBlock.HashesTo(n.blockID.Hash))
+	require.True(t, n.sd.LockedBlock.IsIdentifiedBy(n.sd.LockedBlockParts, n.blockID))
 }
 
 // A block that completes in the precommit step without being this round's
@@ -733,7 +733,7 @@ func TestStateCompletedBlockWithoutItsPolkaIsNotProcessed(t *testing.T) {
 	require.Equal(t, cstypes.RoundStepPrecommit, n.sd.Step, "+2/3 prevoted nil")
 
 	n.deliverParts(t)
-	require.True(t, n.sd.ProposalBlock.HashesTo(n.blockID.Hash))
+	require.True(t, n.sd.ProposalBlock.IsIdentifiedBy(n.sd.ProposalBlockParts, n.blockID))
 	calls, _, _ := n.app.counts()
 	require.Equal(t, 0, calls)
 	require.False(t, processedFor(&n.sd.RoundState, 1))
@@ -751,7 +751,7 @@ func TestStateCompletedBlockOtherThanThePolkaBlockIsNotProcessed(t *testing.T) {
 	n := newRound1Node(ctx, t, &verifyExtensionContractApp{}, cstypes.RoundStepPrevote)
 	n.deliverProposal(t)
 	n.deliverParts(t)
-	require.True(t, n.sd.ProposalBlock.HashesTo(n.blockID.Hash))
+	require.True(t, n.sd.ProposalBlock.IsIdentifiedBy(n.sd.ProposalBlockParts, n.blockID))
 	n.sd.updateRoundStep(1, cstypes.RoundStepPrecommit)
 
 	other := factory.MakeBlockID()

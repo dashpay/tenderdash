@@ -216,22 +216,6 @@ func (b *Block) MakePartSet(partSize uint32) (*PartSet, error) {
 	return NewPartSetFromData(bz, partSize), nil
 }
 
-// HashesTo is a convenience function that checks if a block hashes to the given argument.
-// Returns false if the block is nil or the hash is empty.
-//
-// A match does not establish that it is the same block: the header hash omits
-// CoreChainLockedHeight and fields outside the header, such as CoreChainLock.
-// To identify a block, use IsIdentifiedBy.
-func (b *Block) HashesTo(hash []byte) bool {
-	if len(hash) == 0 {
-		return false
-	}
-	if b == nil {
-		return false
-	}
-	return bytes.Equal(b.Hash(), hash)
-}
-
 // Size returns size of the block in bytes.
 func (b *Block) Size() int {
 	pbb, err := b.ToProto()

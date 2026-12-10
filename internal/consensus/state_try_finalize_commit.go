@@ -88,8 +88,8 @@ func (cs *TryFinalizeCommitAction) finalizeCommit(ctx context.Context, ctrl *Con
 	if !blockParts.HasHeader(blockID.PartSetHeader) {
 		panic("expected ProposalBlockParts header to be commit header")
 	}
-	if !block.HashesTo(blockID.Hash) {
-		panic("cannot finalize commit; proposal block does not hash to commit hash")
+	if !block.IsIdentifiedBy(blockParts, blockID) {
+		panic("cannot finalize commit; proposal block does not match the commit BlockID")
 	}
 
 	logger.Info(

@@ -530,8 +530,8 @@ func (s *StateData) readyToApplyCommit(
 	// cannot be resolved by parking the commit and waiting for more parts.
 	if s.ProposalBlock != nil && s.ProposalBlockParts.IsComplete() &&
 		s.ProposalBlockParts.HasHeader(commit.BlockID.PartSetHeader) &&
-		!s.ProposalBlock.HashesTo(commit.BlockID.Hash) {
-		return false, errors.New("cannot accept commit; retained block does not hash to commit hash")
+		!s.isProposalBlockEqual(commit.BlockID) {
+		return false, errors.New("cannot accept commit; retained block does not match the commit BlockID")
 	}
 
 	if ignoreProposalBlock {
@@ -628,7 +628,7 @@ func (s *StateData) retargetTo(blockID types.BlockID, reason retargetReason) {
 		s.ProposalBlock = nil
 		s.metrics.MarkBlockGossipStarted()
 		s.ProposalBlockParts = types.NewPartSetFromHeader(blockID.PartSetHeader)
-	} else if !s.ProposalBlock.HashesTo(blockID.Hash) {
+	} else if !s.isProposalBlockEqual(blockID) {
 		s.ProposalBlock = nil
 	}
 }
@@ -650,9 +650,10 @@ func (s *StateData) dropStaleProposal(blockID types.BlockID, reason retargetReas
 }
 
 // holdsProposalBlock reports whether the round state already carries the block blockID
-// names, as an assembled block under a part set built from the same header.
+// names, as an assembled block under a part set built from the same header. A missing
+// part set is excluded: IsIdentifiedBy would rebuild one from the block.
 func (s *StateData) holdsProposalBlock(blockID types.BlockID) bool {
-	return s.ProposalBlock.HashesTo(blockID.Hash) && s.ProposalBlockParts.HasHeader(blockID.PartSetHeader)
+	return s.ProposalBlockParts != nil && s.isProposalBlockEqual(blockID)
 }
 
 // isLockedBlockEqual reports whether blockID names the locked block. It compares the

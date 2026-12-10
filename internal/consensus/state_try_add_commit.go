@@ -241,22 +241,24 @@ func verifyCommitBlock(
 		return false, fmt.Errorf("expected ProposalBlockParts header to be commit header")
 	}
 	proTxHash := dash.MustProTxHashFromContext(ctx)
-	if !block.HashesTo(commit.BlockID.Hash) {
-		logger.Error("proposal block does not hash to commit hash",
-			"height", commit.Height,
-			"node_proTxHash", proTxHash.ShortString(),
-			"block", block,
-			"commit", commit,
-			"complete_proposal", stateData.isProposalComplete(),
-		)
-		return false, fmt.Errorf("cannot finalize commit; proposal block does not hash to commit hash")
-	}
-	// The third field, and the only one nothing else here would notice. A commit
-	// agreeing on hash and part set header while naming a different state ID is
-	// applied against this block and then recorded carrying its own BlockID. The
-	// next height compares that record against the state this block produced;
-	// they disagree, and no proposer at any round can satisfy both.
-	if !bytes.Equal(block.StateID().Hash(), commit.BlockID.StateID) {
+	if !block.IsIdentifiedBy(blockParts, commit.BlockID) {
+		// The part set header agrees (checked above), so the hash or the state ID
+		// differs; the operator is told which.
+		if !bytes.Equal(block.Hash(), commit.BlockID.Hash) {
+			logger.Error("proposal block does not match the commit BlockID",
+				"height", commit.Height,
+				"node_proTxHash", proTxHash.ShortString(),
+				"block", block,
+				"commit", commit,
+				"complete_proposal", stateData.isProposalComplete(),
+			)
+			return false, fmt.Errorf("cannot finalize commit; proposal block does not match the commit BlockID")
+		}
+		// The third field, and the only one nothing else here would notice. A commit
+		// agreeing on hash and part set header while naming a different state ID is
+		// applied against this block and then recorded carrying its own BlockID. The
+		// next height compares that record against the state this block produced;
+		// they disagree, and no proposer at any round can satisfy both.
 		logger.Error("commit state ID does not match the block it commits",
 			"height", commit.Height,
 			"node_proTxHash", proTxHash.ShortString(),

@@ -1666,7 +1666,7 @@ func TestStateLock_POLSafety2(t *testing.T) {
 	validatePrecommit(ctx, t, cs1, round, round, vss[0], propBlockID1.Hash, propBlockID1.Hash)
 
 	stateData = cs1.GetStateData()
-	assert.True(t, stateData.LockedBlock.HashesTo(propBlockID1.Hash), "invalid block locked")
+	assert.True(t, stateData.LockedBlock.IsIdentifiedBy(stateData.LockedBlockParts, propBlockID1), "invalid block locked")
 	assert.Equal(t, round, stateData.LockedRound, "invalid round locked")
 
 	// add precommits from the rest
@@ -1703,7 +1703,7 @@ func TestStateLock_POLSafety2(t *testing.T) {
 
 	ensurePrevote(t, voteCh, height, round)
 	stateData = cs1.GetStateData()
-	assert.True(t, stateData.LockedBlock.HashesTo(propBlockID1.Hash), "invalid block locked")
+	assert.True(t, stateData.LockedBlock.IsIdentifiedBy(stateData.LockedBlockParts, propBlockID1), "invalid block locked")
 	validatePrevote(ctx, t, cs1, round, vss[0], nil)
 
 }

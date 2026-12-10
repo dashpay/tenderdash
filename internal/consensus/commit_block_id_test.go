@@ -60,7 +60,7 @@ func TestCommitIsCheckedAgainstEveryFieldOfTheBlockID(t *testing.T) {
 		{
 			name:    "disagrees on the hash",
 			blockID: func() types.BlockID { return forgeField(t, honest, "hash") },
-			wantErr: "does not hash to commit hash",
+			wantErr: "does not match the commit BlockID",
 		},
 		{
 			name: "disagrees on the part set header",
