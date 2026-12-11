@@ -336,6 +336,30 @@ func TestGenesisDocFromJSON_OnlyRemovedTimeoutKeys(t *testing.T) {
 	assert.EqualValues(t, 100, genDoc.ConsensusParams.Block.MaxBytes)
 }
 
+// A genesis written while consensus parameters carried an application version
+// must still load. The key is ignored on decoding and not written back.
+func TestGenesisDocFromJSON_IgnoresRemovedAppVersion(t *testing.T) {
+	genDocBytes := []byte(`{
+		"chain_id": "test-chain-removed-app-version",
+		"validator_quorum_type": 100,
+		"consensus_params": {
+			"version": {"app_version": "5", "consensus": "1"},
+			"synchrony": {"precision": "1", "message_delay": "10"},
+			"validator": {"pub_key_types":["ed25519"]},
+			"block": {"max_bytes": "100"},
+			"evidence": {"max_age_num_blocks": "100", "max_age_duration": "10"}
+		}
+	}`)
+
+	genDoc, err := GenesisDocFromJSON(genDocBytes)
+	require.NoError(t, err)
+	assert.EqualValues(t, 1, genDoc.ConsensusParams.Version.ConsensusVersion)
+
+	encoded, err := json.Marshal(genDoc.ConsensusParams)
+	require.NoError(t, err)
+	assert.NotContains(t, string(encoded), "app_version")
+}
+
 func TestGenesisSaveAs(t *testing.T) {
 	tmpfile, err := os.CreateTemp(t.TempDir(), "genesis")
 	require.NoError(t, err)
@@ -379,5 +403,52 @@ func randomGenesisDoc() *GenesisDoc {
 		QuorumType:         100,
 		QuorumHash:         crypto.RandQuorumHash(),
 		AppHash:            []byte{1, 2, 3},
+	}
+}
+
+// A genesis that starts at consensus version 3 or later must set the proposer
+// liveness pair explicitly, so InitChain carries every duration. Older
+// genesis files may still leave it unset. This binary still rejects version 3
+// itself (MaxConsensusVersion), so a complete version 3 genesis fails only that.
+func TestGenesisDocProposerLivenessRequiredFromVersion3(t *testing.T) {
+	genesis := func(version, pair string) []byte {
+		return []byte(`{
+			"chain_id": "test-chain-liveness-pair",
+			"validator_quorum_type": 100,
+			"consensus_params": {
+				"version": {"consensus": "` + version + `"},
+				"synchrony": {"precision": "1", "message_delay": "10"},
+				"timeout": {"propose": "3000000000", "propose_delta": "500000000", "vote": "1000000000", "vote_delta": "500000000"` + pair + `},
+				"validator": {"pub_key_types":["ed25519"]},
+				"block": {"max_bytes": "100"},
+				"evidence": {"max_age_num_blocks": "100", "max_age_duration": "10"}
+			}
+		}`)
+	}
+	const both = `, "proposer_heartbeat": "1000000000", "proposer_silence": "5000000000"`
+	const pairErr = "proposer_heartbeat and proposer_silence"
+	for _, tc := range []struct {
+		version, pair, err string
+	}{
+		{"2", "", ""},
+		{"2", `, "proposer_heartbeat": "1000000000"`, ""},
+		{"3", both, "unknown consensus version 3"},
+		{"3", "", pairErr},
+		{"3", `, "proposer_heartbeat": "1000000000"`, pairErr},
+		{"3", `, "proposer_silence": "5000000000"`, pairErr},
+	} {
+		t.Run("v"+tc.version+tc.pair, func(t *testing.T) {
+			genDoc, err := GenesisDocFromJSON(genesis(tc.version, tc.pair))
+			if tc.err != "" {
+				assert.ErrorContains(t, err, tc.err)
+				return
+			}
+			require.NoError(t, err)
+			// Nothing is filled in: the document keeps the values as written.
+			if tc.pair == "" {
+				assert.Zero(t, genDoc.ConsensusParams.Timeout.ProposerHeartbeat)
+				assert.Zero(t, genDoc.ConsensusParams.Timeout.ProposerSilence)
+			}
+		})
 	}
 }
