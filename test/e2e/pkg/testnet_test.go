@@ -6,6 +6,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/dashpay/tenderdash/types"
 )
 
 func TestValidateFinalizeHold(t *testing.T) {
@@ -96,8 +98,21 @@ func TestLoadConsensusV3Manifests(t *testing.T) {
 		tn, err := LoadTestnet("../networks/consensus-v3-reject-witnesses.toml")
 		require.NoError(t, err)
 		require.EqualValues(t, 3, tn.InitialConsensusVersion)
-		require.Zero(t, tn.MaxWitnessBytes)
-		require.Zero(t, tn.WitnessRetention)
+		// Consensus allows witnesses, so the application's refusal is reachable.
+		require.Positive(t, tn.MaxWitnessBytes)
+		require.Positive(t, tn.WitnessRetention)
 		require.Equal(t, "reject", tn.WitnessMode)
+		require.False(t, tn.LoadsWitnesses())
 	})
+}
+
+func TestWitnessEnvelope(t *testing.T) {
+	witness := []byte("witness")
+	tx := WitnessEnvelope(witness, []byte("k=v"))
+	require.NoError(t, types.ValidateWitnessPair(tx, witness))
+	require.Error(t, types.ValidateWitnessPair(tx, []byte("other")))
+
+	require.True(t, Testnet{MaxWitnessBytes: 1, WitnessMode: "allow"}.LoadsWitnesses())
+	require.False(t, Testnet{MaxWitnessBytes: 1, WitnessMode: "reject"}.LoadsWitnesses())
+	require.False(t, Testnet{WitnessMode: "allow"}.LoadsWitnesses())
 }

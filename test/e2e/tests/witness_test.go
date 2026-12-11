@@ -15,10 +15,13 @@ import (
 
 // TestConsensusV3_ActivationAndSidecars checks CONSENSUS_VERSION_3 properties
 // on networks that start at version 3 or upgrade into it:
-//   - block hashes at activation height A and A+1 match across all nodes
+//   - consensus version 3 is in force from activation height A, not before,
+//   - block hashes at A-1, A and A+1 match across all nodes
 //     (including nodes restarted across activation),
+//   - a network loading witnesses commits sidecars; a reject-mode network
+//     commits none and refuses a witness transaction,
 //   - archive nodes and non-pruning late joiners report witness_base == initial_height
-//     and hold every sidecar for blocks that carry a WitnessPartSetHeader.
+//     and hold every sidecar, late joiners including one committed before they started.
 func TestConsensusV3_ActivationAndSidecars(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -48,6 +51,12 @@ func TestConsensusV3_ActivationAndSidecars(t *testing.T) {
 			sidecarHeights = append(sidecarHeights, b.Height)
 		}
 	}
+	switch {
+	case testnet.WitnessMode == "reject":
+		require.Empty(t, sidecarHeights, "a reject-mode network must commit no sidecar")
+	case testnet.LoadsWitnesses():
+		require.NotEmpty(t, sidecarHeights, "the witness load must commit at least one sidecar")
+	}
 
 	testNode(t, func(ctx context.Context, t *testing.T, node e2e.Node) {
 		client, err := node.Client()
@@ -69,6 +78,23 @@ func TestConsensusV3_ActivationAndSidecars(t *testing.T) {
 			require.NoError(t, err, "height %d", h)
 			require.Equal(t, wantHash, []byte(resp.Block.Hash()),
 				"block hash mismatch at height %d on node %s", h, node.Name)
+			params, err := client.ConsensusParams(ctx, &h)
+			require.NoError(t, err, "consensus params at height %d", h)
+			require.Equal(t, h >= activationHeight, params.ConsensusParams.Version.ConsensusVersion >= 3,
+				"node %s runs consensus version %d at height %d, activation height %d",
+				node.Name, params.ConsensusParams.Version.ConsensusVersion, h, activationHeight)
+		}
+
+		rpcClient, err := jsonrpcclient.New(fmt.Sprintf("http://127.0.0.1:%v", node.ProxyPort))
+		require.NoError(t, err)
+		if testnet.WitnessMode == "reject" {
+			witness := []byte("e2e-reject-" + node.Name)
+			var res coretypes.ResultBroadcastTx
+			err := rpcClient.Call(ctx, "broadcast_tx_sync", &coretypes.RequestBroadcastTx{
+				Tx: e2e.WitnessEnvelope(witness, []byte("reject-"+node.Name+"=1")), Witness: witness,
+			}, &res)
+			require.NoError(t, err)
+			require.NotZero(t, res.Code, "node %s must refuse a witness transaction in reject mode", node.Name)
 		}
 
 		// Archive nodes and non-pruning late joiners must hold every sidecar
@@ -78,9 +104,12 @@ func TestConsensusV3_ActivationAndSidecars(t *testing.T) {
 				"archive/late-joiner node %s witness_base must equal initial_height", node.Name)
 			assert.Equal(t, testnet.InitialHeight, status.SyncInfo.ValidatedBase,
 				"archive/late-joiner node %s validated_base must equal initial_height", node.Name)
+			if node.StartAt > 0 && testnet.LoadsWitnesses() {
+				require.True(t, sidecarHeights[0] < node.StartAt,
+					"late joiner %s started at %d, after no sidecar: the first is at %d",
+					node.Name, node.StartAt, sidecarHeights[0])
+			}
 
-			rpcClient, err := jsonrpcclient.New(fmt.Sprintf("http://127.0.0.1:%v", node.ProxyPort))
-			require.NoError(t, err)
 			for _, h := range sidecarHeights {
 				if h > status.SyncInfo.LatestBlockHeight {
 					break

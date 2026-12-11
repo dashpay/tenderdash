@@ -1,10 +1,15 @@
 # End-to-end network at CONSENSUS_VERSION_3 exercising the explicit witness
-# rejection mode (witness_mode = "reject", max_witness_bytes = 0).
+# rejection mode (witness_mode = "reject"). Witnesses are allowed by consensus
+# (max_witness_bytes > 0), so Tenderdash passes witness transactions to the
+# application, which refuses them in CheckTx; no block carries a sidecar.
+#
+# Parameter values (max_witness_bytes, witness_retention) are test values
+# pending final Dash Platform values (plan: segwit-plan-team/plan.md O1).
 
 initial_height = 1
 initial_consensus_version = 3
-max_witness_bytes = 0
-witness_retention = 0
+max_witness_bytes = 1048576
+witness_retention = 5
 witness_mode = "reject"
 queue_type = "simple-priority"
 abci_protocol = "builtin"
