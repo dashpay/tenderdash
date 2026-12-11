@@ -892,10 +892,10 @@ func TestConsensusParamsUpdateBlockWitnessFields(t *testing.T) {
 func TestConsensusParamsValidationWitnessFields(t *testing.T) {
 	const maxCombined = MaxBlockSizeBytes - (1 << 20)
 	for _, tc := range []struct {
-		name                             string
-		version                          int32
-		maxBytes, maxWitness, retention  int64
-		valid                            bool
+		name                            string
+		version                         int32
+		maxBytes, maxWitness, retention int64
+		valid                           bool
 	}{
 		{"v0 zero", 0, 22020096, 0, 0, true},
 		{"v0 max witness", 0, 22020096, 1000, 20, false},

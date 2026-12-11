@@ -79,8 +79,8 @@ type Config struct {
 	ConsensusVersionUpdates map[string]int32 `toml:"consensus_version_updates"`
 	// MaxWitnessBytes and WitnessRetention are used by e2e.Application when
 	// building a complete CONSENSUS_VERSION_3 parameter update.
-	MaxWitnessBytes  int64  `toml:"max_witness_bytes"`
-	WitnessRetention int64  `toml:"witness_retention"`
+	MaxWitnessBytes  int64 `toml:"max_witness_bytes"`
+	WitnessRetention int64 `toml:"witness_retention"`
 	// WitnessMode controls whether e2e.Application accepts ("allow" or "") or
 	// explicitly rejects ("reject") non-empty witnesses.
 	WitnessMode string `toml:"witness_mode"`
