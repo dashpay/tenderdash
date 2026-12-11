@@ -456,7 +456,7 @@ func TestBlockReplayerReplayAcrossSameQuorumValsetShrink(t *testing.T) {
 		parts, err := block.MakePartSet(tmtypes.BlockPartSizeBytes)
 		require.NoError(t, err)
 		blockID := block.BlockID(parts)
-		processed, err := validator.exec.ProcessProposal(ctx, block, 0, validator.state, true, tmtypes.VerifiedCommit{})
+		processed, err := validator.exec.ProcessProposal(ctx, block, sm.BlockWitnesses{}, 0, validator.state, true, tmtypes.VerifiedCommit{})
 		require.NoError(t, err, "height %d", height)
 		require.Equal(t, proposed.NextConsensusParams, processed.NextConsensusParams, "height %d", height)
 
