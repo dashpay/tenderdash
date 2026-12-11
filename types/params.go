@@ -290,9 +290,9 @@ func (t TimeoutParams) TimeoutParamsOrDefaults() TimeoutParams {
 	}
 	// Nothing stores these two unless a chain sets them, and nothing needs
 	// them before CONSENSUS_VERSION_2. A chain that sets only one gets the
-	// other from it, so an update naming just one of them, which clears the
-	// other (see UpdateConsensusParams), keeps the silence longer than the
-	// heartbeat interval.
+	// other from it, so an update naming just one of them below
+	// CONSENSUS_VERSION_3, which clears the other (see UpdateConsensusParams),
+	// keeps the silence longer than the heartbeat interval.
 	switch {
 	case t.ProposerHeartbeat == 0 && t.ProposerSilence == 0:
 		t.ProposerHeartbeat = defaultProposerHeartbeat
@@ -548,11 +548,19 @@ func (params ConsensusParams) HashConsensusParams() tmbytes.HexBytes {
 }
 
 // ValidateUpdate checks that next, the result of an update to params, does not
-// lower the consensus version. ValidateConsensusParams checks next on its own.
+// lower the consensus version and, for FULL params, holds both proposer
+// liveness timeouts set: UpdateConsensusParams stores them explicitly there, so
+// a 0 is one the update set. ValidateConsensusParams checks next on its own.
 func (params ConsensusParams) ValidateUpdate(next ConsensusParams) error {
 	if next.Version.ConsensusVersion < params.Version.ConsensusVersion {
 		return fmt.Errorf("consensus version must not decrease: %d to %d",
 			params.Version.ConsensusVersion, next.Version.ConsensusVersion)
+	}
+	if next.Version.FullCommitmentEnabled() &&
+		(next.Timeout.ProposerHeartbeat <= 0 || next.Timeout.ProposerSilence <= 0) {
+		return fmt.Errorf("timeout.proposer_heartbeat (%s) and timeout.proposer_silence (%s) must be greater than 0 "+
+			"at consensus version %d", next.Timeout.ProposerHeartbeat, next.Timeout.ProposerSilence,
+			next.Version.ConsensusVersion)
 	}
 	return nil
 }
@@ -634,10 +642,10 @@ func (params ConsensusParams) UpdateConsensusParams(params2 *tmproto.ConsensusPa
 			res.Timeout.VoteDelta = *params2.Timeout.GetVoteDelta()
 		}
 	}
-	// The proposer liveness timeouts are set as a pair, from the update alone:
-	// one named alone clears the other, which is then derived from it again
-	// (see TimeoutParamsOrDefaults), whatever it was. So params that hash alike
-	// stay alike. A node that took its params from /consensus_params, which
+	// Below FULL params the proposer liveness timeouts are set as a pair, from
+	// the update alone: one named alone clears the other, which is then derived
+	// from it again (see TimeoutParamsOrDefaults), whatever it was. So params
+	// that hash alike stay alike. A node that took its params from /consensus_params, which
 	// reports both filled in, holds as explicit values what the chain may hold
 	// unset, and a later update naming only one must leave it where it leaves
 	// the chain.
@@ -646,16 +654,25 @@ func (params ConsensusParams) UpdateConsensusParams(params2 *tmproto.ConsensusPa
 	// or not. Before it the hash does not cover them, so a node that
 	// state-synced may hold whatever its provider gave it, and they must not
 	// reach the hash from there.
+	//
+	// FULL params merge each on its own, the update raising the version to 3
+	// included unless it also turns proposer liveness on: an absent one keeps
+	// the value in force, stored explicitly so params that hash alike stay
+	// alike; a present 0 is set, and ValidateUpdate rejects it.
 	heartbeat, silence := params2.GetTimeout().GetProposerHeartbeat(), params2.GetTimeout().GetProposerSilence()
 	activating := !params.Version.ProposerLivenessEnabled() && res.Version.ProposerLivenessEnabled()
-	if heartbeat != nil || silence != nil || activating {
+	switch {
+	case res.Version.FullCommitmentEnabled() && !activating:
+		inForce := res.Timeout.TimeoutParamsOrDefaults()
+		res.Timeout.ProposerHeartbeat, res.Timeout.ProposerSilence = inForce.ProposerHeartbeat, inForce.ProposerSilence
+	case heartbeat != nil || silence != nil || activating:
 		res.Timeout.ProposerHeartbeat, res.Timeout.ProposerSilence = 0, 0
-		if heartbeat != nil {
-			res.Timeout.ProposerHeartbeat = *heartbeat
-		}
-		if silence != nil {
-			res.Timeout.ProposerSilence = *silence
-		}
+	}
+	if heartbeat != nil {
+		res.Timeout.ProposerHeartbeat = *heartbeat
+	}
+	if silence != nil {
+		res.Timeout.ProposerSilence = *silence
 	}
 	if params2.Abci != nil {
 		res.ABCI.RecheckTx = params2.Abci.GetRecheckTx()

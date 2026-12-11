@@ -2,6 +2,7 @@ package state
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -249,6 +250,56 @@ func TestVotingPowerThresholdUpdateWithUnchangedMembers(t *testing.T) {
 			assert.Equal(t, wantGate, candidate.NextValidators.QuorumVotingThresholdPower())
 			assert.Equal(t, override, base.Validators.VotingPowerThreshold, "the base validator set is not modified")
 		})
+	}
+}
+
+// From consensus version 3 a block's update merges each proposer liveness
+// duration on its own and is rejected when it sets either to 0; below 3 it sets
+// the pair from the update alone and a 0 means the derived value.
+func TestProposerLivenessPairUpdate(t *testing.T) {
+	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
+	dur := func(d time.Duration) *time.Duration { return &d }
+	const heartbeat, silence = 2 * time.Second, 10 * time.Second
+
+	for _, tc := range []struct {
+		name                       string
+		version                    int32
+		update                     *tmproto.TimeoutParams
+		wantHeartbeat, wantSilence time.Duration
+		valid                      bool
+	}{
+		{"from 3, heartbeat only keeps silence", 3,
+			&tmproto.TimeoutParams{ProposerHeartbeat: dur(time.Second)}, time.Second, silence, true},
+		{"from 3, silence only keeps heartbeat", 3,
+			&tmproto.TimeoutParams{ProposerSilence: dur(20 * time.Second)}, heartbeat, 20 * time.Second, true},
+		{"from 3, present 0 heartbeat", 3, &tmproto.TimeoutParams{ProposerHeartbeat: dur(0)}, 0, 0, false},
+		{"from 3, present 0 silence", 3, &tmproto.TimeoutParams{ProposerSilence: dur(0)}, 0, 0, false},
+		{"below 3, heartbeat only clears silence", 2,
+			&tmproto.TimeoutParams{ProposerHeartbeat: dur(time.Second)}, time.Second, 0, true},
+		{"below 3, present 0 derives the pair", 2,
+			&tmproto.TimeoutParams{ProposerSilence: dur(0)}, 0, 0, true},
+	} {
+		for _, source := range []string{PrepareProposalSource, ProcessProposalSource} {
+			t.Run(source+"/"+tc.name, func(t *testing.T) {
+				params := *types.DefaultConsensusParams()
+				params.Version.ConsensusVersion = tc.version
+				params.Timeout.ProposerHeartbeat, params.Timeout.ProposerSilence = heartbeat, silence
+				vals, _ := factory.MockValidatorSet()
+				base := State{InitialHeight: 1, LastBlockHeight: 10, ConsensusParams: params, Validators: vals}
+
+				candidate, err := NewCurrentRoundState(nil, RoundParams{
+					Source:                source,
+					ConsensusParamUpdates: &tmproto.ConsensusParams{Timeout: tc.update},
+				}, base)
+				if !tc.valid {
+					assert.ErrorContains(t, err, "must be greater than 0")
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantHeartbeat, candidate.NextConsensusParams.Timeout.ProposerHeartbeat)
+				assert.Equal(t, tc.wantSilence, candidate.NextConsensusParams.Timeout.ProposerSilence)
+			})
+		}
 	}
 }
 
