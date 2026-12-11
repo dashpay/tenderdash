@@ -5,7 +5,7 @@
 # * image - creates final image of minimal size
 
 ARG ALPINE_VERSION=3.24
-ARG GOLANG_VERSION=1.27.4
+ARG GOLANG_VERSION=1.27.5
 #################################
 # STAGE 1: install dependencies #
 #################################
