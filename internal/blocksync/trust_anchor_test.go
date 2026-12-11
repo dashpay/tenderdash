@@ -3,21 +3,27 @@ package blocksync
 import (
 	"bytes"
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/jonboulle/clockwork"
+	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	"github.com/dashpay/tenderdash/abci/example/kvstore"
 	abci "github.com/dashpay/tenderdash/abci/types"
 	"github.com/dashpay/tenderdash/crypto"
+	"github.com/dashpay/tenderdash/internal/p2p"
+	clientmocks "github.com/dashpay/tenderdash/internal/p2p/client/mocks"
 	sm "github.com/dashpay/tenderdash/internal/state"
 	"github.com/dashpay/tenderdash/internal/store"
 	"github.com/dashpay/tenderdash/internal/test/factory"
 	dbm "github.com/dashpay/tenderdash/libs/db"
 	"github.com/dashpay/tenderdash/libs/log"
+	"github.com/dashpay/tenderdash/libs/workerpool"
+	bcproto "github.com/dashpay/tenderdash/proto/tendermint/blocksync"
 	"github.com/dashpay/tenderdash/types"
 )
 
@@ -278,5 +284,235 @@ func TestHeldAnchorMismatch(t *testing.T) {
 				require.NoError(t, err)
 			}
 		})
+	}
+}
+
+// anchoredWitnessChain is an applier at genesis with witnesses allowed and two
+// different committed blocks at height 1.
+type anchoredWitnessChain struct {
+	applier *blockApplier
+	app     *processProposalRecorder
+	block   witnessBlock
+	other   witnessBlock
+}
+
+func newAnchoredWitnessChain(ctx context.Context, t *testing.T) anchoredWitnessChain {
+	t.Helper()
+	genDoc, privVals := factory.RandGenesisDoc(1, factory.ConsensusParams())
+	app := &processProposalRecorder{}
+	applier, _ := newRealApplier(ctx, t, genDoc, app, enableWitnesses(t))
+	lastCommit := types.NewCommit(0, 0, types.BlockID{}, nil, nil)
+	return anchoredWitnessChain{
+		applier: applier,
+		app:     app,
+		block:   makeWitnessBlock(ctx, t, applier.State(), privVals[0], 1, lastCommit, []byte("witness")),
+		other:   makeWitnessBlock(ctx, t, applier.State(), privVals[0], 1, lastCommit, []byte("other")),
+	}
+}
+
+func (wb witnessBlock) blockID() types.BlockID {
+	return wb.block.BlockID(types.NewPartSetFromData(wb.served, types.BlockPartSizeBytes))
+}
+
+// anchorAt establishes id as the anchor at height 1, as a connected walk does.
+func (c anchoredWitnessChain) anchorAt(t *testing.T, id types.BlockID) *anchorChain {
+	t.Helper()
+	anchor := &anchorChain{anchor: TrustAnchor{Height: 1, BlockID: id}}
+	c.applier.setAnchor(anchor)
+	require.NoError(t, c.applier.establishAnchor(anchor, 1, []anchoredID{packBlockID(id)}))
+	return anchor
+}
+
+// The anchor block is processed with its witnesses omitted and saved with the
+// status omitted, so the validated and witness bases lie above it; sidecar
+// pruning has nothing to delete there.
+func TestApplyOmitsTheWitnessesOfAnAnchoredBlock(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c := newAnchoredWitnessChain(ctx, t)
+	c.anchorAt(t, c.block.blockID())
+
+	require.NoError(t, c.applier.ApplyBytes(ctx, c.block.served, c.block.commit, nil))
+
+	bs := c.applier.store.(*store.BlockStore)
+	require.Equal(t, int64(1), bs.Height())
+	require.Equal(t, types.WitnessStatusOmitted, bs.LoadWitnessStatus(1))
+	require.Nil(t, bs.LoadWitnessData(1))
+	require.Len(t, c.app.requests, 1)
+	require.True(t, c.app.requests[0].WitnessesOmitted)
+	require.Empty(t, c.app.requests[0].Witnesses)
+	require.NotNil(t, c.app.requests[0].WitnessPartSetHeader)
+	base, ok := bs.ValidatedBase()
+	require.True(t, ok)
+	require.Equal(t, int64(2), base)
+	base, ok = bs.WitnessBase()
+	require.True(t, ok)
+	require.Equal(t, int64(2), base)
+	pruned, err := bs.PruneSidecars(2)
+	require.NoError(t, err)
+	require.Zero(t, pruned)
+	require.Equal(t, types.WitnessStatusOmitted, bs.LoadWitnessStatus(1))
+}
+
+// Test vector: without an anchor nothing is omitted; the block waits for its
+// sidecar.
+func TestApplyWithoutAnAnchorOmitsNothing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c := newAnchoredWitnessChain(ctx, t)
+
+	require.ErrorIs(t, c.applier.ApplyBytes(ctx, c.block.served, c.block.commit, nil), errSidecarNeeded)
+	require.Empty(t, c.app.requests)
+}
+
+// Another committed block at an anchored height is refused before it is
+// processed.
+func TestApplyRefusesABlockOtherThanTheAnchoredOne(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c := newAnchoredWitnessChain(ctx, t)
+	c.anchorAt(t, c.block.blockID())
+
+	err := c.applier.ApplyBytes(ctx, c.other.served, c.other.commit, c.other.sidecar)
+	require.ErrorIs(t, err, errNotAnchoredBlock)
+	require.Zero(t, c.applier.store.Height())
+	require.Empty(t, c.app.requests)
+}
+
+// Test vector: an anchor whose hash matches the served block and whose
+// part-set header does not omits nothing; the anchor is rejected and the block
+// is processed with its witnesses.
+func TestApplyAnchorWithTheBlockHashAndAnotherPartSetHeaderOmitsNothing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c := newAnchoredWitnessChain(ctx, t)
+	id := c.block.blockID().Copy()
+	id.PartSetHeader.Total++
+	anchor := c.anchorAt(t, id)
+
+	require.ErrorIs(t, c.applier.ApplyBytes(ctx, c.block.served, c.block.commit, nil), errSidecarNeeded)
+	require.Empty(t, c.app.requests)
+	require.False(t, anchor.covers(1))
+	require.False(t, anchor.holdsHandover(1))
+
+	require.NoError(t, c.applier.ApplyBytes(ctx, c.block.served, c.block.commit, c.block.sidecar))
+	require.Equal(t, types.WitnessStatusValidated, c.applier.store.(*store.BlockStore).LoadWitnessStatus(1))
+	require.False(t, c.app.requests[0].WitnessesOmitted)
+}
+
+// A walk that connects lets the block waiting for its sidecar apply with its
+// witnesses omitted, and its sidecar is no longer requested.
+func TestConnectedAnchorAppliesTheBlockWaitingForItsSidecar(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c := newAnchoredWitnessChain(ctx, t)
+	fetcher := &fakeLightBlockFetcher{byPeer: map[types.NodeID]map[int64]*types.LightBlock{
+		"header peer": {1: {SignedHeader: &types.SignedHeader{Header: &c.block.block.Header}}},
+	}}
+	resultCh := make(chan workerpool.Result, 1)
+	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), c.applier,
+		WithWorkerPool(workerpool.New(1, workerpool.WithResultCh(resultCh))),
+		WithTrustAnchor(TrustAnchor{Height: 1, BlockID: c.block.blockID()}, fetcher))
+	pool.setWitnessParams(c.applier.State().ConsensusParams)
+	pool.AddPeer(newPeerData("header peer", 1, 2))
+	resp, err := BlockResponseFromProto(&bcproto.BlockResponse{Block: c.block.served, Commit: c.block.commit.ToProto()},
+		"block peer")
+	require.NoError(t, err)
+	require.NoError(t, pool.addBlock(*resp))
+	require.NoError(t, pool.applyPending(ctx, ctx))
+	require.Equal(t, []int64{1}, pool.witnessHeights(), "the block waits for its sidecar")
+
+	pool.workerPool.Run(ctx)
+	defer pool.workerPool.Stop(context.Background())
+	pool.connectAnchor(ctx, c.applier.State())
+	require.True(t, pool.anchor.covers(1))
+	require.Empty(t, pool.witnessHeights())
+	require.NoError(t, pool.consumeJobResult(ctx, ctx))
+
+	height, _ := pool.GetStatus()
+	require.Equal(t, int64(2), height)
+	require.Equal(t, types.WitnessStatusOmitted, c.applier.store.(*store.BlockStore).LoadWitnessStatus(1))
+}
+
+// Test vector: an anchor that cannot be connected is rejected; nothing is
+// omitted and it no longer holds block sync.
+func TestUnconnectedAnchorOmitsNothing(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c := newAnchoredWitnessChain(ctx, t)
+	id := c.block.blockID().Copy()
+	id.StateID[0] ^= 0xff
+	fetcher := &fakeLightBlockFetcher{byPeer: map[types.NodeID]map[int64]*types.LightBlock{
+		"header peer": {1: {SignedHeader: &types.SignedHeader{Header: &c.block.block.Header}}},
+	}}
+	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), c.applier,
+		WithTrustAnchor(TrustAnchor{Height: 1, BlockID: id}, fetcher))
+	pool.AddPeer(newPeerData("header peer", 1, 2))
+
+	pool.connectAnchor(ctx, c.applier.State())
+
+	require.False(t, pool.anchor.covers(1))
+	require.False(t, pool.anchor.holdsHandover(1))
+	require.ErrorIs(t, c.applier.ApplyBytes(ctx, c.block.served, c.block.commit, nil), errSidecarNeeded)
+}
+
+// A peer that serves another block for an anchored height is faulty.
+func TestPeerServingAnotherBlockForAnAnchoredHeightIsFaulty(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c := newAnchoredWitnessChain(ctx, t)
+	c.anchorAt(t, c.block.blockID())
+	blockClient := clientmocks.NewBlockClient(t)
+	pool, resultCh := newWitnessPool(t, blockClient, c.applier, log.NewNopLogger(), newPeerData("bad", 1, 10))
+	resp, err := BlockResponseFromProto(&bcproto.BlockResponse{Block: c.other.served, Commit: c.other.commit.ToProto()},
+		"bad")
+	require.NoError(t, err)
+	require.NoError(t, pool.addBlock(*resp))
+	blockClient.On("Send", mock.Anything, mock.MatchedBy(func(peerErr p2p.PeerError) bool {
+		return peerErr.NodeID == "bad" && errors.Is(peerErr.Err, errNotAnchoredBlock)
+	})).Once().Return(nil)
+
+	resultCh <- workerpool.Result{Value: applyWake{}}
+	require.NoError(t, pool.consumeJobResult(ctx, ctx))
+
+	require.Zero(t, c.applier.store.Height())
+	require.NotContains(t, pool.pendingToApply, int64(1))
+	_, found := pool.peerStore.Get("bad")
+	require.False(t, found)
+}
+
+// Block sync does not hand over to consensus below the anchor's height, unless
+// the anchor was rejected.
+func TestWaitForSyncHoldsBelowTheAnchorHeight(t *testing.T) {
+	for _, rejected := range []bool{false, true} {
+		clock := clockwork.NewFakeClock()
+		pool := NewSynchronizer(5, nil, newBlockApplier(nil, nil), WithClock(clock),
+			WithTrustAnchor(TrustAnchor{Height: 10}, nil))
+		pool.lastAdvance = clock.Now()
+		pool.lastBlockTime = clock.Now()
+		pool.AddPeer(newPeerData("peer", 1, 4))
+		if rejected {
+			pool.anchor.reject()
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan bool, 1)
+		go func() {
+			caughtUp, _ := pool.WaitForSync(ctx)
+			done <- caughtUp
+		}()
+		require.NoError(t, clock.BlockUntilContext(ctx, 1))
+		clock.Advance(switchToConsensusIntervalSeconds * time.Second)
+		var caughtUp, ended bool
+		select {
+		case caughtUp = <-done:
+			ended = true
+		case <-time.After(200 * time.Millisecond):
+		}
+		cancel()
+		if !ended {
+			<-done
+		}
+		require.Equal(t, rejected, ended, "rejected anchor %v", rejected)
+		require.Equal(t, rejected, caughtUp)
 	}
 }

@@ -13,6 +13,7 @@ import (
 	"github.com/dashpay/tenderdash/crypto"
 	sm "github.com/dashpay/tenderdash/internal/state"
 	"github.com/dashpay/tenderdash/libs/log"
+	"github.com/dashpay/tenderdash/libs/workerpool"
 	"github.com/dashpay/tenderdash/types"
 )
 
@@ -31,6 +32,9 @@ var (
 	// errAnchorNotConnected is a trust anchor whose headers do not lead to this
 	// node's chain. It is never a reason to omit witnesses.
 	errAnchorNotConnected = errors.New("witness trust anchor cannot be connected to this node's chain")
+	// errNotAnchoredBlock is a served block other than the one the trust anchor
+	// establishes for its height: whoever served it is faulty.
+	errNotAnchoredBlock = errors.New("served block differs from the one the witness trust anchor establishes")
 	// errAnchorPassed ends an anchor walk once block sync applied the anchor's
 	// height without it.
 	errAnchorPassed = errors.New("block sync passed the witness trust anchor height")
@@ -57,6 +61,15 @@ type LightBlockFunc func(ctx context.Context, height int64, peer types.NodeID) (
 // LightBlock implements LightBlockFetcher.
 func (f LightBlockFunc) LightBlock(ctx context.Context, height int64, peer types.NodeID) (*types.LightBlock, error) {
 	return f(ctx, height, peer)
+}
+
+// WithTrustAnchor sets the witness trust anchor and where block sync fetches the
+// headers below it.
+func WithTrustAnchor(anchor TrustAnchor, lightBlocks LightBlockFetcher) OptionFunc {
+	return func(s *Synchronizer) {
+		s.anchor = &anchorChain{anchor: anchor}
+		s.lightBlocks = lightBlocks
+	}
 }
 
 // anchoredID is a complete block ID held in arrays: a walk holds one per height.
@@ -322,5 +335,77 @@ func (w *anchorWalker) fetch(
 		return ctx.Err()
 	case <-w.clock.After(w.retry):
 		return nil
+	}
+}
+
+// startAnchor compares a trust anchor at or below the last applied height with
+// the block this node holds, or starts the walk that connects it.
+func (s *Synchronizer) startAnchor(ctx context.Context, state sm.State) {
+	if s.anchor == nil {
+		return
+	}
+	if state.LastBlockHeight >= s.anchor.anchor.Height {
+		s.checkHeldAnchor(state)
+		return
+	}
+	s.Go(ctx, func(ctx context.Context) { s.connectAnchor(ctx, state) })
+}
+
+func (s *Synchronizer) checkHeldAnchor(state sm.State) {
+	if err := heldAnchorMismatch(state, s.applier.store, s.anchor.anchor); err != nil {
+		s.logger.Error("witness trust anchor differs from the block this node holds at its height",
+			"error", err,
+			"setting", "witness-trust-anchor")
+	}
+}
+
+// connectAnchor walks the headers below the anchor down to state's last block
+// and, once they connect, lets the applier omit the witnesses of their blocks.
+func (s *Synchronizer) connectAnchor(ctx context.Context, state sm.State) {
+	anchor := s.anchor.anchor
+	walker := anchorWalker{
+		logger:      s.logger,
+		clock:       s.clock,
+		peers:       s.peerStore,
+		lightBlocks: s.lightBlocks,
+		retry:       anchorRetryInterval,
+		passed: func() bool {
+			height, _ := s.GetStatus()
+			return height > anchor.Height
+		},
+	}
+	low, ids, err := walker.walk(ctx, anchor, state)
+	if err == nil {
+		err = s.applier.establishAnchor(s.anchor, low, ids)
+	}
+	switch {
+	case err == nil:
+		s.logger.Info("witness trust anchor connected, omitting the witnesses of its blocks",
+			"anchor_height", anchor.Height,
+			"from_height", low)
+		s.wakeApply(ctx)
+	case errors.Is(err, errAnchorPassed):
+		s.checkHeldAnchor(s.applier.State())
+	case ctx.Err() != nil:
+	default:
+		s.anchor.reject()
+		s.logger.Error("witness trust anchor rejected, validating every witness",
+			"anchor_height", anchor.Height,
+			"error", err,
+			"setting", "witness-trust-anchor")
+	}
+}
+
+// applyWake is the result of a job that only has the consumer apply what it
+// holds.
+type applyWake struct{}
+
+// wakeApply has the consumer apply the blocks it holds, which may wait for a
+// sidecar the anchor made unnecessary.
+func (s *Synchronizer) wakeApply(ctx context.Context) {
+	s.jobProgressCounter.Add(1)
+	job := workerpool.NewJob(func(context.Context) workerpool.Result { return workerpool.Result{Value: applyWake{}} })
+	if err := s.workerPool.Send(ctx, job); err != nil {
+		s.jobProgressCounter.Add(-1)
 	}
 }

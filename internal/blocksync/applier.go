@@ -1,6 +1,7 @@
 package blocksync
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -47,6 +48,9 @@ type (
 		processedState *sm.CurrentRoundState
 		// processedBlockID is the complete block ID of processedState's block.
 		processedBlockID types.BlockID
+		// anchor holds the block IDs whose blocks are processed with their
+		// witnesses omitted; nil without a witness trust anchor.
+		anchor *anchorChain
 	}
 )
 
@@ -131,7 +135,8 @@ func (e *blockApplier) observeWait() {
 //
 // Under CONSENSUS_VERSION_3 a block with a witness commitment is processed with
 // sidecar, after the block and its commit are verified; errSidecarNeeded asks
-// for it, and errWrongSidecar refuses one that is not the committed one. Below
+// for it, and errWrongSidecar refuses one that is not the committed one. A block
+// the trust anchor establishes is processed with its witnesses omitted instead. Below
 // it the commitment is skipped, as earlier releases skip it.
 func (e *blockApplier) apply(
 	ctx context.Context,
@@ -167,9 +172,15 @@ func (e *blockApplier) apply(
 		return err
 	}
 	verifyTime := time.Since(start)
-	witnesses, err := blockWitnesses(block, sidecar, params.Block.MaxWitnessBytes)
+	omit, err := e.anchorOmits(block, blockID)
 	if err != nil {
 		return err
+	}
+	witnesses := sm.BlockWitnesses{Omitted: omit}
+	if !omit {
+		if witnesses, err = blockWitnesses(block, sidecar, params.Block.MaxWitnessBytes); err != nil {
+			return err
+		}
 	}
 
 	// Validate the app response before persisting; save before FinalizeBlock so
@@ -196,10 +207,15 @@ func (e *blockApplier) apply(
 	processTime := time.Since(start)
 
 	start = time.Now()
-	if witnesses.Parts != nil {
-		err := e.store.SaveBlockWithWitness(block, blockParts, commit, witnesses.Parts, types.WitnessStatusValidated)
+	if witnesses.Parts != nil || witnesses.Omitted {
+		status := types.WitnessStatusValidated
+		if witnesses.Omitted {
+			status = types.WitnessStatusOmitted
+		}
+		err := e.store.SaveBlockWithWitness(block, blockParts, commit, witnesses.Parts, status)
 		if err != nil {
-			panic(fmt.Sprintf("failed to save committed block (%d:%X) with its sidecar: %v", block.Height, block.Hash(), err))
+			panic(fmt.Sprintf("failed to save committed block (%d:%X) with its witness status: %v",
+				block.Height, block.Hash(), err))
 		}
 	} else {
 		e.store.SaveBlock(block, blockParts, commit)
@@ -222,6 +238,58 @@ func (e *blockApplier) apply(
 	// ByteSize is the length of the bytes the part set was cut from, so the
 	// metric costs nothing extra here
 	e.metrics.RecordConsMetrics(block, blockParts.ByteSize())
+	return nil
+}
+
+// anchorOmits says the verified block, with blockID, is processed with its
+// witnesses omitted: the trust anchor establishes blockID for its height and the
+// block has a witness commitment. Another block at such a height is refused, as
+// its peer is faulty, unless it is the block at the anchor's height with the
+// anchor's hash: its commit verified, so the anchor's part-set header is wrong,
+// and the anchor is rejected.
+func (e *blockApplier) anchorOmits(block *types.Block, blockID types.BlockID) (bool, error) {
+	want, ok := e.anchor.blockID(block.Height)
+	switch {
+	case !ok:
+		return false, nil
+	case want.Equals(blockID):
+		return block.WitnessPartSetHeader != nil, nil
+	case block.Height == e.anchor.anchor.Height && bytes.Equal(want.Hash, blockID.Hash):
+		e.anchor.reject()
+		e.logger.Error("witness trust anchor names the committed block with another part-set header, validating every witness",
+			"height", block.Height,
+			"anchor", want,
+			"committed", blockID,
+			"setting", "witness-trust-anchor")
+		return false, nil
+	default:
+		return false, fmt.Errorf("%w at height %d: served %v, established %v", errNotAnchoredBlock, block.Height, blockID, want)
+	}
+}
+
+// setAnchor sets the trust anchor whose blocks are processed with their
+// witnesses omitted.
+func (e *blockApplier) setAnchor(anchor *anchorChain) {
+	e.mtx.Lock()
+	defer e.mtx.Unlock()
+	e.anchor = anchor
+}
+
+// establishAnchor has the trust anchor omit the witnesses of the blocks whose
+// block IDs, from low up, its walk established, unless they disagree with the
+// last block applied meanwhile.
+func (e *blockApplier) establishAnchor(anchor *anchorChain, low int64, ids []anchoredID) error {
+	e.mtx.Lock()
+	defer e.mtx.Unlock()
+	last := e.state.LastBlockHeight
+	switch {
+	case last >= anchor.anchor.Height:
+		return errAnchorPassed
+	case last >= low && !ids[last-low].blockID().Equals(e.state.LastBlockID):
+		return fmt.Errorf("%w: block %d applied meanwhile is %v, the anchor establishes %v",
+			errAnchorNotConnected, last, e.state.LastBlockID, ids[last-low].blockID())
+	}
+	anchor.establish(low, ids)
 	return nil
 }
 
