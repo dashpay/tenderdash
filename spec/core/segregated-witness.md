@@ -10,7 +10,7 @@
 > No released
 > version implements them. Until they are implemented, the other pages of
 > this specification describe the protocol in force and do not mention
-> witnesses. The rationale, the rejected
+> witnesses, except the two draft rows of `BlockParams`. The rationale, the rejected
 > alternatives and the open questions are in
 > [ADR D002](../../docs/architecture/adr-d002-segregated-witness.md).
 
@@ -193,7 +193,7 @@ In the JSON of the genesis document the two `BlockParams` fields are
 - Under `CONSENSUS_VERSION_3`, `ConsensusHash` is the hash of the complete
   `HashedParamsV2` snapshot of the full parameter commitment
   ([#1593](https://github.com/dashpay/tenderdash/pull/1593)). The two
-  parameters are its tags 18 and 19, after the 17 tags that the DIP
+  parameters are tags 18 and 19 of that snapshot, whose 19 tags the DIP
   [Full Consensus Parameter Commitment for Platform](https://github.com/dashpay/dips/pull/207)
   lists in "The parameter set". A zero
   value is omitted, as for every scalar of the snapshot that has no presence. The legacy
