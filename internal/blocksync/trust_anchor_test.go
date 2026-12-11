@@ -226,7 +226,30 @@ func TestAnchorWalkKeepsAskingWhileNoPeerServesTheAnchor(t *testing.T) {
 
 	_, _, err = walker.walk(context.Background(), anchor, sm.State{InitialHeight: 1})
 	require.ErrorIs(t, err, errAnchorPassed)
-	require.Contains(t, logs.String(), "no peer serves a header below the witness trust anchor")
+	require.Contains(t, logs.String(), "whose hash is not the anchor's")
+}
+
+// An anchor height above every peer's latest block, such as a mistyped one,
+// allocates nothing and is reported as such while the walk keeps asking.
+func TestAnchorWalkAboveEveryPeerIsReportedWithoutAllocating(t *testing.T) {
+	_, blockIDs := buildAnchorTestChain(t, 1, 1)
+	peers := NewInMemPeerStore(newPeerData("a", 1, 10))
+	fetcher := &fakeLightBlockFetcher{}
+	var logs bytes.Buffer
+	logger, err := log.NewLogger(log.LogLevelError, &logs)
+	require.NoError(t, err)
+	walker := newTestWalker(logger, peers, fetcher)
+	rounds := 0
+	walker.passed = func() bool {
+		rounds++
+		return rounds > 3
+	}
+
+	_, _, err = walker.walk(context.Background(), TrustAnchor{Height: 1 << 50, BlockID: blockIDs[1]}, sm.State{InitialHeight: 1})
+	require.ErrorIs(t, err, errAnchorPassed)
+	require.Zero(t, fetcher.count())
+	require.Contains(t, logs.String(), "no peer has reached the witness trust anchor height")
+	require.Contains(t, logs.String(), "witness-trust-anchor")
 }
 
 func TestHeldAnchorMismatch(t *testing.T) {
