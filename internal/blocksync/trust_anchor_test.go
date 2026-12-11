@@ -404,9 +404,9 @@ func TestApplyRefusesABlockOtherThanTheAnchoredOne(t *testing.T) {
 }
 
 // Test vector: an anchor whose hash matches the served block and whose
-// part-set header does not omits nothing; the anchor is rejected and the block
-// is processed with its witnesses.
-func TestApplyAnchorWithTheBlockHashAndAnotherPartSetHeaderOmitsNothing(t *testing.T) {
+// part-set header does not omits nothing for the anchor block itself: the
+// anchor is rejected and that block is processed with its witnesses.
+func TestApplyAnchorWithTheBlockHashAndAnotherPartSetHeaderOmitsNothingForTheAnchorBlock(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	c := newAnchoredWitnessChain(ctx, t)
@@ -648,52 +648,113 @@ func TestAnchorWalkRefusesAResponseForAnotherHeight(t *testing.T) {
 	require.NotContains(t, logs.String(), "whose hash is not")
 }
 
-// Every block of an anchored range is applied through the synchronizer with its
-// witnesses omitted, and none of their sidecars is requested.
-func TestSynchronizerAppliesAnAnchoredRangeWithWitnessesOmitted(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+// anchoredRange is a chain of committed witness blocks from height 1 and an
+// applier at genesis of the same chain.
+type anchoredRange struct {
+	applier     *blockApplier
+	app         *processProposalRecorder
+	blocks      []witnessBlock
+	lightBlocks map[int64]*types.LightBlock
+}
+
+func newAnchoredRange(ctx context.Context, t *testing.T, tip int64) anchoredRange {
+	t.Helper()
 	genDoc, privVals := factory.RandGenesisDoc(1, factory.ConsensusParams())
 	builder, _ := newRealApplier(ctx, t, genDoc, &processProposalRecorder{}, enableWitnesses())
-	app := &processProposalRecorder{}
-	applier, _ := newRealApplier(ctx, t, genDoc, app, enableWitnesses())
-	const anchorHeight = 3
-	blocks := make([]witnessBlock, 0, anchorHeight)
-	lightBlocks := map[int64]*types.LightBlock{}
+	r := anchoredRange{app: &processProposalRecorder{}, lightBlocks: map[int64]*types.LightBlock{}}
+	r.applier, _ = newRealApplier(ctx, t, genDoc, r.app, enableWitnesses())
 	lastCommit := types.NewCommit(0, 0, types.BlockID{}, nil, nil)
-	for h := int64(1); h <= anchorHeight; h++ {
+	for h := int64(1); h <= tip; h++ {
 		wb := makeWitnessBlock(ctx, t, builder.State(), privVals[0], h, lastCommit, []byte{byte(h)})
 		require.NoError(t, builder.ApplyBytes(ctx, wb.served, wb.commit, wb.sidecar))
-		blocks = append(blocks, wb)
-		lightBlocks[h] = &types.LightBlock{SignedHeader: &types.SignedHeader{Header: &wb.block.Header}}
+		r.blocks = append(r.blocks, wb)
+		r.lightBlocks[h] = &types.LightBlock{SignedHeader: &types.SignedHeader{Header: &wb.block.Header}}
 		lastCommit = wb.commit
 	}
-	resultCh := make(chan workerpool.Result, 1)
-	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), applier,
-		WithWorkerPool(workerpool.New(1, workerpool.WithResultCh(resultCh))),
-		WithTrustAnchor(TrustAnchor{Height: anchorHeight, BlockID: blocks[anchorHeight-1].blockID()},
-			&fakeLightBlockFetcher{byPeer: map[types.NodeID]map[int64]*types.LightBlock{"header peer": lightBlocks}}))
-	pool.setWitnessParams(applier.State().ConsensusParams)
-	pool.AddPeer(newPeerData("header peer", 1, anchorHeight+1))
-	for _, wb := range blocks {
+	return r
+}
+
+// syncFrom returns a running synchronizer over r's applier with anchor, its
+// headers served by a peer above it, and every block of r held to apply.
+func (r anchoredRange) syncFrom(ctx context.Context, t *testing.T, anchor TrustAnchor) *Synchronizer {
+	t.Helper()
+	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), r.applier,
+		WithWorkerPool(workerpool.New(1, workerpool.WithResultCh(make(chan workerpool.Result, 1)))),
+		WithTrustAnchor(anchor,
+			&fakeLightBlockFetcher{byPeer: map[types.NodeID]map[int64]*types.LightBlock{"header peer": r.lightBlocks}}))
+	pool.setWitnessParams(r.applier.State().ConsensusParams)
+	pool.AddPeer(newPeerData("header peer", 1, int64(len(r.blocks))+1))
+	for _, wb := range r.blocks {
 		resp, err := BlockResponseFromProto(&bcproto.BlockResponse{Block: wb.served, Commit: wb.commit.ToProto()},
 			"block peer")
 		require.NoError(t, err)
 		require.NoError(t, pool.addBlock(*resp))
 	}
-
 	pool.workerPool.Run(ctx)
-	defer pool.workerPool.Stop(context.Background())
-	pool.connectAnchor(ctx, applier.State())
+	t.Cleanup(func() { pool.workerPool.Stop(context.Background()) })
+	return pool
+}
+
+// Every block of an anchored range is applied through the synchronizer with its
+// witnesses omitted, and none of their sidecars is requested.
+func TestSynchronizerAppliesAnAnchoredRangeWithWitnessesOmitted(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	const anchorHeight = 3
+	r := newAnchoredRange(ctx, t, anchorHeight)
+	pool := r.syncFrom(ctx, t, TrustAnchor{Height: anchorHeight, BlockID: r.blocks[anchorHeight-1].blockID()})
+
+	pool.connectAnchor(ctx, r.applier.State())
 	require.Empty(t, pool.witnessHeights())
 	require.NoError(t, pool.consumeJobResult(ctx, ctx))
 
 	height, _ := pool.GetStatus()
 	require.Equal(t, int64(anchorHeight+1), height)
-	bs := applier.store.(*store.BlockStore)
-	require.Len(t, app.requests, anchorHeight)
+	bs := r.applier.store.(*store.BlockStore)
+	require.Len(t, r.app.requests, anchorHeight)
 	for h := int64(1); h <= anchorHeight; h++ {
 		require.Equal(t, types.WitnessStatusOmitted, bs.LoadWitnessStatus(h), "height %d", h)
-		require.True(t, app.requests[h-1].WitnessesOmitted, "height %d", h)
+		require.True(t, r.app.requests[h-1].WitnessesOmitted, "height %d", h)
 	}
+}
+
+// An anchor with the hash of the committed block at its height and another
+// part-set header: the blocks below it, proven by the hash chain, are applied
+// with their witnesses omitted; at the anchor height the anchor is rejected with
+// an error naming the setting, the anchor block's sidecar is requested and the
+// block is validated with it, and the handover is no longer held.
+func TestSynchronizerRejectsAnAnchorWithAnotherPartSetHeaderAtItsHeight(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	const anchorHeight = 4
+	r := newAnchoredRange(ctx, t, anchorHeight)
+	var logs bytes.Buffer
+	logger, err := log.NewLogger(log.LogLevelError, &logs)
+	require.NoError(t, err)
+	r.applier.logger = logger
+	anchorID := r.blocks[anchorHeight-1].blockID().Copy()
+	anchorID.PartSetHeader.Total++
+	pool := r.syncFrom(ctx, t, TrustAnchor{Height: anchorHeight, BlockID: anchorID})
+
+	pool.connectAnchor(ctx, r.applier.State())
+	require.True(t, pool.anchor.covers(anchorHeight), "the walk checks hashes and state IDs only")
+	require.NoError(t, pool.consumeJobResult(ctx, ctx))
+
+	bs := r.applier.store.(*store.BlockStore)
+	require.Equal(t, int64(anchorHeight-1), bs.Height())
+	for h := int64(1); h < anchorHeight; h++ {
+		require.Equal(t, types.WitnessStatusOmitted, bs.LoadWitnessStatus(h), "height %d", h)
+	}
+	require.Contains(t, logs.String(), "witness trust anchor names the committed block with another part-set header")
+	require.Contains(t, logs.String(), "witness-trust-anchor")
+	require.False(t, pool.anchor.covers(anchorHeight))
+	require.False(t, pool.anchor.holdsHandover(anchorHeight))
+	require.Equal(t, []int64{anchorHeight}, pool.witnessHeights(), "the anchor block's sidecar is requested")
+
+	wb := r.blocks[anchorHeight-1]
+	pool.addWitness(WitnessResponse{PeerID: "witness peer", Height: anchorHeight, Witness: wb.sidecar})
+	require.NoError(t, pool.applyPending(ctx, ctx))
+	require.Equal(t, int64(anchorHeight), bs.Height())
+	require.Equal(t, types.WitnessStatusValidated, bs.LoadWitnessStatus(anchorHeight))
+	require.False(t, r.app.requests[len(r.app.requests)-1].WitnessesOmitted)
 }
