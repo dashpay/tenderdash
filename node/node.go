@@ -386,6 +386,16 @@ func makeNode(
 	if err != nil {
 		return nil, combineCloseError(err, makeCloser(closers))
 	}
+	// Block sync fetches the anchor's headers on the light block channel, which
+	// the state sync reactor owns.
+	var ssReactor *statesync.Reactor
+	anchorOpts, err := witnessTrustAnchorOptions(cfg.WitnessTrustAnchor,
+		blocksync.LightBlockFunc(func(ctx context.Context, height int64, peer types.NodeID) (*types.LightBlock, error) {
+			return ssReactor.LightBlock(ctx, height, peer)
+		}))
+	if err != nil {
+		return nil, combineCloseError(err, makeCloser(closers))
+	}
 	// Create the blockchain reactor. Note, we do not start block sync if we're
 	// doing a state sync first.
 	bcReactor := blocksync.NewReactor(
@@ -404,6 +414,7 @@ func makeNode(
 			blocksync.WithPeerRotator(peerManager),
 			blocksync.WithArchivePeers(archivePeers),
 		),
+		blocksync.WithSynchronizerOptions(anchorOpts...),
 	)
 	if waitSync {
 		// Prepare consensus to receive the handover before starting sync.
@@ -433,7 +444,7 @@ func makeNode(
 	// FIXME The way we do phased startups (e.g. replay -> block sync -> consensus) is very messy,
 	// we should clean this whole thing up. See:
 	// https://github.com/dashpay/tenderdash/issues/4644
-	ssReactor := statesync.NewReactor(
+	ssReactor = statesync.NewReactor(
 		genDoc.ChainID,
 		genDoc.InitialHeight,
 		*cfg.StateSync,
