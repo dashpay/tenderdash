@@ -231,9 +231,6 @@ func buildWitnessChain(t *testing.T, size int64) *witnessChain {
 	genDoc, privVals := factory.RandGenesisDoc(1, factory.ConsensusParams(version3Params))
 	genesis, err := sm.MakeGenesisState(genDoc)
 	require.NoError(t, err)
-	// Parameter validation still refuses witness parameters in a genesis document.
-	genesis.ConsensusParams.Block.MaxWitnessBytes = 1 << 20
-	genesis.ConsensusParams.Block.WitnessRetention = 10
 	proposer := newChainNode(t, genesis, kvstore.WithPrepareTxsFunc(prepareWithEnvelope(testWitnessSize)))
 	validator := newChainNode(t, genesis)
 

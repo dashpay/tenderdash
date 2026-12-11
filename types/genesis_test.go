@@ -411,6 +411,10 @@ func randomGenesisDoc() *GenesisDoc {
 // genesis files may still leave it unset.
 func TestGenesisDocProposerLivenessRequiredFromVersion3(t *testing.T) {
 	genesis := func(version, pair string) []byte {
+		witness := ""
+		if version >= "3" {
+			witness = `, "max_witness_bytes": "1048576", "witness_retention": "100"`
+		}
 		return []byte(`{
 			"chain_id": "test-chain-liveness-pair",
 			"validator_quorum_type": 100,
@@ -419,7 +423,7 @@ func TestGenesisDocProposerLivenessRequiredFromVersion3(t *testing.T) {
 				"synchrony": {"precision": "1", "message_delay": "10"},
 				"timeout": {"propose": "3000000000", "propose_delta": "500000000", "vote": "1000000000", "vote_delta": "500000000"` + pair + `},
 				"validator": {"pub_key_types":["ed25519"]},
-				"block": {"max_bytes": "100"},
+				"block": {"max_bytes": "100"` + witness + `},
 				"evidence": {"max_age_num_blocks": "100", "max_age_duration": "10"}
 			}
 		}`)
@@ -448,6 +452,56 @@ func TestGenesisDocProposerLivenessRequiredFromVersion3(t *testing.T) {
 			if tc.pair == "" {
 				assert.Zero(t, genDoc.ConsensusParams.Timeout.ProposerHeartbeat)
 				assert.Zero(t, genDoc.ConsensusParams.Timeout.ProposerSilence)
+			}
+		})
+	}
+}
+
+// A genesis at consensus version 3 or later activates segregated witnesses, so
+// it states both witness limits above 0; one below 3 keeps both at 0.
+func TestGenesisDocWitnessLimitsRequiredFromVersion3(t *testing.T) {
+	genesis := func(version, witness string) []byte {
+		return []byte(`{
+			"chain_id": "test-chain-witness-limits",
+			"validator_quorum_type": 100,
+			"consensus_params": {
+				"version": {"consensus": "` + version + `"},
+				"timeout": {"propose": "3000000000", "propose_delta": "500000000", "vote": "1000000000", "vote_delta": "500000000",
+					"proposer_heartbeat": "1000000000", "proposer_silence": "5000000000"},
+				"validator": {"pub_key_types":["ed25519"]},
+				"block": {"max_bytes": "100"` + witness + `},
+				"evidence": {"max_age_num_blocks": "100", "max_age_duration": "10"}
+			}
+		}`)
+	}
+	const (
+		both      = `, "max_witness_bytes": "1048576", "witness_retention": "100"`
+		bytesOnly = `, "max_witness_bytes": "1048576"`
+		retOnly   = `, "witness_retention": "100"`
+		zeros     = `, "max_witness_bytes": "0", "witness_retention": "0"`
+	)
+	for _, tc := range []struct {
+		name, version, witness, err string
+	}{
+		{"v2 without limits", "2", "", ""},
+		{"v2 with zero limits", "2", zeros, ""},
+		{"v3 with both", "3", both, ""},
+		{"v3 without limits", "3", "", "block.max_witness_bytes, block.witness_retention"},
+		{"v3 with zero limits", "3", zeros, "block.max_witness_bytes, block.witness_retention"},
+		{"v3 without retention", "3", bytesOnly, "missing: block.witness_retention"},
+		{"v3 without max witness bytes", "3", retOnly, "missing: block.max_witness_bytes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			genDoc, err := GenesisDocFromJSON(genesis(tc.version, tc.witness))
+			if tc.err != "" {
+				require.ErrorContains(t, err, "must set block witness limits above 0")
+				assert.ErrorContains(t, err, tc.err)
+				return
+			}
+			require.NoError(t, err)
+			if tc.version < "3" {
+				assert.Zero(t, genDoc.ConsensusParams.Block.MaxWitnessBytes)
+				assert.Zero(t, genDoc.ConsensusParams.Block.WitnessRetention)
 			}
 		})
 	}

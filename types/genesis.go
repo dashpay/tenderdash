@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/dashpay/dashd-go/btcjson"
@@ -221,6 +222,20 @@ func (genDoc *GenesisDoc) ValidateAndComplete() error {
 		(cp.Timeout.ProposerHeartbeat == 0 || cp.Timeout.ProposerSilence == 0) {
 		return fmt.Errorf("a genesis at consensus version %d must set proposer_heartbeat and proposer_silence",
 			cp.Version.ConsensusVersion)
+	}
+	// It also activates segregated witnesses, so it states both witness limits.
+	if cp.Version.SegregatedWitnessEnabled() {
+		var missing []string
+		if cp.Block.MaxWitnessBytes <= 0 {
+			missing = append(missing, "block.max_witness_bytes")
+		}
+		if cp.Block.WitnessRetention <= 0 {
+			missing = append(missing, "block.witness_retention")
+		}
+		if len(missing) > 0 {
+			return fmt.Errorf("a genesis at consensus version %d must set block witness limits above 0; missing: %s",
+				cp.Version.ConsensusVersion, strings.Join(missing, ", "))
+		}
 	}
 
 	if err := genDoc.ConsensusParams.ValidateConsensusParams(); err != nil {

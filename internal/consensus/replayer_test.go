@@ -549,6 +549,8 @@ func TestInitChainConsensusParams(t *testing.T) {
 	const (
 		decrease   = "consensus version must not decrease"
 		incomplete = "must name every parameter group and duration"
+		// Positive witness limits kept from a version-3 genesis.
+		witnessNeedsV3 = "require consensus version >= 3"
 	)
 	version := func(v int32) *tmproto.ConsensusParams {
 		return &tmproto.ConsensusParams{Version: &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_ConsensusVersion(v)}}
@@ -575,8 +577,9 @@ func TestInitChainConsensusParams(t *testing.T) {
 	}{
 		{"1, present version group with 0", 1, version(0), decrease},
 		{"2 to 1", 2, version(1), decrease},
-		{"3 to 2", 3, version(2), decrease},
-		{"3, present version group with 0", 3, version(0), decrease},
+		// A version-3 genesis has positive witness limits, which version 2 refuses first.
+		{"3 to 2", 3, version(2), witnessNeedsV3},
+		{"3, present version group with 0", 3, version(0), witnessNeedsV3},
 		{"3 to 0 in a complete update", 3, complete(func(u *tmproto.ConsensusParams) {
 			u.Version.ConsensusVersion = 0
 			u.Block.MaxWitnessBytes, u.Block.WitnessRetention = 0, 0 // positive limits need version 3
@@ -601,6 +604,9 @@ func TestInitChainConsensusParams(t *testing.T) {
 			genesis := *tmtypes.DefaultConsensusParams()
 			genesis.Version.ConsensusVersion = tc.genesis
 			genesis.Timeout.ProposerHeartbeat, genesis.Timeout.ProposerSilence = time.Second, 5*time.Second
+			if genesis.Version.SegregatedWitnessEnabled() {
+				genesis.Block.MaxWitnessBytes, genesis.Block.WitnessRetention = 1<<20, 100
+			}
 			genesis.Validator.VotingPowerThreshold = &threshold
 
 			state, err := initChainState(t, genesis, tc.update)

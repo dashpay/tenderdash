@@ -653,7 +653,6 @@ func makeWitnessNetwork(ctx context.Context, t *testing.T, nodes int, testName s
 		states[i] = newStateWithConfigAndBlockStore(dash.ContextWithProTxHash(ctx, proTxHash), t,
 			logger.With("validator", i), cfg, state, privVals[i], app, store.NewBlockStore(dbm.NewMemDB()),
 			WithTimeoutTicker(newTickerFunc()()))
-		allowWitnesses(t, states[i])
 	}
 	return states
 }
