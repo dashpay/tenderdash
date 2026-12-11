@@ -380,6 +380,10 @@ func TestConsensusVersion3ActivationRequiresCompleteUpdate(t *testing.T) {
 			{"missing group", 2, func(u *tmproto.ConsensusParams) { u.Synchrony = nil }, "missing: synchrony"},
 			{"missing duration", 2, func(u *tmproto.ConsensusParams) { u.Timeout.ProposerSilence = nil },
 				"missing: timeout.proposer_silence"},
+			{"zero liveness duration", 2, func(u *tmproto.ConsensusParams) {
+				zero := time.Duration(0)
+				u.Timeout.ProposerHeartbeat = &zero
+			}, "missing: timeout.proposer_heartbeat"},
 			{"partial update at 3", 3, func(u *tmproto.ConsensusParams) {
 				*u = tmproto.ConsensusParams{Block: &tmproto.BlockParams{MaxBytes: 4 << 20, MaxGas: -1}}
 			}, ""},

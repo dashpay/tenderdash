@@ -791,10 +791,18 @@ func TestConsensusParamsValidateActivation(t *testing.T) {
 		{"complete with a threshold", 2, func(u *tmproto.ConsensusParams) {
 			u.Validator.XVotingPowerThreshold = &tmproto.ValidatorParams_VotingPowerThreshold{VotingPowerThreshold: 7}
 		}, nil},
-		{"a named zero duration is left to normal validation", 2, func(u *tmproto.ConsensusParams) {
+		{"timeout.proposer_heartbeat zero", 2, func(u *tmproto.ConsensusParams) {
 			zero := time.Duration(0)
-			u.Timeout.ProposerHeartbeat, u.Timeout.ProposerSilence = &zero, &zero
-		}, nil},
+			u.Timeout.ProposerHeartbeat = &zero
+		}, []string{"timeout.proposer_heartbeat"}},
+		{"timeout.proposer_silence zero", 2, func(u *tmproto.ConsensusParams) {
+			zero := time.Duration(0)
+			u.Timeout.ProposerSilence = &zero
+		}, []string{"timeout.proposer_silence"}},
+		{"timeout.proposer_heartbeat negative", 2, func(u *tmproto.ConsensusParams) {
+			negative := -time.Second
+			u.Timeout.ProposerHeartbeat = &negative
+		}, []string{"timeout.proposer_heartbeat"}},
 		{"not activating: already 3", 3, func(u *tmproto.ConsensusParams) {
 			*u = tmproto.ConsensusParams{Block: u.Block}
 		}, nil},

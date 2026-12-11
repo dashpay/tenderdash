@@ -577,8 +577,9 @@ func (params ConsensusParams) ValidateUpdate(next ConsensusParams) error {
 // CONSENSUS_VERSION_3 to 3 or later, names every parameter group and duration
 // itself. Values kept from legacy params are not committed by their hash, so
 // they must not reach the first full commitment; only the voting power
-// threshold may be left out. It checks update itself, which the merge into
-// params cannot complete.
+// threshold may be left out. evidence.max_age_duration and the proposer
+// liveness durations count as named only when positive. It checks update
+// itself, which the merge into params cannot complete.
 func (params ConsensusParams) ValidateActivation(update *tmproto.ConsensusParams) error {
 	next := VersionParams{ConsensusVersion: int32(update.GetVersion().GetConsensusVersion())}
 	if params.Version.FullCommitmentEnabled() || update.GetVersion() == nil || !next.FullCommitmentEnabled() {
@@ -612,14 +613,15 @@ func (params ConsensusParams) ValidateActivation(update *tmproto.ConsensusParams
 		need(to.ProposeDelta != nil, "timeout.propose_delta")
 		need(to.Vote != nil, "timeout.vote")
 		need(to.VoteDelta != nil, "timeout.vote_delta")
-		need(to.ProposerHeartbeat != nil, "timeout.proposer_heartbeat")
-		need(to.ProposerSilence != nil, "timeout.proposer_silence")
+		// A 0 is not a value in force: FULL params hold both explicitly.
+		need(to.ProposerHeartbeat != nil && *to.ProposerHeartbeat > 0, "timeout.proposer_heartbeat")
+		need(to.ProposerSilence != nil && *to.ProposerSilence > 0, "timeout.proposer_silence")
 	}
 	need(update.Abci != nil, "abci")
 
 	if len(missing) > 0 {
 		return fmt.Errorf("an update raising the consensus version from %d to %d must name every parameter group "+
-			"and duration; missing: %s", params.Version.ConsensusVersion, next.ConsensusVersion,
+			"and duration, each duration positive; missing: %s", params.Version.ConsensusVersion, next.ConsensusVersion,
 			strings.Join(missing, ", "))
 	}
 	return nil
