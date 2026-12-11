@@ -450,7 +450,7 @@ func TestBlockReplayerReplayAcrossSameQuorumValsetShrink(t *testing.T) {
 	lastCommit := tmtypes.NewCommit(0, 0, tmtypes.BlockID{}, nil, nil)
 	for height := int64(1); height <= chainSize; height++ {
 		proTxHash := proposer.state.GetProposerFromState(height, 0).ProTxHash
-		block, proposed, err := proposer.exec.CreateProposalBlock(ctx, height, 0, proposer.state, lastCommit,
+		block, _, proposed, err := proposer.exec.CreateProposalBlock(ctx, height, 0, proposer.state, lastCommit,
 			proTxHash, kvstore.ProtocolVersion)
 		require.NoError(t, err, "height %d", height)
 		parts, err := block.MakePartSet(tmtypes.BlockPartSizeBytes)
