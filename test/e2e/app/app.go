@@ -69,15 +69,52 @@ func NewApplication(cfg kvstore.Config, opts ...kvstore.OptFunc) (*Application, 
 		if err != nil {
 			return nil, fmt.Errorf("consensus_version_updates: failed to parse height %s: %w", h, err)
 		}
-		params := types1.ConsensusParams{
-			Version: &types1.VersionParams{
-				ConsensusVersion: types1.VersionParams_ConsensusVersion(ver),
-			},
+		var params types1.ConsensusParams
+		if ver >= int32(types1.VersionParams_CONSENSUS_VERSION_3) {
+			full := *types.DefaultConsensusParams()
+			full.Validator.PubKeyTypes = append(full.Validator.PubKeyTypes, types.ABCIPubKeyTypeBLS12381)
+			full.Version.ConsensusVersion = ver
+			full.Timeout.ProposerHeartbeat = 2 * time.Second
+			full.Timeout.ProposerSilence = 9 * time.Second
+			full.Block.MaxWitnessBytes = cfg.MaxWitnessBytes
+			full.Block.WitnessRetention = cfg.WitnessRetention
+			params = full.ToProto()
+		} else {
+			params = types1.ConsensusParams{
+				Version: &types1.VersionParams{
+					ConsensusVersion: types1.VersionParams_ConsensusVersion(ver),
+				},
+			}
 		}
 		app.AddConsensusParamsUpdate(params, int64(height))
 	}
 
 	return &app, nil
+}
+
+// CheckTx rejects transactions carrying non-empty witnesses when witness_mode is "reject".
+func (app *Application) CheckTx(ctx context.Context, req *abci.RequestCheckTx) (*abci.ResponseCheckTx, error) {
+	if app.cfg != nil && app.cfg.WitnessMode == "reject" && len(req.Witness) > 0 {
+		return &abci.ResponseCheckTx{
+			Code: code.CodeTypeEncodingError,
+			Info: "witnesses are rejected in witness_mode=reject",
+		}, nil
+	}
+	return app.Application.CheckTx(ctx, req)
+}
+
+// ProcessProposal rejects proposals containing non-empty witnesses when witness_mode is "reject".
+func (app *Application) ProcessProposal(ctx context.Context, req *abci.RequestProcessProposal) (*abci.ResponseProcessProposal, error) {
+	if app.cfg != nil && app.cfg.WitnessMode == "reject" {
+		for _, w := range req.Witnesses {
+			if len(w) > 0 {
+				return &abci.ResponseProcessProposal{
+					Status: abci.ResponseProcessProposal_REJECT,
+				}, nil
+			}
+		}
+	}
+	return app.Application.ProcessProposal(ctx, req)
 }
 
 // ExtendVote will produce vote extensions in the form of random numbers to
