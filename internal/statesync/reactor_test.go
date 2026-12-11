@@ -1904,10 +1904,31 @@ func TestReactorLightBlock(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, lb)
 	require.Equal(t, int64(2), lb.Height)
-	require.Equal(t, chain[2].Header.Hash(), lb.Header.Hash())
+	require.Equal(t, chain[2].Hash(), lb.Hash())
 
 	// A height the peer does not hold returns (nil, nil).
 	missing, err := rts.reactor.LightBlock(ctx, 99, peer)
 	require.NoError(t, err)
 	require.Nil(t, missing)
+}
+
+// A light block response without a signed header reaches the caller, which
+// judges it, instead of leaving it to time out.
+func TestReactorLightBlockResponseWithoutHeader(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	rts := setup(ctx, t, nil, nil, nil, 4)
+	peer := types.NodeID(genPeerIDs(1)[0])
+	go func() {
+		select {
+		case <-rts.blockOutCh:
+			sendMsgToChan(ctx, rts.blockInCh, newLBMessage(peer, &tmproto.LightBlock{}))
+		case <-ctx.Done():
+		}
+	}()
+
+	lb, err := rts.reactor.LightBlock(ctx, 2, peer)
+	require.NoError(t, err)
+	require.NotNil(t, lb)
+	require.Nil(t, lb.SignedHeader)
 }
