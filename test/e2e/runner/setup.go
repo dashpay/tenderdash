@@ -179,6 +179,15 @@ func MakeGenesis(testnet *e2e.Testnet, genesisTime time.Time) (types.GenesisDoc,
 		threshold := testnet.VotingPowerThreshold
 		genesis.ConsensusParams.Validator.VotingPowerThreshold = &threshold
 	}
+	if testnet.InitialConsensusVersion > 0 {
+		genesis.ConsensusParams.Version.ConsensusVersion = testnet.InitialConsensusVersion
+	}
+	if genesis.ConsensusParams.Version.SegregatedWitnessEnabled() {
+		genesis.ConsensusParams.Timeout.ProposerHeartbeat = 2 * time.Second
+		genesis.ConsensusParams.Timeout.ProposerSilence = 9 * time.Second
+		genesis.ConsensusParams.Block.MaxWitnessBytes = testnet.MaxWitnessBytes
+		genesis.ConsensusParams.Block.WitnessRetention = testnet.WitnessRetention
+	}
 
 	for validator, validatorUpdate := range testnet.Validators {
 		if validatorUpdate.PubKey == nil {
@@ -229,6 +238,8 @@ func MakeConfig(node *e2e.Node) (*config.Config, error) {
 	cfg.P2P.ExternalAddress = fmt.Sprintf("tcp://%v", node.AddressP2P(false))
 	cfg.P2P.QueueType = node.QueueType
 	cfg.DBBackend = node.Database
+	cfg.SidecarPruning = node.SidecarPruning
+	cfg.SidecarRetention = node.SidecarRetention
 	cfg.StateSync.DiscoveryTime = 5 * time.Second
 	if node.Mode != e2e.ModeLight {
 		cfg.Mode = string(node.Mode)
@@ -412,6 +423,15 @@ func MakeAppConfig(node *e2e.Node) ([]byte, error) {
 			consensusVersionUpdates[strconv.Itoa(int(height))] = version //#nosec:G115
 		}
 		cfg["consensus_version_updates"] = consensusVersionUpdates
+	}
+	if node.Testnet.MaxWitnessBytes > 0 {
+		cfg["max_witness_bytes"] = node.Testnet.MaxWitnessBytes
+	}
+	if node.Testnet.WitnessRetention > 0 {
+		cfg["witness_retention"] = node.Testnet.WitnessRetention
+	}
+	if node.Testnet.WitnessMode != "" {
+		cfg["witness_mode"] = node.Testnet.WitnessMode
 	}
 
 	var buf bytes.Buffer

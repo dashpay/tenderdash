@@ -113,8 +113,13 @@ type Testnet struct {
 	VotingPowerThreshold      uint64
 	QuorumHash                crypto.QuorumHash
 	QuorumHashUpdates         map[int64]crypto.QuorumHash
+	// InitialConsensusVersion sets genesis ConsensusParams.Version.ConsensusVersion.
+	InitialConsensusVersion int32
 	// ConsensusVersionUpdates maps height to new consensus version (ConsensusParams.Version.ConsensusVersion)
 	ConsensusVersionUpdates map[int64]int32
+	MaxWitnessBytes         int64
+	WitnessRetention        int64
+	WitnessMode             string
 }
 
 // Node represents a Tenderdash node in a testnet.
@@ -136,6 +141,8 @@ type Node struct {
 	PersistInterval              uint64
 	SnapshotInterval             uint64
 	RetainBlocks                 uint64
+	SidecarPruning               bool
+	SidecarRetention             int64
 	P2PMaxConnections            uint16
 	P2PMaxOutgoingConnections    uint16
 	P2PMaxIncomingConnectionTime time.Duration
@@ -235,7 +242,11 @@ func LoadTestnet(file string) (*Testnet, error) {
 		VotingPowerThreshold:        manifest.VotingPowerThreshold,
 		QuorumHash:                  quorumHash,
 		QuorumHashUpdates:           map[int64]crypto.QuorumHash{},
+		InitialConsensusVersion:     manifest.InitialConsensusVersion,
 		ConsensusVersionUpdates:     map[int64]int32{},
+		MaxWitnessBytes:             manifest.MaxWitnessBytes,
+		WitnessRetention:            manifest.WitnessRetention,
+		WitnessMode:                 manifest.WitnessMode,
 	}
 	if len(manifest.KeyType) != 0 {
 		testnet.KeyType = manifest.KeyType
@@ -292,6 +303,8 @@ func LoadTestnet(file string) (*Testnet, error) {
 			PersistInterval:  1,
 			SnapshotInterval: nodeManifest.SnapshotInterval,
 			RetainBlocks:     nodeManifest.RetainBlocks,
+			SidecarPruning:   nodeManifest.SidecarPruning,
+			SidecarRetention: nodeManifest.SidecarRetention,
 			Perturbations:    []Perturbation{},
 			LogLevel:         manifest.LogLevel,
 			QueueType:        manifest.QueueType,
@@ -513,6 +526,21 @@ func (t Testnet) Validate() error {
 	if t.CreateEmptyBlocksInterval < 0 {
 		return fmt.Errorf("create_empty_blocks_interval must not be negative, got %v", t.CreateEmptyBlocksInterval)
 	}
+	if t.InitialConsensusVersion < 0 || t.InitialConsensusVersion > types.MaxConsensusVersion {
+		return fmt.Errorf("initial_consensus_version %d outside supported range 0..%d",
+			t.InitialConsensusVersion, types.MaxConsensusVersion)
+	}
+	if t.MaxWitnessBytes < 0 {
+		return fmt.Errorf("max_witness_bytes must not be negative, got %d", t.MaxWitnessBytes)
+	}
+	if t.WitnessRetention < 0 {
+		return fmt.Errorf("witness_retention must not be negative, got %d", t.WitnessRetention)
+	}
+	switch t.WitnessMode {
+	case "", "allow", "reject":
+	default:
+		return fmt.Errorf("invalid witness_mode %q (expected allow or reject)", t.WitnessMode)
+	}
 
 	for _, node := range t.Nodes {
 		if err := node.Validate(t); err != nil {
@@ -602,6 +630,9 @@ func (n Node) Validate(testnet Testnet) error {
 		return errors.New("snapshot_interval must be less than er equal to retain_blocks")
 	}
 
+	if n.SidecarRetention < 0 {
+		return fmt.Errorf("sidecar_retention must not be negative, got %d", n.SidecarRetention)
+	}
 	if err := n.validateFinalizeHold(testnet); err != nil {
 		return err
 	}

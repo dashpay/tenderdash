@@ -53,3 +53,51 @@ func TestValidatePrivvalProtocol(t *testing.T) {
 		})
 	}
 }
+
+func TestLoadConsensusV3Manifests(t *testing.T) {
+	t.Run("start at version 3", func(t *testing.T) {
+		tn, err := LoadTestnet("../networks/consensus-v3-start.toml")
+		require.NoError(t, err)
+		require.EqualValues(t, 3, tn.InitialConsensusVersion)
+		require.EqualValues(t, 1048576, tn.MaxWitnessBytes)
+		require.EqualValues(t, 5, tn.WitnessRetention)
+		require.Equal(t, "allow", tn.WitnessMode)
+
+		byName := map[string]*Node{}
+		for _, n := range tn.Nodes {
+			byName[n.Name] = n
+		}
+		require.False(t, byName["validator01"].SidecarPruning)
+		require.True(t, byName["validator03"].SidecarPruning)
+		require.EqualValues(t, 2, byName["validator03"].SidecarRetention)
+		require.Equal(t, ModeFull, byName["full01"].Mode)
+		require.EqualValues(t, 10, byName["full01"].StartAt)
+		require.False(t, byName["full01"].SidecarPruning)
+	})
+
+	t.Run("upgrade 2 to 3", func(t *testing.T) {
+		tn, err := LoadTestnet("../networks/consensus-v3-upgrade.toml")
+		require.NoError(t, err)
+		require.EqualValues(t, 2, tn.InitialConsensusVersion)
+		require.EqualValues(t, 3, tn.ConsensusVersionUpdates[6])
+		require.EqualValues(t, 1048576, tn.MaxWitnessBytes)
+		require.EqualValues(t, 5, tn.WitnessRetention)
+		require.Equal(t, "allow", tn.WitnessMode)
+
+		byName := map[string]*Node{}
+		for _, n := range tn.Nodes {
+			byName[n.Name] = n
+		}
+		require.Contains(t, byName["validator03"].Perturbations, PerturbationRestart)
+		require.EqualValues(t, 12, byName["full01"].StartAt)
+	})
+
+	t.Run("reject witnesses mode", func(t *testing.T) {
+		tn, err := LoadTestnet("../networks/consensus-v3-reject-witnesses.toml")
+		require.NoError(t, err)
+		require.EqualValues(t, 3, tn.InitialConsensusVersion)
+		require.Zero(t, tn.MaxWitnessBytes)
+		require.Zero(t, tn.WitnessRetention)
+		require.Equal(t, "reject", tn.WitnessMode)
+	})
+}
