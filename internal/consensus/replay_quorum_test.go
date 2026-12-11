@@ -2,6 +2,7 @@ package consensus
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"testing"
 
@@ -72,13 +73,21 @@ func TestReplayBlockRequiresParamsAtHeight(t *testing.T) {
 	client := abciclient.NewLocalClient(log.NewNopLogger(), app)
 	exec := sm.NewBlockExecutor(nil, client, nil, nil, nil, nil)
 	f.node.blockStore.SaveBlock(f.block, f.parts, f.commit)
-	replayer := NewBlockReplayer(client, sm.NewStore(dbm.NewMemDB()), f.node.blockStore, nil, nil, exec)
+	// The validators of the height are there; its params are not.
+	replayer := NewBlockReplayer(client, noParamsStore{f.node.stateStore}, f.node.blockStore, nil, nil, exec)
 
 	_, err := replayer.replayBlock(ctx, f.block, f.commit, latest, f.block.Height)
 	require.ErrorContains(t, err, fmt.Sprintf("blockReplayer load consensus params at height %d", f.block.Height))
 	require.False(t, app.processed)
 	require.False(t, app.finalized)
 	require.Zero(t, replayer.nBlocks)
+}
+
+// noParamsStore is a state store that holds no consensus params.
+type noParamsStore struct{ sm.Store }
+
+func (noParamsStore) LoadConsensusParams(int64) (types.ConsensusParams, error) {
+	return types.ConsensusParams{}, errors.New("no consensus params")
 }
 
 type replayQuorumApp struct {
