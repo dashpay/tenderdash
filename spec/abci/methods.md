@@ -101,7 +101,7 @@ that happens on startup.
 * `consensus_params` carries no application version. The application determines
   its initial protocol version itself, for example per network, from its own
   configuration or from the genesis `app_state` in `app_state_bytes`.
-* A `ResponseInitChain.consensus_params` that raises the consensus version from
+* (draft) A `ResponseInitChain.consensus_params` that raises the consensus version from
   below 3 to 3 or later is an activation update and must name every group and
   duration; see
   [activation](../consensus/consensus-params-commitment.md#activation-and-ordinary-updates).
@@ -657,6 +657,9 @@ See the generated [Misbehavior schema](api.md#tendermint-abci-Misbehavior).
     | evidence  | [EvidenceParams](../core/data_structures.md#evidenceparams)   | Parameters limiting the validity of evidence of byzantine behaviour.         | 2            |
     | validator | [ValidatorParams](../core/data_structures.md#validatorparams) | Parameters limiting the types of public keys validators can use.             | 3            |
     | version   | [VersionParams](../core/data_structures.md#versionparams)     | The consensus protocol version.                                              | 4            |
+    | synchrony | [SynchronyParams](../core/data_structures.md#synchronyparams) | Bounds under which a proposal timestamp is considered timely.                | 5            |
+    | timeout   | [TimeoutParams](../core/data_structures.md#timeoutparams)     | Timeouts of the consensus steps.                                             | 6            |
+    | abci      | [ABCIParams](../core/data_structures.md#abciparams)           | Application Blockchain Interface options.                                    | 7            |
 
 ### ProofOps
 

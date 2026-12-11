@@ -37,7 +37,7 @@ implementation is accepted against.
 | Omit the version group in a partial update | Retain the current consensus version. Any update lowering it is rejected. |
 | Raise the consensus version to 3 at height H | H-1 signs the full next-parameter hash; H uses the full current-parameter hash. |
 | Attempt activation with incomplete groups or duration fields | Reject before accepting a candidate; unauthenticated legacy values cannot fill gaps. |
-| Bootstrap from FULL history with a changed threshold | Authenticate each required height's parameters and validator context; do not pin a legitimate mutable threshold to genesis. |
+| Verify parameters of FULL history with a changed threshold (light client, RPC) | Authenticate each required height's parameters against that height's signed hash; the threshold is the one the authenticated parameters state. |
 | Replay or restart across activation | Hash each height's parameters by their own consensus version; produce the original block IDs and verify the original signatures. |
 | Receive unknown consensus versions, unsupported parameter fields or noncanonical snapshot bytes | Fail closed; never silently downgrade or omit a new parameter. |
 
@@ -197,7 +197,7 @@ Tags 16 and 17 commit the proposer liveness pair in effect, as
 ([`types/params.go:219`](../../types/params.go)) derives it. An update naming
 only one of the two clears the other, which is then derived from the named one
 rather than retained ([`types/params.go:542`](../../types/params.go)).
-The commitment DIP requires conformance vectors for updates naming one, both and neither.
+The commitment DIP requires conformance vectors for snapshots whose pair is named in one field, in both and in neither; node tests cover how an update sets the pair.
 
 Tags 18 and 19 commit `BlockParams` fields 4 and 5, which segregated witness
 ([#1673](https://github.com/dashpay/tenderdash/pull/1673)) defines; its
@@ -229,7 +229,7 @@ threshold, the genesis requirements and the rule for
 "Activation and ordinary updates". Tenderdash implements them as follows.
 
 * **Validation order.** Validate completeness before any completion routine can
-  fill omissions, which prevents an earlier unauthenticated state-sync parameter
+  fill omissions, which prevents an earlier unauthenticated legacy parameter
   from seeding the first full snapshot. Then validate the complete candidate
   after normal ABCI processing, and require the proposer and the validator to
   derive identical next commitments before acceptance.
@@ -267,7 +267,7 @@ version of 3 or higher. Preserve Dash Core quorum membership, key and quorum-has
 verification; `ValidatorSet.Hash` alone does not commit every member or a
 voting-power override.
 
-For LEGACY history, retain existing genesis-threshold and quorum-binding defenses;
+For LEGACY history, retain existing quorum-binding defenses, and the genesis-threshold pin where state sync is used;
 FULL is not a reason to weaken verification of old blocks. Keep each historical
 hash variant applicable to its original protocol and height. Old clients that
 do not know version 3 cannot safely follow activation: interoperability is an
@@ -397,7 +397,7 @@ vectors file of this repository. The tests below concern node behavior.
 | Authentication | Substitute each previously unhashed field in RPC responses that a light client verifies; correlate response height and signed header. State sync is not tested: it is unsupported. |
 | Application version | Proposal with zero `app_version` rejected; legacy hashes unchanged; field 1 from an old application and in genesis JSON ignored. |
 | Recovery | Replay and restart before/at/after H; historical signature/block-ID vectors unchanged; persisted consensus version and optional threshold survive round trips. |
-| Quorum and policy | Retain Core-backed membership/key binding and all legacy trust defenses; authenticate FULL mutable thresholds without genesis pinning; do not claim raised-threshold signer-count attestation. |
+| Quorum and policy | Retain Core-backed membership/key binding and all legacy trust defenses; do not claim raised-threshold signer-count attestation. |
 
 ## Tracking
 
