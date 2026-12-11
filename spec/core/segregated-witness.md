@@ -774,11 +774,11 @@ match is rejected, and compare the complete responses and the vote extensions.
   `TxID`s (not the cache of committed `TxID`s) and removes every held pair
   that is not well formed under the new parameters, in the update after the
   commit. A refusal by a `CheckTx` that started before the clear changes
-  nothing in the cache. More generally, a `CheckTx` that does not end with an
-  accepted result (a refusal, a cancellation or a transport error) removes or
-  changes no cache entry made after the cache was cleared, such as the entry of
-  a copy that arrived after the clear. An entry made while `ENVELOPE_MARKER` had no meaning
-  then cannot block the matching pair. Held pairs keep their uniqueness
+  nothing in the cache. More generally, a `CheckTx` that started before the
+  clear and does not end with an accepted result (a refusal, a cancellation or
+  a transport error) removes or changes no cache entry made after the clear,
+  such as the entry of a copy that arrived after it. An entry made while
+  `ENVELOPE_MARKER` had no meaning then cannot block the matching pair. Held pairs keep their uniqueness
   through the check at install.
 - When a block is committed, its transactions are removed from the mempool by
   `TxID`, whatever witness the block carried. Every transaction of the block,
