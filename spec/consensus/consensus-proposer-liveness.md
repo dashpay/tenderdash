@@ -302,10 +302,13 @@ there; below it, a stored `0` means unset:
 | `b` | `s` | `b` | `s` |
 
 - **Validation** (`ConsensusParams.ValidateConsensusParams`): neither negative;
-  the derived heartbeat is positive and shorter than the derived silence.
+  the derived heartbeat is positive and shorter than the derived silence. From
+  version 3, `ConsensusParams.ValidateUpdate` and genesis validation also require
+  both stored values to be positive.
 - **Updates** (`ConsensusParams.UpdateConsensusParams`): from
-  `CONSENSUS_VERSION_3` an update merges each field on its own, an absent one is
-  kept and a present one sets it, and a present `0` is rejected; the update that
+  `CONSENSUS_VERSION_3` an update merges each field on its own, an absent one
+  keeps the value in effect (stored explicitly) and a present one sets it, and a
+  present `0` is rejected; the update that
   raises `ConsensusVersion` to 3 names both, each positive. Below it, an update
   that names either field, or that raises `ConsensusVersion` from below 2 to 2 or
   more, clears both and sets only those it names; the other is derived again.
