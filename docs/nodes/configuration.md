@@ -594,12 +594,21 @@ error every 10 seconds that says why the walk cannot go on:
   could serve it did not.
 
 An anchor whose headers are proven not to lead to the node's chain, for example
-because its `state-id` or `parts-total`/`parts-hash` differ from the block with
-its hash, is logged as `witness trust anchor rejected, validating every
-witness` (or, for the part-set header, `witness trust anchor names the
-committed block with another part-set header`), and is not used from then on:
-block sync validates every further witness and may hand over below its height. A
-node already at or above the anchor's height reports an anchor that differs
+because its `state-id` differs from the block with its hash, is logged as
+`witness trust anchor rejected, validating every witness` before any witness is
+omitted, and is not used from then on: block sync validates every witness and
+may hand over below its height.
+
+The anchor's `parts-total` and `parts-hash` are checked only when the anchor
+block itself is applied. If the committed block with the anchor's hash has
+another part-set header, the node logs `witness trust anchor names the
+committed block with another part-set header` at the anchor height and rejects
+the anchor. The anchor block is then validated with its sidecar, and block sync
+may hand over. The blocks below it may already have been processed with their
+witnesses omitted: they are proven by the hash chain from the anchor's hash,
+which the committed block carries. The serving peer is not faulty.
+
+A node already at or above the anchor's height reports an anchor that differs
 from the block it holds at that height. See
 `spec/core/segregated-witness.md` ("Block sync", added by #1673).
 
