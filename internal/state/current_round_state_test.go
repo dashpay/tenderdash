@@ -143,7 +143,6 @@ func TestEvidenceModeConsensusUpdates(t *testing.T) {
 // An update never lowers the consensus version; a present version group with 0
 // counts as lowering it.
 func TestConsensusVersionNeverDecreases(t *testing.T) {
-	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	for _, source := range []string{PrepareProposalSource, ProcessProposalSource} {
 		for _, tc := range []struct {
 			name    string
@@ -197,7 +196,6 @@ func TestConsensusVersionNeverDecreases(t *testing.T) {
 // replaces it. Below 3 a present validator group without a threshold clears the
 // parameter as before.
 func TestVotingPowerThresholdUpdateWithUnchangedMembers(t *testing.T) {
-	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	const override, replacement uint64 = 450, 500
 	ptr := func(v uint64) *uint64 { return &v }
 	threshold := func(v uint64) *tmproto.ValidatorParams_VotingPowerThreshold {
@@ -325,7 +323,6 @@ func TestVotingPowerThresholdUpdateWithUnchangedMembers(t *testing.T) {
 // duration on its own and is rejected when it sets either to 0; below 3 it sets
 // the pair from the update alone and a 0 means the derived value.
 func TestProposerLivenessPairUpdate(t *testing.T) {
-	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	dur := func(d time.Duration) *time.Duration { return &d }
 	const heartbeat, silence = 2 * time.Second, 10 * time.Second
 
@@ -438,7 +435,6 @@ func completeVersion3Update(params types.ConsensusParams) *tmproto.ConsensusPara
 // non-nil InitChain update at version 3 must still set validator.threshold
 // explicitly (though it may omit other groups).
 func TestConsensusVersion3ActivationRequiresCompleteUpdate(t *testing.T) {
-	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	const incomplete = "must name every parameter group, duration and validator.voting_power_threshold"
 	ptr := func(v uint64) *uint64 { return &v }
 	for _, source := range []string{InitChainSource, PrepareProposalSource, ProcessProposalSource} {

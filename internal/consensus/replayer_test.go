@@ -511,7 +511,6 @@ func TestBlockReplayerInitChainVersion3ValidatorThreshold(t *testing.T) {
 	ctx := t.Context()
 	const v2 = int32(tmproto.VersionParams_CONSENSUS_VERSION_2)
 	const v3 = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
-	tmtypes.SetMaxConsensusVersionForTesting(t, v3)
 
 	ptr := func(v uint64) *uint64 { return &v }
 	pbThreshold := func(v uint64) *tmproto.ValidatorParams_VotingPowerThreshold {
@@ -742,7 +741,6 @@ func initChainState(t *testing.T, params tmtypes.ConsensusParams, update *tmprot
 // genesis at version 3 starts a chain committed by the full hash; a response to
 // it with an explicit threshold may still be partial.
 func TestInitChainConsensusParams(t *testing.T) {
-	tmtypes.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	const (
 		decrease   = "consensus version must not decrease"
 		incomplete = "must name every parameter group, duration and validator.voting_power_threshold"
@@ -850,7 +848,6 @@ func TestInitChainConsensusParams(t *testing.T) {
 // Replay into a fresh application, starting before, at or after H, reproduces
 // the original state, though blocks before H returned version groups below 3.
 func TestBlockReplayerReplayAcrossVersion3Activation(t *testing.T) {
-	tmtypes.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	ctx := t.Context()
 	const (
 		chainSize   = 6

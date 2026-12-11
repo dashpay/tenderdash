@@ -64,8 +64,6 @@ func makeActivationState(t *testing.T, initialHeight, lastBlockHeight, paramsCha
 }
 
 func TestConsensusVersionActivationGenesisAndInitChain(t *testing.T) {
-	types.SetMaxConsensusVersionForTesting(t, testConsensusV3)
-
 	t.Run("height-1 genesis", func(t *testing.T) {
 		db := dbspy.New(dbm.NewMemDB())
 		store := sm.NewStore(db)
@@ -156,8 +154,6 @@ func TestConsensusVersionActivationGenesisAndInitChain(t *testing.T) {
 }
 
 func TestConsensusVersionActivationOrdinaryChangesIdempotenceAndPruning(t *testing.T) {
-	types.SetMaxConsensusVersionForTesting(t, testConsensusV3)
-
 	rawDB := dbm.NewMemDB()
 	db := dbspy.New(rawDB)
 	store := sm.NewStore(db)
@@ -236,8 +232,6 @@ func TestConsensusVersionActivationOrdinaryChangesIdempotenceAndPruning(t *testi
 }
 
 func TestConsensusVersionActivationBootstrap(t *testing.T) {
-	types.SetMaxConsensusVersionForTesting(t, testConsensusV3)
-
 	t.Run("bootstrap on v3 records known lower bound without inventing activation", func(t *testing.T) {
 		rawDB := dbm.NewMemDB()
 		db := dbspy.New(rawDB)
@@ -329,8 +323,6 @@ func TestConsensusVersionActivationBootstrap(t *testing.T) {
 }
 
 func TestConsensusVersionActivationRollbackClearsFutureEntry(t *testing.T) {
-	types.SetMaxConsensusVersionForTesting(t, testConsensusV3)
-
 	rawDB := dbm.NewMemDB()
 	store := sm.NewStore(rawDB)
 	as := activationStore(t, store)
@@ -390,8 +382,6 @@ func (db *interceptGetDB) Get(key []byte) ([]byte, error) {
 }
 
 func TestConsensusVersionActivationPropagatesDBReadError(t *testing.T) {
-	types.SetMaxConsensusVersionForTesting(t, testConsensusV3)
-
 	readErr := errors.New("injected db read error")
 
 	for _, tc := range []struct {
