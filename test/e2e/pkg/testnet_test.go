@@ -120,3 +120,29 @@ func TestWitnessEnvelope(t *testing.T) {
 	require.False(t, Testnet{MaxWitnessBytes: 1, WitnessMode: "reject"}.LoadsWitnesses())
 	require.False(t, Testnet{WitnessMode: "allow"}.LoadsWitnesses())
 }
+
+// A testnet that starts at or activates consensus version 3 states both witness
+// limits above 0.
+func TestValidateWitnessLimitsForVersion3(t *testing.T) {
+	for _, manifest := range []string{
+		"../networks/consensus-v3-start.toml",
+		"../networks/consensus-v3-upgrade.toml",
+		"../networks/consensus-v3-reject-witnesses.toml",
+	} {
+		tn, err := LoadTestnet(manifest)
+		require.NoError(t, err)
+		require.NoError(t, tn.Validate())
+		for name, edit := range map[string]func(*Testnet){
+			"no max_witness_bytes": func(tn *Testnet) { tn.MaxWitnessBytes = 0 },
+			"no witness_retention": func(tn *Testnet) { tn.WitnessRetention = 0 },
+		} {
+			bad := *tn
+			edit(&bad)
+			require.ErrorContains(t, bad.Validate(), "consensus version 3 needs max_witness_bytes and witness_retention",
+				"%s: %s", manifest, name)
+		}
+	}
+	tn, err := LoadTestnet("../networks/dashcore.toml")
+	require.NoError(t, err)
+	require.NoError(t, tn.Validate(), "a testnet below version 3 needs no witness limits")
+}
