@@ -106,7 +106,7 @@ func TestConsensusV3_ActivationAndSidecars(t *testing.T) {
 				"archive/late-joiner node %s validated_base must equal initial_height", node.Name)
 			if node.StartAt > 0 && testnet.LoadsWitnesses() {
 				require.True(t, sidecarHeights[0] < node.StartAt,
-					"late joiner %s started at %d, after no sidecar: the first is at %d",
+					"late joiner %s (start_at %d) has no sidecar to sync from before it started; the first is at height %d",
 					node.Name, node.StartAt, sidecarHeights[0])
 			}
 
