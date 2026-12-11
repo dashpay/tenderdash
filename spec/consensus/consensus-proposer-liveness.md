@@ -299,6 +299,9 @@ come from the committed state's consensus parameters, like the other timeouts.
 | `b` | unset | `b` | `max(5 s, 5·b)` |
 | `b` | `s` | `b` | `s` |
 
+The division `s / 5` is integer division of nanoseconds and rounds down; `5·b` saturates at
+the largest `int64` duration.
+
 - **Validation** (`ConsensusParams.ValidateConsensusParams`): neither negative;
   the derived heartbeat is positive and shorter than the derived silence.
 - **Updates** (`ConsensusParams.UpdateConsensusParams`): an update that names
