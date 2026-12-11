@@ -478,6 +478,7 @@ func TestFinalizeBlockStripsWitnessHeaderBeforeActivation(t *testing.T) {
 	activation := *types.DefaultConsensusParams()
 	activation.Version.ConsensusVersion = version3
 	activation.Timeout.ProposerHeartbeat, activation.Timeout.ProposerSilence = time.Second, 5*time.Second
+	activation.Block.MaxWitnessBytes, activation.Block.WitnessRetention = 1<<20, 100
 	update := activation.ToProto()
 
 	f.pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything, mock.Anything).

@@ -31,9 +31,10 @@ and `timeout.proposer_silence`. A parameter update raising the consensus
 version from below 3 to 3 or later, including `ResponseInitChain.consensus_params`,
 must name all seven parameter groups and every duration, with
 `evidence.max_age_duration`, `timeout.proposer_heartbeat` and
-`timeout.proposer_silence` above 0; only `validator.voting_power_threshold` may
-be left out. This release enables `CONSENSUS_VERSION_3`
-(`types.MaxConsensusVersion = 3`).
+`timeout.proposer_silence` above 0, and set `block.max_witness_bytes` and
+`block.witness_retention` above 0, since it activates segregated witnesses;
+only `validator.voting_power_threshold` may be left out. This release enables
+`CONSENSUS_VERSION_3` (`types.MaxConsensusVersion = 3`).
 
 ### BREAKING: consensus parameter updates cannot lower the consensus version
 

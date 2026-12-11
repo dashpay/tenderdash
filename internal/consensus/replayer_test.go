@@ -558,6 +558,7 @@ func TestInitChainConsensusParams(t *testing.T) {
 		params.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
 		params.Block.MaxBytes++
 		params.Timeout.ProposerHeartbeat, params.Timeout.ProposerSilence = 2*time.Second, 7*time.Second
+		params.Block.MaxWitnessBytes, params.Block.WitnessRetention = 1<<20, 100
 		update := params.ToProto()
 		mutate(&update)
 		return &update
@@ -576,7 +577,10 @@ func TestInitChainConsensusParams(t *testing.T) {
 		{"2 to 1", 2, version(1), decrease},
 		{"3 to 2", 3, version(2), decrease},
 		{"3, present version group with 0", 3, version(0), decrease},
-		{"3 to 0 in a complete update", 3, complete(func(u *tmproto.ConsensusParams) { u.Version.ConsensusVersion = 0 }), decrease},
+		{"3 to 0 in a complete update", 3, complete(func(u *tmproto.ConsensusParams) {
+			u.Version.ConsensusVersion = 0
+			u.Block.MaxWitnessBytes, u.Block.WitnessRetention = 0, 0 // positive limits need version 3
+		}), decrease},
 		{"0 keeps 0", 0, version(0), ""},
 		{"2 keeps 2", 2, version(2), ""},
 		{"1 to 2", 1, version(2), ""},
@@ -586,6 +590,9 @@ func TestInitChainConsensusParams(t *testing.T) {
 		{"2 to 3, missing group", 2, complete(func(u *tmproto.ConsensusParams) { u.Abci = nil }), "missing: abci"},
 		{"2 to 3, missing duration", 2, complete(func(u *tmproto.ConsensusParams) { u.Timeout.ProposerHeartbeat = nil }),
 			"missing: timeout.proposer_heartbeat"},
+		{"2 to 3, no witness limits", 2, complete(func(u *tmproto.ConsensusParams) {
+			u.Block.MaxWitnessBytes, u.Block.WitnessRetention = 0, 0
+		}), "missing: block.max_witness_bytes, block.witness_retention"},
 		{"3, no update", 3, nil, ""},
 		{"3 keeps 3", 3, version(3), ""},
 		{"3, partial update", 3, &tmproto.ConsensusParams{Block: &tmproto.BlockParams{MaxBytes: 4 << 20, MaxGas: -1}}, ""},
@@ -635,6 +642,7 @@ func TestBlockReplayerReplayAcrossVersion3Activation(t *testing.T) {
 	full := *params
 	full.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
 	full.Timeout.ProposerHeartbeat, full.Timeout.ProposerSilence = 2*time.Second, 9*time.Second
+	full.Block.MaxWitnessBytes, full.Block.WitnessRetention = 1<<20, 100
 	updates := map[int64]tmproto.ConsensusParams{
 		raiseHeight:    {Version: &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_CONSENSUS_VERSION_2}},
 		activation - 1: full.ToProto(),

@@ -580,8 +580,9 @@ func (params ConsensusParams) ValidateUpdate(next ConsensusParams) error {
 // itself. Values kept from legacy params are not committed by their hash, so
 // they must not reach the first full commitment; only the voting power
 // threshold may be left out. evidence.max_age_duration and the proposer
-// liveness durations count as named only when positive. It checks update
-// itself, which the merge into params cannot complete.
+// liveness durations count as named only when positive, and so do both witness
+// limits, since segregated witness activates with it. It checks update itself,
+// which the merge into params cannot complete.
 func (params ConsensusParams) ValidateActivation(update *tmproto.ConsensusParams) error {
 	next := VersionParams{ConsensusVersion: int32(update.GetVersion().GetConsensusVersion())}
 	if params.Version.FullCommitmentEnabled() || update.GetVersion() == nil || !next.FullCommitmentEnabled() {
@@ -594,7 +595,13 @@ func (params ConsensusParams) ValidateActivation(update *tmproto.ConsensusParams
 			missing = append(missing, name)
 		}
 	}
-	need(update.Block != nil, "block")
+	if b := update.Block; b == nil {
+		need(false, "block")
+	} else {
+		// Not nullable: zero counts as not named.
+		need(b.MaxWitnessBytes > 0, "block.max_witness_bytes")
+		need(b.WitnessRetention > 0, "block.witness_retention")
+	}
 	if e := update.Evidence; e == nil {
 		need(false, "evidence")
 	} else {
@@ -623,7 +630,7 @@ func (params ConsensusParams) ValidateActivation(update *tmproto.ConsensusParams
 
 	if len(missing) > 0 {
 		return fmt.Errorf("an update raising the consensus version from %d to %d must name every parameter group "+
-			"and duration, each duration positive; missing: %s", params.Version.ConsensusVersion, next.ConsensusVersion,
+			"and duration, each duration and both block witness limits positive; missing: %s", params.Version.ConsensusVersion, next.ConsensusVersion,
 			strings.Join(missing, ", "))
 	}
 	return nil

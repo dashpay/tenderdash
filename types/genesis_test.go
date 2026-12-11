@@ -466,7 +466,7 @@ func TestGenesisDocCompleteVersion3(t *testing.T) {
 				"timeout": {"propose": "3000000000", "propose_delta": "500000000", "vote": "1000000000", "vote_delta": "500000000",
 					"proposer_heartbeat": "1000000000", "proposer_silence": "5000000000"},
 				"validator": {"pub_key_types":["bls12381"]},
-				"block": {"max_bytes": "100"},
+				"block": {"max_bytes": "100", "max_witness_bytes": "1048576", "witness_retention": "100"},
 				"evidence": {"max_age_num_blocks": "100", "max_age_duration": "10"}
 			}
 		}`)
