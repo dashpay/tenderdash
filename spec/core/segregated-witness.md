@@ -189,7 +189,12 @@ In the JSON of the genesis document the two `BlockParams` fields are
   `consensus_version >= CONSENSUS_VERSION_3`.
 - `witness_retention >= 0`, and `witness_retention > 0` while
   `max_witness_bytes > 0`. Each network chooses its value; Tenderdash has no
-  default.
+  default, and no parameter update replaces a zero or an absent value by one.
+- Activating segregated witness requires both parameters, stated explicitly and
+  positive: the update that raises the consensus version to 3 and a genesis at
+  consensus version 3 name `max_witness_bytes > 0` and `witness_retention > 0`,
+  and Tenderdash rejects any other. A later update may set `max_witness_bytes`
+  back to `0`, as below.
 - Under `CONSENSUS_VERSION_3`, `ConsensusHash` is the hash of the complete
   `HashedParamsV2` snapshot of the full parameter commitment
   ([#1593](https://github.com/dashpay/tenderdash/pull/1593)). The two
@@ -258,7 +263,7 @@ and `H`; the Tenderdash side of the commitment calls them `H-1` and `H`.
   duration field, and Tenderdash rejects an incomplete one. The application
   must hold these complete values itself: no ABCI request after `InitChain`
   carries the parameters in force. Its block group
-  carries `max_witness_bytes` and `witness_retention`. Later updates may be
+  carries `max_witness_bytes` and `witness_retention`, both positive. Later updates may be
   partial: they are merged into the last complete parameters, and the
   complete result is hashed. A block group present in any update still
   replaces all four of its fields.
@@ -282,9 +287,10 @@ and `H`; the Tenderdash side of the commitment calls them `H-1` and `H`.
      completion happens in memory; the genesis file is not rewritten.
      Tenderdash sends these genesis parameters in `RequestInitChain`, as
      before; it does not fill the proposer liveness pair. A genesis at
-     consensus version 3 states `proposer_heartbeat` and `proposer_silence`,
-     as the DIP [dashpay/dips#207](https://github.com/dashpay/dips/pull/207)
-     ("Activation and ordinary updates") requires of such a genesis, so its
+     consensus version 3 states `proposer_heartbeat` and `proposer_silence`, as the DIP [dashpay/dips#207](https://github.com/dashpay/dips/pull/207)
+     ("Activation and ordinary updates") requires of such a genesis, and
+     `max_witness_bytes` and `witness_retention`, each positive, as this page
+     requires, so its
      request is complete;
   3. then the update the application returns in `ResponseInitChain`, merged
      as `UpdateConsensusParams` merges any update: an absent group keeps its
@@ -1270,7 +1276,8 @@ exactly one full part and of several parts; proposal sign bytes with and
 without `witness_part_set_header`; `HashedParamsV2` with a zero and a
 positive `max_witness_bytes` and `witness_retention`; a block-group update that
 changes only `max_bytes` and resends both witness parameters, and one that
-leaves them out and so sets both to zero; the retention window after a decrease
+leaves them out and so sets both to zero; an activation update and a version 3
+genesis that leave either of them out or state it as zero, both rejected; the retention window after a decrease
 of `witness_retention`, to zero included, with the last block that carries a
 sidecar; a
 `RequestProcessProposal` and a `ResponsePrepareProposal` at the size limits; a
