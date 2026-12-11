@@ -10,6 +10,19 @@ import (
 // ErrTxInCache is returned to the client if we saw tx earlier
 var ErrTxInCache = errors.New("tx already exists in cache")
 
+// ErrTxAlreadyCommitted is returned to a local caller that submits a
+// transaction committed at Height. It wraps ErrTxInCache, as the transaction
+// is a duplicate.
+type ErrTxAlreadyCommitted struct {
+	Height int64
+}
+
+func (e ErrTxAlreadyCommitted) Error() string {
+	return fmt.Sprintf("tx already committed at height %d", e.Height)
+}
+
+func (e ErrTxAlreadyCommitted) Unwrap() error { return ErrTxInCache }
+
 // TxKey is the fixed length array key used as an index.
 type TxKey [sha256.Size]byte
 

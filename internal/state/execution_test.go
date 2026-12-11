@@ -354,18 +354,23 @@ func TestProcessProposalMalformedResponse(t *testing.T) {
 		"consensus params update": func(r *abci.ResponseProcessProposal) {
 			r.ConsensusParamUpdates = &tmtypes.ConsensusParams{Block: &tmtypes.BlockParams{MaxBytes: -1}}
 		},
+		"unknown consensus version": func(r *abci.ResponseProcessProposal) {
+			r.ConsensusParamUpdates = &tmtypes.ConsensusParams{Version: &tmtypes.VersionParams{
+				ConsensusVersion: tmtypes.VersionParams_CONSENSUS_VERSION_2 + 1}}
+		},
 		"validator set update": func(r *abci.ResponseProcessProposal) {
 			r.ValidatorSetUpdate = &abci.ValidatorSetUpdate{ValidatorUpdates: []abci.ValidatorUpdate{{Power: 100}}}
 		},
 	}
 	// The error keeps the cause reported by the failed check.
 	causes := map[string]string{
-		"app hash size":           "has wrong size",
-		"tx result count":         "tx results when there are",
-		"unknown status":          "status UNKNOWN",
-		"undefined status":        "status 7",
-		"consensus params update": "block.MaxBytes must be greater than 0",
-		"validator set update":    "without a threshold public key",
+		"app hash size":             "has wrong size",
+		"tx result count":           "tx results when there are",
+		"unknown status":            "status UNKNOWN",
+		"undefined status":          "status 7",
+		"consensus params update":   "block.MaxBytes must be greater than 0",
+		"unknown consensus version": "unknown consensus version 3",
+		"validator set update":      "without a threshold public key",
 	}
 	for name, malform := range testCases {
 		t.Run(name, func(t *testing.T) {

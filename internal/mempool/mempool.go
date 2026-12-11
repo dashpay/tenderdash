@@ -42,7 +42,8 @@ type TxMempool struct {
 	config       *config.MempoolConfig
 	proxyAppConn abciclient.Client
 	metrics      *Metrics
-	cache        TxCache // seen transactions
+	cache        TxCache           // seen transactions
+	committed    *committedTxCache // committed transactions, not reset with cache
 
 	// Atomically-updated fields
 	txsBytes int64 // atomic: the total size of all transactions in the mempool, in bytes
@@ -82,6 +83,7 @@ func NewTxMempool(
 		proxyAppConn: proxyAppConn,
 		metrics:      NopMetrics(),
 		cache:        NopTxCache{},
+		committed:    newCommittedTxCache(cfg.CommittedCacheSize),
 		txs:          clist.New(),
 		mtx:          new(sync.RWMutex),
 		txByKey:      make(map[types.TxKey]*clist.CElement),
@@ -196,7 +198,8 @@ func (txmp *TxMempool) TxsAvailable() <-chan struct{} {
 //
 // - The size of tx exceeds the configured maximum transaction size.
 // - The pre-check hook is defined and reports an error for tx.
-// - The transaction already exists in the cache.
+// - The transaction was committed recently (types.ErrTxAlreadyCommitted).
+// - The transaction already exists in the mempool or the cache.
 // - The proxy connection to the application fails.
 //
 // If tx passes all of the above conditions, it is passed (asynchronously) to
@@ -240,20 +243,30 @@ func (txmp *TxMempool) CheckTx(
 		}
 
 		txKey := tx.Key()
+		// A local caller (e.g. RPC) learns why the transaction was rejected;
+		// peers only need to know that it is a duplicate. A peer without a
+		// reserved ID also has UnknownPeerID, so check its node ID too.
+		local := txInfo.SenderID == UnknownPeerID && txInfo.SenderNodeID == ""
+
+		if height, ok := txmp.committed.Height(txKey); ok {
+			if local {
+				return 0, nil, types.ErrTxAlreadyCommitted{Height: height}
+			}
+			return 0, nil, types.ErrTxInCache
+		}
+
+		// A transaction in the pool is a duplicate even if the LRU cache has
+		// dropped it. Record its sender; it is still pending, whatever a
+		// later duplicate check said.
+		if elt, ok := txmp.txByKey[txKey]; ok {
+			w := elt.Value.(*WrappedTx)
+			w.SetPeer(txInfo.SenderID)
+			return 0, nil, types.ErrTxInCache
+		}
 
 		// Check for the transaction in the cache.
 		if !txmp.cache.Push(tx) {
-			// If the cached transaction is also in the pool, record its sender.
-			// It is still pending, whatever a later duplicate check said.
-			if elt, ok := txmp.txByKey[txKey]; ok {
-				w := elt.Value.(*WrappedTx)
-				w.SetPeer(txInfo.SenderID)
-				return 0, nil, types.ErrTxInCache
-			}
-			// A local caller (e.g. RPC) learns why the transaction was rejected;
-			// peers only need to know that it is a duplicate. A peer without a
-			// reserved ID also has UnknownPeerID, so check its node ID too.
-			if txInfo.SenderID == UnknownPeerID && txInfo.SenderNodeID == "" {
+			if local {
 				if rsp := txmp.cache.Rejection(tx); rsp != nil {
 					return 0, rsp, nil
 				}
@@ -438,9 +451,9 @@ func (txmp *TxMempool) ReapMaxTxs(max int) types.Txs {
 }
 
 // Update removes all the given transactions from the mempool and the cache,
-// and updates the current block height. The blockTxs and deliverTxResponses
-// must have the same length with each response corresponding to the tx at the
-// same offset.
+// records them as committed at blockHeight, whatever their result, and updates
+// the current block height. The blockTxs and deliverTxResponses must have the
+// same length with each response corresponding to the tx at the same offset.
 //
 // If the configuration enables recheck, Update sends each remaining
 // transaction after removing blockTxs to the ABCI CheckTx method.  Any
@@ -476,6 +489,9 @@ func (txmp *TxMempool) Update(
 	}
 
 	for i, tx := range blockTxs {
+		key := tx.Key()
+		txmp.committed.Add(key, blockHeight)
+
 		// Add successful committed transactions to the cache (if they are not
 		// already present).  Transactions that failed to commit are removed from
 		// the cache unless the operator has explicitly requested we keep them.
@@ -489,7 +505,7 @@ func (txmp *TxMempool) Update(
 		}
 
 		// Regardless of success, remove the transaction from the mempool.
-		_ = txmp.removeTxByKey(tx.Key())
+		_ = txmp.removeTxByKey(key)
 	}
 
 	txmp.purgeExpiredTxs(blockHeight)
@@ -544,6 +560,13 @@ func (txmp *TxMempool) addNewTransaction(wtx *WrappedTx, checkTxRes *abci.Respon
 			txmp.mtx.Unlock()
 		}
 	}()
+
+	// A concurrent CheckTx of the same transaction may have inserted it after
+	// the check in CheckTx, if the cache dropped it in between, or a block may
+	// have committed it.
+	if txmp.dropIfDuplicate(wtx) {
+		return nil
+	}
 
 	if txmp.postCheck != nil {
 		err = txmp.postCheck(wtx.tx, checkTxRes)
@@ -646,6 +669,11 @@ func (txmp *TxMempool) addNewTransaction(wtx *WrappedTx, checkTxRes *abci.Respon
 				txmp.mtx.Lock()
 				rlocked = false
 			}
+			// Another response for the same transaction may have inserted it
+			// while no lock was held.
+			if txmp.dropIfDuplicate(wtx) {
+				return nil
+			}
 
 			haveSpace = txmp.evict(wtx.Size(), victims)
 
@@ -681,6 +709,11 @@ func (txmp *TxMempool) addNewTransaction(wtx *WrappedTx, checkTxRes *abci.Respon
 		txmp.mtx.RUnlock()
 		txmp.mtx.Lock()
 		rlocked = false
+	}
+
+	// The same race, while no lock was held.
+	if txmp.dropIfDuplicate(wtx) {
+		return nil
 	}
 
 	txmp.insertTx(wtx)
@@ -733,6 +766,30 @@ func (txmp *TxMempool) evict(size int64, victims []*clist.CElement) bool {
 	}
 
 	return false
+}
+
+// dropIfDuplicate reports whether wtx's transaction must not be inserted:
+// it was committed while it was checked, or the mempool already holds it, in
+// which case wtx's senders are recorded on the held copy. The caller must hold
+// txmp.mtx.
+func (txmp *TxMempool) dropIfDuplicate(wtx *WrappedTx) bool {
+	key := wtx.tx.Key()
+	if _, ok := txmp.committed.Height(key); ok {
+		txmp.logger.Debug("dropped transaction committed while it was checked",
+			"tx", tmstrings.LazySprintf("%X", wtx.hash))
+		return true
+	}
+	elt, ok := txmp.txByKey[key]
+	if !ok {
+		return false
+	}
+	held := elt.Value.(*WrappedTx)
+	for peer := range wtx.peers {
+		held.SetPeer(peer)
+	}
+	txmp.logger.Debug("dropped transaction already in the mempool",
+		"tx", tmstrings.LazySprintf("%X", wtx.hash))
+	return true
 }
 
 func (txmp *TxMempool) insertTx(wtx *WrappedTx) {

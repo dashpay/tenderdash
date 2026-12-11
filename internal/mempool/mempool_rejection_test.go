@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -179,7 +180,7 @@ func TestTxMempool_RejectedThenCommittedTx(t *testing.T) {
 	require.NoError(t, err)
 
 	got, err := submit(ctx, txmp, tx, TxInfo{})
-	require.ErrorIs(t, err, types.ErrTxInCache)
+	requireCommitted(t, err, 1)
 	assert.Nil(t, got)
 }
 
@@ -201,13 +202,13 @@ func TestTxMempool_CommittedWhileCheckTxInFlight(t *testing.T) {
 	require.NoError(t, txmp.CheckTx(ctx, tx, commit, TxInfo{}))
 
 	got, err := submit(ctx, txmp, tx, TxInfo{})
-	require.ErrorIs(t, err, types.ErrTxInCache)
+	requireCommitted(t, err, 1)
 	assert.Nil(t, got)
 }
 
-// The cache is smaller than the mempool, so a pending transaction can lose its
-// cache entry and be checked, and rejected, a second time.
-func TestTxMempool_PendingTxRejectedOnDuplicateCheck(t *testing.T) {
+// Other traffic can evict a pending transaction from the LRU cache. A
+// resubmission is still a duplicate and is not checked again.
+func TestTxMempool_PendingTxSkipsDuplicateCheck(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -222,14 +223,56 @@ func TestTxMempool_PendingTxRejectedOnDuplicateCheck(t *testing.T) {
 	app.response.Store(rejection())
 	_, err = submit(ctx, txmp, other, TxInfo{})
 	require.NoError(t, err)
-	_, err = submit(ctx, txmp, pending, TxInfo{})
-	require.NoError(t, err)
-	require.Equal(t, 1, txmp.Size())
-	require.Equal(t, int32(3), app.calls.Load())
-
 	got, err := submit(ctx, txmp, pending, TxInfo{})
 	require.ErrorIs(t, err, types.ErrTxInCache)
 	assert.Nil(t, got)
+	require.Equal(t, 1, txmp.Size())
+	require.Equal(t, int32(2), app.calls.Load())
+}
+
+// Two checks of one transaction are in flight; the rejecting one finishes
+// first and stores its rejection, then the accepting one inserts the
+// transaction. A local caller still learns that the transaction is pending.
+func TestTxMempool_HeldTxStoredRejectionNotReplayed(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	txmp, _ := setupScripted(ctx, t, true, &abci.ResponseCheckTx{Code: abci.CodeTypeOK, GasWanted: 1})
+	tx := types.Tx("sender=key=1")
+	newWtx := func() *WrappedTx { return &WrappedTx{tx: tx, hash: tx.Key(), timestamp: time.Now().UTC()} }
+
+	require.True(t, txmp.cache.Push(tx))
+	require.NoError(t, txmp.addNewTransaction(newWtx(), rejection()))
+	require.NotNil(t, txmp.cache.Rejection(tx))
+	require.NoError(t, txmp.addNewTransaction(newWtx(), &abci.ResponseCheckTx{Code: abci.CodeTypeOK, GasWanted: 1}))
+	require.Equal(t, 1, txmp.Size())
+
+	got, err := submit(ctx, txmp, tx, TxInfo{})
+	require.ErrorIs(t, err, types.ErrTxInCache)
+	assert.Nil(t, got)
+}
+
+// A rejecting response for a transaction that is already held leaves the held
+// transaction and its cache entry alone and records the peer as a sender.
+func TestTxMempool_HeldTxIgnoresLaterDuplicateRejection(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	txmp, _ := setupScripted(ctx, t, false, &abci.ResponseCheckTx{Code: abci.CodeTypeOK, GasWanted: 1})
+	tx := types.Tx("sender=key=1")
+
+	_, err := submit(ctx, txmp, tx, TxInfo{})
+	require.NoError(t, err)
+
+	wtx := &WrappedTx{tx: tx, hash: tx.Key(), timestamp: time.Now().UTC()}
+	wtx.SetPeer(2)
+	require.NoError(t, txmp.addNewTransaction(wtx, rejection()))
+
+	require.Equal(t, 1, txmp.Size())
+	cache := txmp.cache.(*LRUTxCache)
+	assert.True(t, cache.Has(tx))
+	assert.Nil(t, cache.Rejection(tx))
+	assert.True(t, txmp.txByKey[tx.Key()].Value.(*WrappedTx).HasPeer(2))
 }
 
 func TestTxMempool_ResubmitTxRejectedOnRecheck(t *testing.T) {
