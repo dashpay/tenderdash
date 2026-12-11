@@ -39,6 +39,12 @@ segregated witness is implemented: parameters setting either are refused. A
 present block group sets them as it sets `max_bytes` and `max_gas`, so an
 omitted one becomes 0. `/consensus_params` and `/genesis` report both.
 
+From consensus version 3, an update merges `timeout.proposer_heartbeat` and
+`timeout.proposer_silence` one at a time, like the other durations: an omitted
+one keeps its value, and an update setting either to 0 is refused. Below
+version 3 an update naming either still sets the pair from the update alone,
+deriving the one it omits.
+
 ### Service lifecycle
 
 `WSRPCConnection` implementations must provide `Go(func(context.Context)) bool`
