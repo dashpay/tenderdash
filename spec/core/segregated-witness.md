@@ -929,9 +929,17 @@ configured. No anchor is configured by default.
   equals the one established for its height. Omission therefore applies only
   to the anchor block and its proven ancestors. A peer that serves a
   different block for such a height is faulty.
+- The headers prove the chain from the anchor's `BlockID.Hash` downwards. The
+  part-set header of the anchor is compared only when the block at the anchor's
+  height arrives, so blocks below the anchor may already have been omitted on
+  the hash chain alone by then. If the block at the anchor's height has the
+  anchor's hash and another part-set header, the anchor is wrong, not the peer:
+  the node reports it to the operator as an error, omits nothing from then on
+  (the anchor block's sidecar is requested) and does not use the anchor again.
 - An anchor that the node cannot connect to its own chain this way is an
   error reported to the operator. It is never a reason to omit.
-- Block sync does not hand over to consensus below the anchor's height.
+- Block sync does not hand over to consensus below the anchor's height, unless
+  the anchor was rejected as above.
 - Above the anchor's height the node validates witnesses.
 
 The steps for one block:
@@ -1286,4 +1294,6 @@ duplicate broadcast of a transaction committed with an error result, answered
 and whose length breaks the cut; a witness part whose
 Merkle proof holds with a `Proof.Total` that differs from the header's
 `Total`; a trust anchor whose hash matches the served block and whose
-part-set header does not.
+part-set header does not, which is reported as an error and rejected at the
+anchor's height, after lower blocks may already have been omitted on the hash
+chain, and whose block is then validated with its sidecar.
