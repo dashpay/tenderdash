@@ -688,7 +688,9 @@ namespace = "{{ .Instrumentation.Namespace }}"
 # Optional height and complete BlockID (including part-set header and state ID)
 # of a block whose witnesses, and those of its proven ancestors, block sync may
 # omit. Leave all fields unset (the default) to validate every witness.
-# Releases ship no anchor.
+# Releases ship no anchor. While the anchor height is above the synced height,
+# block sync does not hand over to consensus. Working name: the section and keys
+# may change before release.
 height = {{ .WitnessTrustAnchor.Height }}
 hash = "{{ .WitnessTrustAnchor.Hash }}"
 parts-total = {{ .WitnessTrustAnchor.PartsTotal }}
