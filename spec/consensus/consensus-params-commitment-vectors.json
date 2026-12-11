@@ -171,6 +171,174 @@
       "hash": "c8aed63a9f5102d7aee3132a26e2ff0c8b94789cb96550eea8340f79e47c3316"
     },
     {
+      "name": "liveness pair names only the heartbeat, silence floored",
+      "note": "silence derived as max(5s, 5 * heartbeat); 5 * 500ms is below the 5s floor",
+      "params": {
+        "block": {
+          "max_bytes": "22020096",
+          "max_gas": "-1",
+          "max_witness_bytes": "0",
+          "witness_retention": "0"
+        },
+        "evidence": {
+          "max_age_num_blocks": "100000",
+          "max_age_duration": "172800000000000",
+          "max_bytes": "1048576"
+        },
+        "validator": {
+          "pub_key_types": [
+            "bls12381"
+          ]
+        },
+        "version": {
+          "consensus": "3"
+        },
+        "synchrony": {
+          "precision": "505000000",
+          "message_delay": "12000000000"
+        },
+        "timeout": {
+          "propose": "3000000000",
+          "propose_delta": "500000000",
+          "vote": "1000000000",
+          "vote_delta": "500000000",
+          "proposer_heartbeat": "500000000",
+          "proposer_silence": "0"
+        },
+        "abci": {
+          "recheck_tx": true
+        }
+      },
+      "encoding": "0803108080c00a18ffffffffffffffffff0120a08d06288080f89492a527308080403a08626c7331323338314880f085da2c50c0e0e6f0015880bcc1960b6080cab5ee01688094ebdc037080cab5ee017801800180cab5ee01880180e497d012",
+      "hash": "e869bbf70eae2bc45e50266891247d25eb11406e76a9b52b911428c0f6faf4b1"
+    },
+    {
+      "name": "liveness pair names only the silence, heartbeat capped",
+      "note": "heartbeat derived as min(1s, silence / 5); 10s / 5 is above the 1s cap",
+      "params": {
+        "block": {
+          "max_bytes": "22020096",
+          "max_gas": "-1",
+          "max_witness_bytes": "0",
+          "witness_retention": "0"
+        },
+        "evidence": {
+          "max_age_num_blocks": "100000",
+          "max_age_duration": "172800000000000",
+          "max_bytes": "1048576"
+        },
+        "validator": {
+          "pub_key_types": [
+            "bls12381"
+          ]
+        },
+        "version": {
+          "consensus": "3"
+        },
+        "synchrony": {
+          "precision": "505000000",
+          "message_delay": "12000000000"
+        },
+        "timeout": {
+          "propose": "3000000000",
+          "propose_delta": "500000000",
+          "vote": "1000000000",
+          "vote_delta": "500000000",
+          "proposer_heartbeat": "0",
+          "proposer_silence": "10000000000"
+        },
+        "abci": {
+          "recheck_tx": true
+        }
+      },
+      "encoding": "0803108080c00a18ffffffffffffffffff0120a08d06288080f89492a527308080403a08626c7331323338314880f085da2c50c0e0e6f0015880bcc1960b6080cab5ee01688094ebdc037080cab5ee01780180018094ebdc03880180c8afa025",
+      "hash": "413cfa702e4a867b4409e5214fb6d7da0956f440fe410785f908d4c3f03eeb15"
+    },
+    {
+      "name": "liveness pair names only a tiny silence, heartbeat rounded down",
+      "note": "heartbeat derived as min(1s, silence / 5), rounded down: 7ns / 5 = 1ns",
+      "params": {
+        "block": {
+          "max_bytes": "22020096",
+          "max_gas": "-1",
+          "max_witness_bytes": "0",
+          "witness_retention": "0"
+        },
+        "evidence": {
+          "max_age_num_blocks": "100000",
+          "max_age_duration": "172800000000000",
+          "max_bytes": "1048576"
+        },
+        "validator": {
+          "pub_key_types": [
+            "bls12381"
+          ]
+        },
+        "version": {
+          "consensus": "3"
+        },
+        "synchrony": {
+          "precision": "505000000",
+          "message_delay": "12000000000"
+        },
+        "timeout": {
+          "propose": "3000000000",
+          "propose_delta": "500000000",
+          "vote": "1000000000",
+          "vote_delta": "500000000",
+          "proposer_heartbeat": "0",
+          "proposer_silence": "7"
+        },
+        "abci": {
+          "recheck_tx": true
+        }
+      },
+      "encoding": "0803108080c00a18ffffffffffffffffff0120a08d06288080f89492a527308080403a08626c7331323338314880f085da2c50c0e0e6f0015880bcc1960b6080cab5ee01688094ebdc037080cab5ee017801800101880107",
+      "hash": "f2ad1da78212e17d1a9637fa3c53096751fe63c89864ceb7afdbd57a31d5e0ae"
+    },
+    {
+      "name": "liveness pair names only a huge heartbeat, silence saturates",
+      "note": "silence derived as max(5s, 5 * heartbeat) saturates at the largest int64",
+      "params": {
+        "block": {
+          "max_bytes": "22020096",
+          "max_gas": "-1",
+          "max_witness_bytes": "0",
+          "witness_retention": "0"
+        },
+        "evidence": {
+          "max_age_num_blocks": "100000",
+          "max_age_duration": "172800000000000",
+          "max_bytes": "1048576"
+        },
+        "validator": {
+          "pub_key_types": [
+            "bls12381"
+          ]
+        },
+        "version": {
+          "consensus": "3"
+        },
+        "synchrony": {
+          "precision": "505000000",
+          "message_delay": "12000000000"
+        },
+        "timeout": {
+          "propose": "3000000000",
+          "propose_delta": "500000000",
+          "vote": "1000000000",
+          "vote_delta": "500000000",
+          "proposer_heartbeat": "1844674407370955162",
+          "proposer_silence": "0"
+        },
+        "abci": {
+          "recheck_tx": true
+        }
+      },
+      "encoding": "0803108080c00a18ffffffffffffffffff0120a08d06288080f89492a527308080403a08626c7331323338314880f085da2c50c0e0e6f0015880bcc1960b6080cab5ee01688094ebdc037080cab5ee01780180019ab3e6cc99b3e6cc198801ffffffffffffffff7f",
+      "hash": "365d9806139fa0513ad216a25930ef934c14376c5502fdf5f693a8c308800a14"
+    },
+    {
       "name": "threshold present zero",
       "params": {
         "block": {
