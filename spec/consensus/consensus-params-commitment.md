@@ -267,7 +267,7 @@ version of 3 or higher. Preserve Dash Core quorum membership, key and quorum-has
 verification; `ValidatorSet.Hash` alone does not commit every member or a
 voting-power override.
 
-For LEGACY history, retain existing quorum-binding defenses, and the genesis-threshold pin where state sync is used;
+For LEGACY history, retain existing quorum-binding defenses;
 FULL is not a reason to weaken verification of old blocks. Keep each historical
 hash variant applicable to its original protocol and height. Old clients that
 do not know version 3 cannot safely follow activation: interoperability is an
