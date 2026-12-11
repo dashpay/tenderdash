@@ -24,6 +24,7 @@ import (
 	"github.com/dashpay/tenderdash/libs/log"
 	tmtime "github.com/dashpay/tenderdash/libs/time"
 	"github.com/dashpay/tenderdash/privval"
+	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	e2e "github.com/dashpay/tenderdash/test/e2e/pkg"
 	"github.com/dashpay/tenderdash/test/e2e/pkg/infra"
 	"github.com/dashpay/tenderdash/types"
@@ -419,10 +420,26 @@ func MakeAppConfig(node *e2e.Node) ([]byte, error) {
 
 	if len(node.Testnet.ConsensusVersionUpdates) > 0 {
 		consensusVersionUpdates := map[string]int32{}
+		activatesV3 := false
 		for height, version := range node.Testnet.ConsensusVersionUpdates {
 			consensusVersionUpdates[strconv.Itoa(int(height))] = version //#nosec:G115
+			activatesV3 = activatesV3 || version >= int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
 		}
 		cfg["consensus_version_updates"] = consensusVersionUpdates
+		if activatesV3 {
+			// The application builds the complete version-3 update from the
+			// genesis params, so activation keeps every other parameter.
+			genesis, err := MakeGenesis(node.Testnet, time.Time{})
+			if err != nil {
+				return nil, err
+			}
+			params := genesis.ConsensusParams.ToProto()
+			bz, err := params.Marshal()
+			if err != nil {
+				return nil, err
+			}
+			cfg["genesis_consensus_params"] = base64.StdEncoding.EncodeToString(bz)
+		}
 	}
 	if node.Testnet.MaxWitnessBytes > 0 {
 		cfg["max_witness_bytes"] = node.Testnet.MaxWitnessBytes

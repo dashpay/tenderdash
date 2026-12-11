@@ -1,13 +1,16 @@
 package main
 
 import (
+	"encoding/base64"
 	"testing"
 	"time"
 
 	"github.com/BurntSushi/toml"
 	"github.com/stretchr/testify/require"
 
+	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	e2e "github.com/dashpay/tenderdash/test/e2e/pkg"
+	"github.com/dashpay/tenderdash/types"
 )
 
 // The application decodes finalize_hold into a time.Duration; the runner must
@@ -64,12 +67,21 @@ func TestSetupConsensusV3Manifests(t *testing.T) {
 				appData, err := MakeAppConfig(node)
 				require.NoError(t, err)
 				var appCfg struct {
-					MaxWitnessBytes  int64  `toml:"max_witness_bytes"`
-					WitnessRetention int64  `toml:"witness_retention"`
-					WitnessMode      string `toml:"witness_mode"`
+					MaxWitnessBytes        int64  `toml:"max_witness_bytes"`
+					WitnessRetention       int64  `toml:"witness_retention"`
+					WitnessMode            string `toml:"witness_mode"`
+					GenesisConsensusParams string `toml:"genesis_consensus_params"`
 				}
 				_, err = toml.Decode(string(appData), &appCfg)
 				require.NoError(t, err)
+				if len(tn.ConsensusVersionUpdates) > 0 {
+					// The application builds the activating update from the genesis params.
+					bz, err := base64.StdEncoding.DecodeString(appCfg.GenesisConsensusParams)
+					require.NoError(t, err)
+					var params tmproto.ConsensusParams
+					require.NoError(t, params.Unmarshal(bz))
+					require.Equal(t, *genDoc.ConsensusParams, types.ConsensusParamsFromProto(params))
+				}
 				require.Equal(t, tn.MaxWitnessBytes, appCfg.MaxWitnessBytes)
 				require.Equal(t, tn.WitnessRetention, appCfg.WitnessRetention)
 				require.Equal(t, tn.WitnessMode, appCfg.WitnessMode)

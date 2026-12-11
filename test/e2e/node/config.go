@@ -36,6 +36,7 @@ type Config struct {
 	ChainLockUpdates        map[string]string `toml:"chainlock_updates"`
 	PrivValServerType       string            `toml:"privval_server_type"`
 	ConsensusVersionUpdates map[string]int32  `toml:"consensus_version_updates"`
+	GenesisConsensusParams  string            `toml:"genesis_consensus_params"`
 	MaxWitnessBytes         int64             `toml:"max_witness_bytes"`
 	WitnessRetention        int64             `toml:"witness_retention"`
 	WitnessMode             string            `toml:"witness_mode"`
@@ -58,6 +59,7 @@ func (cfg *Config) App() *kvstore.Config {
 		ChainLockUpdates:        cfg.ChainLockUpdates,
 		PrivValServerType:       cfg.PrivValServerType,
 		ConsensusVersionUpdates: cfg.ConsensusVersionUpdates,
+		GenesisConsensusParams:  cfg.GenesisConsensusParams,
 		MaxWitnessBytes:         cfg.MaxWitnessBytes,
 		WitnessRetention:        cfg.WitnessRetention,
 		WitnessMode:             cfg.WitnessMode,
