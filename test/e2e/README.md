@@ -88,22 +88,22 @@ Test cases are written as normal Go tests in `tests/`. They use a `testNode()` h
 
 ### Running Manual Tests
 
-To run tests manually, set the `E2E_MANIFEST` environment variable to the path of the testnet manifest (e.g. `networks/dashcore.toml`) and run them as normal, e.g.:
+To run tests manually, set the `E2E_MANIFEST` environment variable to the absolute path of the testnet manifest (e.g. `$PWD/networks/dashcore.toml` from `test/e2e`) and run them as normal. Go runs the tests in `test/e2e/tests`, so a relative path would not be found from there, e.g.:
 
 ```sh
 ./build/runner -f networks/dashcore.toml start
-E2E_MANIFEST=networks/dashcore.toml go test -v ./tests/...
+E2E_MANIFEST="$PWD/networks/dashcore.toml" go test -v ./tests/...
 ```
 
 Optionally, `E2E_NODE` specifies the name of a single testnet node to test.
 
-These environment variables can also be specified in `tests/e2e_test.go` to run tests from an editor or IDE:
+These environment variables can also be specified in `tests/e2e_test.go` to run tests from an editor or IDE, where the test process starts in `test/e2e/tests` and the manifest path is relative to it:
 
 ```go
 func init() {
 	// This can be used to manually specify a testnet manifest and/or node to
 	// run tests against. The testnet must have been started by the runner first.
-	os.Setenv("E2E_MANIFEST", "networks/dashcore.toml")
+	os.Setenv("E2E_MANIFEST", "../networks/dashcore.toml")
 	os.Setenv("E2E_NODE", "validator01")
 }
 ```
