@@ -1,0 +1,326 @@
+package blocksync
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jonboulle/clockwork"
+	sync "github.com/sasha-s/go-deadlock"
+
+	"github.com/dashpay/tenderdash/crypto"
+	sm "github.com/dashpay/tenderdash/internal/state"
+	"github.com/dashpay/tenderdash/libs/log"
+	"github.com/dashpay/tenderdash/types"
+)
+
+const (
+	// anchorHeaderTimeout bounds one light block request of the anchor walk.
+	anchorHeaderTimeout = 10 * time.Second
+	// anchorRetryInterval is how long the anchor walk waits, once no peer served
+	// a header it needs, before it asks again.
+	anchorRetryInterval = sidecarReportInterval
+	// maxAnchorFetches is how many heights the anchor walk requests at once,
+	// each from another peer.
+	maxAnchorFetches = 16
+)
+
+var (
+	// errAnchorNotConnected is a trust anchor whose headers do not lead to this
+	// node's chain. It is never a reason to omit witnesses.
+	errAnchorNotConnected = errors.New("witness trust anchor cannot be connected to this node's chain")
+	// errAnchorPassed ends an anchor walk once block sync applied the anchor's
+	// height without it.
+	errAnchorPassed = errors.New("block sync passed the witness trust anchor height")
+)
+
+// TrustAnchor is the witness trust anchor an operator configured: a height and
+// the complete block ID of the block at that height. Block sync may process that
+// block and its ancestors with their witnesses omitted.
+type TrustAnchor struct {
+	Height  int64
+	BlockID types.BlockID
+}
+
+// LightBlockFetcher requests the light block at height from peer on the light
+// block channel. A nil light block with a nil error means the peer does not
+// hold it.
+type LightBlockFetcher interface {
+	LightBlock(ctx context.Context, height int64, peer types.NodeID) (*types.LightBlock, error)
+}
+
+// LightBlockFunc adapts a function to LightBlockFetcher.
+type LightBlockFunc func(ctx context.Context, height int64, peer types.NodeID) (*types.LightBlock, error)
+
+// LightBlock implements LightBlockFetcher.
+func (f LightBlockFunc) LightBlock(ctx context.Context, height int64, peer types.NodeID) (*types.LightBlock, error) {
+	return f(ctx, height, peer)
+}
+
+// anchoredID is a complete block ID held in arrays: a walk holds one per height.
+type anchoredID struct {
+	hash, partsHash, stateID [crypto.HashSize]byte
+	total                    uint32
+}
+
+// packBlockID packs id, which must be complete.
+func packBlockID(id types.BlockID) anchoredID {
+	var a anchoredID
+	copy(a.hash[:], id.Hash)
+	copy(a.partsHash[:], id.PartSetHeader.Hash)
+	copy(a.stateID[:], id.StateID)
+	a.total = id.PartSetHeader.Total
+	return a
+}
+
+func (a *anchoredID) blockID() types.BlockID {
+	return types.BlockID{
+		Hash:          bytes.Clone(a.hash[:]),
+		PartSetHeader: types.PartSetHeader{Total: a.total, Hash: bytes.Clone(a.partsHash[:])},
+		StateID:       bytes.Clone(a.stateID[:]),
+	}
+}
+
+// anchorChain holds the block IDs a trust anchor establishes once its walk
+// connected it to this node's chain. A nil anchorChain is no anchor. No other
+// lock is taken while mtx is held.
+type anchorChain struct {
+	anchor TrustAnchor
+
+	mtx sync.RWMutex
+	// low is the height of ids[0].
+	low int64
+	ids []anchoredID
+	// rejected says the anchor turned out not to name this node's chain.
+	rejected bool
+}
+
+// blockID returns the block ID established for height, if any.
+func (c *anchorChain) blockID(height int64) (types.BlockID, bool) {
+	if c == nil {
+		return types.BlockID{}, false
+	}
+	c.mtx.RLock()
+	defer c.mtx.RUnlock()
+	if !c.coversLocked(height) {
+		return types.BlockID{}, false
+	}
+	return c.ids[height-c.low].blockID(), true
+}
+
+// covers says the block ID of height is established, so its block's witnesses
+// are omitted unless another block is served.
+func (c *anchorChain) covers(height int64) bool {
+	if c == nil {
+		return false
+	}
+	c.mtx.RLock()
+	defer c.mtx.RUnlock()
+	return c.coversLocked(height)
+}
+
+func (c *anchorChain) coversLocked(height int64) bool {
+	return !c.rejected && height >= c.low && height < c.low+int64(len(c.ids))
+}
+
+// holdsHandover says block sync, waiting to apply nextHeight, stays below the
+// height of an anchor not rejected.
+func (c *anchorChain) holdsHandover(nextHeight int64) bool {
+	if c == nil {
+		return false
+	}
+	c.mtx.RLock()
+	defer c.mtx.RUnlock()
+	return !c.rejected && nextHeight <= c.anchor.Height
+}
+
+func (c *anchorChain) establish(low int64, ids []anchoredID) {
+	c.mtx.Lock()
+	defer c.mtx.Unlock()
+	c.low, c.ids = low, ids
+}
+
+func (c *anchorChain) reject() {
+	c.mtx.Lock()
+	defer c.mtx.Unlock()
+	c.rejected = true
+	c.ids = nil
+}
+
+// heldAnchorMismatch compares the anchor of a node whose last applied height is
+// at or above it with the complete block ID the node holds for its height:
+// state's LastBlockID at that height, otherwise the stored block. It returns
+// nil when they are equal or the node holds neither.
+func heldAnchorMismatch(state sm.State, blockStore sm.BlockStore, anchor TrustAnchor) error {
+	var held types.BlockID
+	if anchor.Height == state.LastBlockHeight {
+		held = state.LastBlockID
+	} else if meta := blockStore.LoadBlockMeta(anchor.Height); meta != nil {
+		held = meta.BlockID
+	}
+	if held.IsNil() || held.Equals(anchor.BlockID) {
+		return nil
+	}
+	return fmt.Errorf("witness trust anchor at height %d is %v, this node holds %v", anchor.Height, anchor.BlockID, held)
+}
+
+// anchorWalker fetches the headers below a trust anchor.
+type anchorWalker struct {
+	logger      log.Logger
+	clock       clockwork.Clock
+	peers       *InMemPeerStore
+	lightBlocks LightBlockFetcher
+	retry       time.Duration
+	// passed says block sync applied the anchor's height meanwhile.
+	passed func() bool
+}
+
+// servedHeader is a header a peer served, not checked yet.
+type servedHeader struct {
+	header *types.Header
+	peer   types.NodeID
+}
+
+// walk establishes the complete block ID of every height from the one above
+// state's last block, or the initial height for an empty state, up to the
+// anchor. The anchor gives the highest; each lower one is the LastBlockID of
+// the header above. A header is trusted only through its hash. walk returns the
+// lowest height and the block IDs from it up, or errAnchorNotConnected when the
+// headers do not lead to state's last block.
+func (w *anchorWalker) walk(ctx context.Context, anchor TrustAnchor, state sm.State) (int64, []anchoredID, error) {
+	low := state.LastBlockHeight + 1
+	if state.LastBlockHeight == 0 {
+		low = state.InitialHeight
+	}
+	if anchor.Height < low {
+		return 0, nil, errAnchorPassed
+	}
+	ids := make([]anchoredID, anchor.Height-low+1)
+	fetched := map[int64]servedHeader{}
+	refused := map[int64]map[types.NodeID]bool{}
+	want := anchor.BlockID
+	for height := anchor.Height; height >= low; {
+		if !want.IsComplete() {
+			return 0, nil, fmt.Errorf("%w: the block ID established for height %d is incomplete: %v",
+				errAnchorNotConnected, height, want)
+		}
+		served, ok := fetched[height]
+		if !ok {
+			if err := w.fetch(ctx, anchor.Height, height, low, fetched, refused); err != nil {
+				return 0, nil, err
+			}
+			continue
+		}
+		delete(fetched, height)
+		if !bytes.Equal(served.header.Hash(), want.Hash) {
+			refuse(refused, height, served.peer)
+			continue
+		}
+		if !bytes.Equal(served.header.StateID().Hash(), want.StateID) {
+			return 0, nil, fmt.Errorf("%w: the header at height %d has state ID %X, the block ID established for it %v",
+				errAnchorNotConnected, height, served.header.StateID().Hash(), want)
+		}
+		ids[height-low] = packBlockID(want)
+		delete(refused, height)
+		want = served.header.LastBlockID
+		height--
+	}
+	switch {
+	case state.LastBlockHeight == 0 && !want.IsNil():
+		return 0, nil, fmt.Errorf("%w: the header at the initial height %d names a previous block %v",
+			errAnchorNotConnected, low, want)
+	case state.LastBlockHeight != 0 && !want.Equals(state.LastBlockID):
+		return 0, nil, fmt.Errorf("%w: the header at height %d names the previous block %v, this node's block %d is %v",
+			errAnchorNotConnected, low, want, state.LastBlockHeight, state.LastBlockID)
+	}
+	return low, ids, nil
+}
+
+func refuse(refused map[int64]map[types.NodeID]bool, height int64, peer types.NodeID) {
+	if refused[height] == nil {
+		refused[height] = map[types.NodeID]bool{}
+	}
+	refused[height][peer] = true
+}
+
+// fetch requests the header at top, and those below it down to low, each from
+// another peer that has not served an unusable header for that height. A peer
+// serves the light block of a height only once it holds the next block, which
+// carries the commit. When no peer is left to ask for the header at top, fetch
+// reports it, unless it knows no peer yet, and waits before every peer may be
+// asked again.
+func (w *anchorWalker) fetch(
+	ctx context.Context,
+	anchorHeight, top, low int64,
+	fetched map[int64]servedHeader,
+	refused map[int64]map[types.NodeID]bool,
+) error {
+	if w.passed() {
+		return errAnchorPassed
+	}
+	type request struct {
+		height int64
+		peer   types.NodeID
+	}
+	var requests []request
+	busy := map[types.NodeID]bool{}
+	peers := w.peers.All()
+	for height := top; height >= low && height > top-maxAnchorFetches; height-- {
+		if _, ok := fetched[height]; ok {
+			continue
+		}
+		for _, peer := range peers {
+			if busy[peer.peerID] || refused[height][peer.peerID] || height < peer.base || height >= peer.height {
+				continue
+			}
+			busy[peer.peerID] = true
+			requests = append(requests, request{height: height, peer: peer.peerID})
+			break
+		}
+	}
+	served := make([]*types.LightBlock, len(requests))
+	done := make(chan struct{}, len(requests))
+	for i, req := range requests {
+		go func() {
+			defer func() { done <- struct{}{} }()
+			reqCtx, cancel := context.WithTimeout(ctx, anchorHeaderTimeout)
+			defer cancel()
+			if lb, err := w.lightBlocks.LightBlock(reqCtx, req.height, req.peer); err == nil {
+				served[i] = lb
+			}
+		}()
+	}
+	for range requests {
+		<-done
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	for i, req := range requests {
+		lb := served[i]
+		if lb == nil || lb.SignedHeader == nil || lb.Header == nil || lb.Height != req.height {
+			refuse(refused, req.height, req.peer)
+			continue
+		}
+		fetched[req.height] = servedHeader{header: lb.Header, peer: req.peer}
+	}
+	if _, ok := fetched[top]; ok || (len(requests) > 0 && requests[0].height == top) {
+		return nil
+	}
+	if len(peers) > 0 {
+		w.logger.Error("no peer serves a header below the witness trust anchor, asking again; witnesses are validated meanwhile",
+			"height", top,
+			"anchor_height", anchorHeight,
+			"peers", len(peers),
+			"retry_in", w.retry)
+	}
+	delete(refused, top)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-w.clock.After(w.retry):
+		return nil
+	}
+}

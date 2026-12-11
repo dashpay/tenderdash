@@ -1,0 +1,282 @@
+package blocksync
+
+import (
+	"bytes"
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/jonboulle/clockwork"
+	"github.com/stretchr/testify/require"
+
+	"github.com/dashpay/tenderdash/abci/example/kvstore"
+	abci "github.com/dashpay/tenderdash/abci/types"
+	"github.com/dashpay/tenderdash/crypto"
+	sm "github.com/dashpay/tenderdash/internal/state"
+	"github.com/dashpay/tenderdash/internal/store"
+	"github.com/dashpay/tenderdash/internal/test/factory"
+	dbm "github.com/dashpay/tenderdash/libs/db"
+	"github.com/dashpay/tenderdash/libs/log"
+	"github.com/dashpay/tenderdash/types"
+)
+
+// fakeLightBlockFetcher serves, per peer, the light blocks it holds.
+type fakeLightBlockFetcher struct {
+	mtx      sync.Mutex
+	byPeer   map[types.NodeID]map[int64]*types.LightBlock
+	requests []lightBlockReq
+}
+
+type lightBlockReq struct {
+	peer   types.NodeID
+	height int64
+}
+
+func (f *fakeLightBlockFetcher) LightBlock(_ context.Context, height int64, peer types.NodeID) (*types.LightBlock, error) {
+	f.mtx.Lock()
+	defer f.mtx.Unlock()
+	f.requests = append(f.requests, lightBlockReq{peer: peer, height: height})
+	return f.byPeer[peer][height], nil
+}
+
+func (f *fakeLightBlockFetcher) requested(peer types.NodeID, height int64) bool {
+	f.mtx.Lock()
+	defer f.mtx.Unlock()
+	for _, r := range f.requests {
+		if r.peer == peer && r.height == height {
+			return true
+		}
+	}
+	return false
+}
+
+func (f *fakeLightBlockFetcher) count() int {
+	f.mtx.Lock()
+	defer f.mtx.Unlock()
+	return len(f.requests)
+}
+
+// buildAnchorTestChain returns the headers and complete block IDs of a chain
+// from initialHeight to tip, each header naming the block ID below it.
+func buildAnchorTestChain(t *testing.T, initialHeight, tip int64) (map[int64]*types.Header, map[int64]types.BlockID) {
+	t.Helper()
+	genDoc, _ := factory.RandGenesisDoc(1, factory.ConsensusParams())
+	genDoc.InitialHeight = initialHeight
+	state, err := sm.MakeGenesisState(genDoc)
+	require.NoError(t, err)
+	headers := map[int64]*types.Header{}
+	blockIDs := map[int64]types.BlockID{}
+	var lastBlockID types.BlockID
+	proposer := state.Validators.Validators[0]
+	for h := initialHeight; h <= tip; h++ {
+		block := state.MakeBlock(h, types.Txs{types.Tx("tx")}, types.NewCommit(h-1, 0, lastBlockID, nil, nil), nil,
+			proposer.ProTxHash, 0)
+		block.LastBlockID = lastBlockID
+		block.AppHash = make([]byte, crypto.DefaultAppHashSize)
+		block.Version.App = kvstore.ProtocolVersion
+		bid := block.BlockID(types.NewPartSetFromData(blockBytes(t, block), types.BlockPartSizeBytes))
+		headers[h] = &block.Header
+		blockIDs[h] = bid
+		lastBlockID = bid
+	}
+	return headers, blockIDs
+}
+
+func lightBlocks(headers map[int64]*types.Header) map[int64]*types.LightBlock {
+	out := make(map[int64]*types.LightBlock, len(headers))
+	for h, header := range headers {
+		out[h] = &types.LightBlock{SignedHeader: &types.SignedHeader{Header: header}}
+	}
+	return out
+}
+
+func newTestWalker(logger log.Logger, peers *InMemPeerStore, fetcher LightBlockFetcher) *anchorWalker {
+	return &anchorWalker{
+		logger:      logger,
+		clock:       clockwork.NewRealClock(),
+		peers:       peers,
+		lightBlocks: fetcher,
+		retry:       10 * time.Millisecond,
+		passed:      func() bool { return false },
+	}
+}
+
+func requireEstablished(t *testing.T, want map[int64]types.BlockID, low int64, ids []anchoredID, from, to int64) {
+	t.Helper()
+	require.Equal(t, from, low)
+	require.Len(t, ids, int(to-from+1))
+	for h := from; h <= to; h++ {
+		require.True(t, want[h].Equals(ids[h-low].blockID()), "height %d", h)
+	}
+}
+
+func TestAnchorWalkFromAnEmptyState(t *testing.T) {
+	for _, initialHeight := range []int64{1, 5} {
+		anchorHeight := initialHeight + 20
+		headers, blockIDs := buildAnchorTestChain(t, initialHeight, anchorHeight)
+		peers := NewInMemPeerStore(newPeerData("a", initialHeight, anchorHeight+1),
+			newPeerData("b", initialHeight, anchorHeight+1))
+		fetcher := &fakeLightBlockFetcher{byPeer: map[types.NodeID]map[int64]*types.LightBlock{
+			"a": lightBlocks(headers),
+			"b": lightBlocks(headers),
+		}}
+
+		low, ids, err := newTestWalker(log.NewNopLogger(), peers, fetcher).walk(context.Background(),
+			TrustAnchor{Height: anchorHeight, BlockID: blockIDs[anchorHeight]}, sm.State{InitialHeight: initialHeight})
+		require.NoError(t, err)
+		requireEstablished(t, blockIDs, low, ids, initialHeight, anchorHeight)
+	}
+}
+
+// From an empty state the walk ends at the initial height, whose header must
+// name no previous block.
+func TestAnchorWalkFromAnEmptyStateRefusesAPreviousBlockAtTheInitialHeight(t *testing.T) {
+	headers, blockIDs := buildAnchorTestChain(t, 1, 3)
+	peers := NewInMemPeerStore(newPeerData("a", 1, 4))
+	fetcher := &fakeLightBlockFetcher{byPeer: map[types.NodeID]map[int64]*types.LightBlock{"a": lightBlocks(headers)}}
+
+	// Initial height 2: its header names block 1.
+	_, _, err := newTestWalker(log.NewNopLogger(), peers, fetcher).walk(context.Background(),
+		TrustAnchor{Height: 3, BlockID: blockIDs[3]}, sm.State{InitialHeight: 2})
+	require.ErrorIs(t, err, errAnchorNotConnected)
+	require.ErrorContains(t, err, "initial height 2")
+}
+
+func TestAnchorWalkFromAnAppliedHeight(t *testing.T) {
+	headers, blockIDs := buildAnchorTestChain(t, 1, 6)
+	peers := NewInMemPeerStore(newPeerData("a", 1, 7))
+	fetcher := &fakeLightBlockFetcher{byPeer: map[types.NodeID]map[int64]*types.LightBlock{"a": lightBlocks(headers)}}
+	walker := newTestWalker(log.NewNopLogger(), peers, fetcher)
+	anchor := TrustAnchor{Height: 5, BlockID: blockIDs[5]}
+	state := sm.State{InitialHeight: 1, LastBlockHeight: 2, LastBlockID: blockIDs[2]}
+
+	low, ids, err := walker.walk(context.Background(), anchor, state)
+	require.NoError(t, err)
+	requireEstablished(t, blockIDs, low, ids, 3, 5)
+	require.False(t, fetcher.requested("a", 2), "the walk ends at the last applied height")
+
+	// The header above the last applied block must name its complete block ID,
+	// part-set header included.
+	other := blockIDs[2].Copy()
+	other.PartSetHeader.Total++
+	state.LastBlockID = other
+	_, _, err = walker.walk(context.Background(), anchor, state)
+	require.ErrorIs(t, err, errAnchorNotConnected)
+}
+
+// A header with the anchor's hash and another state ID shows the anchor is wrong.
+func TestAnchorWalkRefusesAnAnchorWithAnotherStateID(t *testing.T) {
+	headers, blockIDs := buildAnchorTestChain(t, 1, 2)
+	peers := NewInMemPeerStore(newPeerData("a", 1, 3))
+	fetcher := &fakeLightBlockFetcher{byPeer: map[types.NodeID]map[int64]*types.LightBlock{"a": lightBlocks(headers)}}
+	anchor := TrustAnchor{Height: 2, BlockID: blockIDs[2].Copy()}
+	anchor.BlockID.StateID[0] ^= 0xff
+
+	_, _, err := newTestWalker(log.NewNopLogger(), peers, fetcher).walk(context.Background(), anchor,
+		sm.State{InitialHeight: 1})
+	require.ErrorIs(t, err, errAnchorNotConnected)
+	require.ErrorContains(t, err, "state ID")
+}
+
+// A peer whose latest block is at the requested height is not asked for it; a
+// peer that serves another header, or none, is passed over for another.
+func TestAnchorWalkAsksAnotherPeer(t *testing.T) {
+	headers, blockIDs := buildAnchorTestChain(t, 1, 4)
+	forged, _ := buildAnchorTestChain(t, 1, 4)
+	forged[4].AppHash = bytes.Repeat([]byte{0xaa}, crypto.DefaultAppHashSize)
+	peers := NewInMemPeerStore(
+		newPeerData("at anchor", 1, 4),
+		newPeerData("forging", 1, 5),
+		newPeerData("missing", 1, 5),
+		newPeerData("good", 1, 5),
+	)
+	fetcher := &fakeLightBlockFetcher{byPeer: map[types.NodeID]map[int64]*types.LightBlock{
+		"at anchor": lightBlocks(headers),
+		"forging":   lightBlocks(forged),
+		"good":      lightBlocks(headers),
+	}}
+
+	low, ids, err := newTestWalker(log.NewNopLogger(), peers, fetcher).walk(context.Background(),
+		TrustAnchor{Height: 4, BlockID: blockIDs[4]}, sm.State{InitialHeight: 1})
+	require.NoError(t, err)
+	requireEstablished(t, blockIDs, low, ids, 1, 4)
+	require.False(t, fetcher.requested("at anchor", 4))
+}
+
+// While no peer serves the anchor's header the walk reports it and asks again;
+// it ends once block sync passes the anchor's height.
+func TestAnchorWalkKeepsAskingWhileNoPeerServesTheAnchor(t *testing.T) {
+	headers, blockIDs := buildAnchorTestChain(t, 1, 3)
+	peers := NewInMemPeerStore(newPeerData("a", 1, 4))
+	fetcher := &fakeLightBlockFetcher{byPeer: map[types.NodeID]map[int64]*types.LightBlock{"a": lightBlocks(headers)}}
+	anchor := TrustAnchor{Height: 3, BlockID: blockIDs[3].Copy()}
+	anchor.BlockID.Hash[0] ^= 0xff
+	var logs bytes.Buffer
+	logger, err := log.NewLogger(log.LogLevelError, &logs)
+	require.NoError(t, err)
+	walker := newTestWalker(logger, peers, fetcher)
+	walker.passed = func() bool { return fetcher.count() >= 3 }
+
+	_, _, err = walker.walk(context.Background(), anchor, sm.State{InitialHeight: 1})
+	require.ErrorIs(t, err, errAnchorPassed)
+	require.Contains(t, logs.String(), "no peer serves a header below the witness trust anchor")
+}
+
+func TestHeldAnchorMismatch(t *testing.T) {
+	ctx := context.Background()
+	genDoc, privVals := factory.RandGenesisDoc(1, factory.ConsensusParams())
+	state, err := sm.MakeGenesisState(genDoc)
+	require.NoError(t, err)
+	bs := store.NewBlockStore(dbm.NewMemDB())
+	blockIDs := map[int64]types.BlockID{}
+	lastCommit := types.NewCommit(0, 0, types.BlockID{}, nil, nil)
+	for h := int64(1); h <= 3; h++ {
+		proposer := state.GetProposerFromState(h, 0)
+		block := state.MakeBlock(h, types.Txs{types.Tx("tx")}, lastCommit, nil, proposer.ProTxHash, 0)
+		block.AppHash = make([]byte, crypto.DefaultAppHashSize)
+		block.ResultsHash, err = abci.TxResultsHash(factory.ExecTxResults(block.Txs))
+		require.NoError(t, err)
+		block.Version.App = kvstore.ProtocolVersion
+		parts := types.NewPartSetFromData(blockBytes(t, block), types.BlockPartSizeBytes)
+		bid, commit := commitBlock(ctx, t, state, privVals[0], block, parts)
+		bs.SaveBlock(block, parts, commit)
+		blockIDs[h] = bid
+		state.LastBlockHeight = h
+		state.LastBlockID = bid
+		lastCommit = commit
+	}
+	otherPartSet := func(id types.BlockID) types.BlockID {
+		id = id.Copy()
+		id.PartSetHeader.Total++
+		return id
+	}
+	noLastBlockID := state
+	noLastBlockID.LastBlockID = types.BlockID{}
+
+	testCases := []struct {
+		name     string
+		state    sm.State
+		store    sm.BlockStore
+		anchor   TrustAnchor
+		mismatch bool
+	}{
+		{"at the last height, equal", state, bs, TrustAnchor{3, blockIDs[3]}, false},
+		{"at the last height, another part-set header", state, bs, TrustAnchor{3, otherPartSet(blockIDs[3])}, true},
+		{"below the last height, equal", state, bs, TrustAnchor{1, blockIDs[1]}, false},
+		{"below the last height, another part-set header", state, bs, TrustAnchor{1, otherPartSet(blockIDs[1])}, true},
+		{"below the last height, block not held", state, store.NewBlockStore(dbm.NewMemDB()),
+			TrustAnchor{1, otherPartSet(blockIDs[1])}, false},
+		{"at the last height, no last block ID", noLastBlockID, bs, TrustAnchor{3, otherPartSet(blockIDs[3])}, false},
+	}
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := heldAnchorMismatch(tc.state, tc.store, tc.anchor)
+			if tc.mismatch {
+				require.ErrorContains(t, err, "witness trust anchor at height")
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
+}
