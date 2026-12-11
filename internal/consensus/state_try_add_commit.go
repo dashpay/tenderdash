@@ -219,6 +219,20 @@ func CommitVerifyFailureReason(err error) string {
 	}
 }
 
+// mismatchedBlockIDField names the field of blockID that block disagrees with,
+// the part set header aside: "hash" or "state ID". When both agree it returns
+// "part set", the only field left.
+func mismatchedBlockIDField(block *types.Block, blockID types.BlockID) string {
+	switch {
+	case !bytes.Equal(block.Hash(), blockID.Hash):
+		return "hash"
+	case !blockID.StateID.Equal(block.Header.StateID().Hash()):
+		return "state ID"
+	default:
+		return "part set"
+	}
+}
+
 // verifyCommitBlock checks that commit.BlockID describes the block this round
 // holds. A BlockID has three fields and each is asked separately, so an operator
 // is told which one disagreed; a single combined comparison would report only

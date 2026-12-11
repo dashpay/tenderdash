@@ -430,6 +430,13 @@ func (c *Client) Block(ctx context.Context, height *int64) (*coretypes.ResultBlo
 		return nil, fmt.Errorf("blockID %v does not match with trusted blockID %v",
 			res.BlockID, l.Commit.BlockID)
 	}
+	// The advertised BlockID is the primary's word; the returned block must
+	// itself reproduce the trusted one, parts included (the chain lock sits
+	// outside the header).
+	if !res.Block.IsIdentifiedBy(nil, l.Commit.BlockID) {
+		return nil, fmt.Errorf("block %X does not reproduce the trusted blockID %v",
+			res.Block.Hash(), l.Commit.BlockID)
+	}
 
 	return res, nil
 }
@@ -467,6 +474,13 @@ func (c *Client) BlockByHash(ctx context.Context, hash tmbytes.HexBytes) (*coret
 	if !res.BlockID.Equals(l.Commit.BlockID) {
 		return nil, fmt.Errorf("blockID %v does not match with trusted blockID %v",
 			res.BlockID, l.Commit.BlockID)
+	}
+	// The advertised BlockID is the primary's word; the returned block must
+	// itself reproduce the trusted one, parts included (the chain lock sits
+	// outside the header).
+	if !res.Block.IsIdentifiedBy(nil, l.Commit.BlockID) {
+		return nil, fmt.Errorf("block %X does not reproduce the trusted blockID %v",
+			res.Block.Hash(), l.Commit.BlockID)
 	}
 
 	return res, nil

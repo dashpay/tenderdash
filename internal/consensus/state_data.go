@@ -531,7 +531,8 @@ func (s *StateData) readyToApplyCommit(
 	if s.ProposalBlock != nil && s.ProposalBlockParts.IsComplete() &&
 		s.ProposalBlockParts.HasHeader(commit.BlockID.PartSetHeader) &&
 		!s.ProposalBlockHasID(commit.BlockID) {
-		return false, errors.New("cannot accept commit; retained block does not match the commit BlockID")
+		return false, fmt.Errorf("cannot accept commit; retained block %s does not match the commit BlockID",
+			mismatchedBlockIDField(s.ProposalBlock, commit.BlockID))
 	}
 
 	if ignoreProposalBlock {
@@ -767,7 +768,7 @@ func (s *StateData) isValidForPrevote() error {
 
 	// if this block was not validated yet, we check if it's timely; only the
 	// complete BlockID tells the valid block apart from one sharing its hash
-	if !s.ValidBlockHasID(s.ProposalBlock.BlockID(s.ProposalBlockParts)) {
+	if s.ValidBlock == nil || !s.ValidBlockHasID(s.ProposalBlock.BlockID(s.ProposalBlockParts)) {
 		if err := s.proposalIsTimely(); err != nil {
 			return err
 		}
