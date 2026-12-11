@@ -21,6 +21,7 @@ import (
 	"github.com/dashpay/tenderdash/crypto/ed25519"
 	"github.com/dashpay/tenderdash/crypto/secp256k1"
 	"github.com/dashpay/tenderdash/dash/llmq"
+	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	rpchttp "github.com/dashpay/tenderdash/rpc/client/http"
 	"github.com/dashpay/tenderdash/types"
 )
@@ -535,6 +536,14 @@ func (t Testnet) Validate() error {
 	}
 	if t.WitnessRetention < 0 {
 		return fmt.Errorf("witness_retention must not be negative, got %d", t.WitnessRetention)
+	}
+	activatesV3 := t.InitialConsensusVersion >= int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+	for _, version := range t.ConsensusVersionUpdates {
+		activatesV3 = activatesV3 || version >= int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+	}
+	if activatesV3 && (t.MaxWitnessBytes <= 0 || t.WitnessRetention <= 0) {
+		return fmt.Errorf("consensus version 3 needs max_witness_bytes and witness_retention above 0, got %d and %d",
+			t.MaxWitnessBytes, t.WitnessRetention)
 	}
 	switch t.WitnessMode {
 	case "", "allow", "reject":
