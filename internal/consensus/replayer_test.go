@@ -412,7 +412,6 @@ func TestBlockReplayerReplayAcrossSameQuorumValsetShrink(t *testing.T) {
 	genDoc, privVals := factory.RandGenesisDoc(nVals, params)
 	genesis, err := sm.MakeGenesisState(genDoc)
 	require.NoError(t, err)
-	genesis.Version.Consensus.App = kvstore.ProtocolVersion
 
 	removed := genesis.Validators.Validators[nVals-1]
 	tpkProto := tmtypes.TM2PB.ValidatorUpdates(genesis.Validators).ThresholdPublicKey
