@@ -215,8 +215,7 @@ func (genDoc *GenesisDoc) ValidateAndComplete() error {
 	genDoc.ConsensusParams.Complete()
 
 	// A genesis at consensus version 3 or later names the liveness pair, so
-	// InitChain carries every duration. Checked before the version range, so the
-	// rule stays testable while this binary rejects version 3.
+	// InitChain carries every duration.
 	cp := genDoc.ConsensusParams
 	if cp.Version.ConsensusVersion >= int32(tmproto.VersionParams_CONSENSUS_VERSION_3) &&
 		(cp.Timeout.ProposerHeartbeat == 0 || cp.Timeout.ProposerSilence == 0) {
