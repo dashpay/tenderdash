@@ -1457,3 +1457,27 @@ func TestWitnessArchivePeersArePersistentPeers(t *testing.T) {
 	_, err = witnessArchivePeerIDs(cfg.P2P)
 	require.Error(t, err)
 }
+
+// The witness trust anchor reaches block sync only when configured; a malformed
+// one stops the node from being built.
+func TestWitnessTrustAnchorOptions(t *testing.T) {
+	cfg := config.TestConfig()
+	opts, err := witnessTrustAnchorOptions(cfg.WitnessTrustAnchor, nil)
+	require.NoError(t, err)
+	require.Empty(t, opts)
+
+	cfg.WitnessTrustAnchor = &config.WitnessTrustAnchorConfig{
+		Height:     10,
+		Hash:       strings.Repeat("01", 32),
+		PartsTotal: 1,
+		PartsHash:  strings.Repeat("02", 32),
+		StateID:    strings.Repeat("03", 32),
+	}
+	opts, err = witnessTrustAnchorOptions(cfg.WitnessTrustAnchor, nil)
+	require.NoError(t, err)
+	require.Len(t, opts, 1)
+
+	cfg.WitnessTrustAnchor.PartsHash = ""
+	_, err = witnessTrustAnchorOptions(cfg.WitnessTrustAnchor, nil)
+	require.ErrorContains(t, err, "witness-trust-anchor")
+}

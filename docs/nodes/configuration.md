@@ -516,6 +516,21 @@ max-open-connections = 3
 
 # Instrumentation namespace
 namespace = "tendermint"
+
+#######################################################
+###      Witness Trust Anchor Configuration         ###
+#######################################################
+[witness-trust-anchor]
+
+# Optional height and complete BlockID (including part-set header and state ID)
+# of a block whose witnesses, and those of its proven ancestors, block sync may
+# omit. Leave all fields unset (the default) to validate every witness.
+# Releases ship no anchor.
+height = 0
+hash = ""
+parts-total = 0
+parts-hash = ""
+state-id = ""
 ```
 
 ## Empty blocks
@@ -542,6 +557,27 @@ after executing H. An application hash change does not require an additional
 See the canonical [empty-block rules](../../spec/consensus/consensus-alternative-flows.md#mempool-and-empty-blocks),
 [execution order](../../spec/consensus/consensus-happy-path.md#9-commit-and-apply)
 and [timeout parameters](../../spec/consensus/consensus.md#timeouts-and-consensus-parameters).
+
+## Witness trust anchor
+
+The `[witness-trust-anchor]` section is an optional operator shortcut for
+block sync on a chain that uses segregated witnesses. It names a block by its
+`height` and its complete block ID: `hash`, `parts-total`, `parts-hash` and
+`state-id`, as hex. No anchor is set by default, and none is shipped.
+
+With an anchor above its last applied height, block sync fetches the headers
+from the anchor down to that height on the light block channel and checks that
+each header hashes to the block ID named by the header above it, and that they
+lead to the node's last block. It then processes the anchor block and those
+ancestors with their witnesses omitted, without requesting their sidecars, and
+records them with the witness status `omitted`. Blocks above the anchor, and
+every block consensus processes, are validated with their witnesses. Block sync
+does not hand over to consensus below the anchor's height.
+
+An anchor that cannot be connected to the node's chain is reported as an error
+and ignored. A node already at or above the anchor's height reports an anchor
+that differs from the block it holds at that height. See
+`spec/core/segregated-witness.md` ("Block sync", added by #1673).
 
 ## P2P settings
 
