@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -71,8 +72,10 @@ func NewApplication(cfg kvstore.Config, opts ...kvstore.OptFunc) (*Application, 
 		}
 		var params types1.ConsensusParams
 		if ver >= int32(types1.VersionParams_CONSENSUS_VERSION_3) {
-			full := *types.DefaultConsensusParams()
-			full.Validator.PubKeyTypes = append(full.Validator.PubKeyTypes, types.ABCIPubKeyTypeBLS12381)
+			full, err := genesisConsensusParams(cfg.GenesisConsensusParams)
+			if err != nil {
+				return nil, fmt.Errorf("consensus_version_updates: height %s: %w", h, err)
+			}
 			full.Version.ConsensusVersion = ver
 			full.Timeout.ProposerHeartbeat = 2 * time.Second
 			full.Timeout.ProposerSilence = 9 * time.Second
@@ -90,6 +93,23 @@ func NewApplication(cfg kvstore.Config, opts ...kvstore.OptFunc) (*Application, 
 	}
 
 	return &app, nil
+}
+
+// genesisConsensusParams decodes the genesis_consensus_params setting: a complete
+// version-3 update built from it changes no parameter that activation does not need.
+func genesisConsensusParams(encoded string) (types.ConsensusParams, error) {
+	if encoded == "" {
+		return types.ConsensusParams{}, errors.New("a version-3 update needs genesis_consensus_params")
+	}
+	bz, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return types.ConsensusParams{}, fmt.Errorf("genesis_consensus_params: %w", err)
+	}
+	var pb types1.ConsensusParams
+	if err := pb.Unmarshal(bz); err != nil {
+		return types.ConsensusParams{}, fmt.Errorf("genesis_consensus_params: %w", err)
+	}
+	return types.ConsensusParamsFromProto(pb), nil
 }
 
 // CheckTx rejects transactions carrying non-empty witnesses when witness_mode is "reject".

@@ -236,9 +236,27 @@ func TestPrepareProposalKeepsWitnesses(t *testing.T) {
 	assert.Equal(t, witness, resp.TxRecords[1].Witness)
 }
 
+// genesisParamsConfig returns the genesis_consensus_params value of a CONSENSUS_VERSION_2
+// genesis with non-default evidence and block limits, as the runner writes it.
+func genesisParamsConfig(t *testing.T) (types.ConsensusParams, string) {
+	genesis := *types.DefaultConsensusParams()
+	genesis.Validator.PubKeyTypes = append(genesis.Validator.PubKeyTypes, types.ABCIPubKeyTypeBLS12381)
+	genesis.Version.ConsensusVersion = 2
+	genesis.Evidence.MaxAgeNumBlocks = 7
+	genesis.Evidence.MaxAgeDuration = 500 * time.Millisecond
+	genesis.Evidence.MaxBytes = 52428
+	genesis.Block.MaxBytes = 262144
+	pb := genesis.ToProto()
+	bz, err := pb.Marshal()
+	require.NoError(t, err)
+	return genesis, base64.StdEncoding.EncodeToString(bz)
+}
+
 func TestConsensusVersion3UpdateIsComplete(t *testing.T) {
+	genesis, encoded := genesisParamsConfig(t)
 	cfg := kvstore.DefaultConfig(t.TempDir())
 	cfg.ConsensusVersionUpdates = map[string]int32{"1": 3}
+	cfg.GenesisConsensusParams = encoded
 	cfg.MaxWitnessBytes = 1048576
 	cfg.WitnessRetention = 5
 	app, err := NewApplication(cfg)
@@ -258,11 +276,20 @@ func TestConsensusVersion3UpdateIsComplete(t *testing.T) {
 	assert.EqualValues(t, 1048576, resp.ConsensusParamUpdates.Block.MaxWitnessBytes)
 	assert.EqualValues(t, 5, resp.ConsensusParamUpdates.Block.WitnessRetention)
 
-	base := types.DefaultConsensusParams()
-	base.Version.ConsensusVersion = 2
-	merged := base.UpdateConsensusParams(resp.ConsensusParamUpdates)
+	merged := genesis.UpdateConsensusParams(resp.ConsensusParamUpdates)
 	require.NoError(t, merged.ValidateConsensusParams())
-	require.NoError(t, base.ValidateUpdate(merged))
+	require.NoError(t, genesis.ValidateUpdate(merged))
+	// Activation changes only the version, the durations and the witness fields.
+	assert.Equal(t, genesis.Evidence, merged.Evidence)
+	assert.Equal(t, genesis.Block.MaxBytes, merged.Block.MaxBytes)
+	assert.Equal(t, genesis.Validator, merged.Validator)
+}
+
+func TestConsensusVersion3UpdateRequiresGenesisParams(t *testing.T) {
+	cfg := kvstore.DefaultConfig(t.TempDir())
+	cfg.ConsensusVersionUpdates = map[string]int32{"1": 3}
+	_, err := NewApplication(cfg)
+	require.ErrorContains(t, err, "genesis_consensus_params")
 }
 
 func TestWitnessRejectMode(t *testing.T) {

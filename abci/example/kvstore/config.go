@@ -77,10 +77,12 @@ type Config struct {
 	InitAppInitialCoreHeight uint32            `toml:"init_app_core_chain_locked_height"`
 	// ConsensusVersionUpdates is a map of heights to consensus version ; ONLY SUPPORTED BY e2e.Application
 	ConsensusVersionUpdates map[string]int32 `toml:"consensus_version_updates"`
+	// GenesisConsensusParams (base64 protobuf ConsensusParams of the genesis),
 	// MaxWitnessBytes and WitnessRetention are used by e2e.Application when
 	// building a complete CONSENSUS_VERSION_3 parameter update.
-	MaxWitnessBytes  int64 `toml:"max_witness_bytes"`
-	WitnessRetention int64 `toml:"witness_retention"`
+	GenesisConsensusParams string `toml:"genesis_consensus_params"`
+	MaxWitnessBytes        int64  `toml:"max_witness_bytes"`
+	WitnessRetention       int64  `toml:"witness_retention"`
 	// WitnessMode controls whether e2e.Application accepts ("allow" or "") or
 	// explicitly rejects ("reject") non-empty witnesses.
 	WitnessMode string `toml:"witness_mode"`
