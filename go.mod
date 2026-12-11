@@ -1,6 +1,6 @@
 module github.com/dashpay/tenderdash
 
-go 1.27.4
+go 1.27.5
 
 // Disable MPTCP listeners to block the known CVE-2026-98432 exploit path.
 godebug multipathtcp=0
@@ -324,9 +324,9 @@ require (
 	github.com/tendermint/go-amino v0.16.0
 	github.com/tyler-smith/go-bip39 v1.1.0
 	github.com/vektra/mockery/v2 v2.53.5
-	golang.org/x/crypto v0.59.0
+	golang.org/x/crypto v0.60.0
 	golang.org/x/exp v0.0.0-20261014143641-f0251eb4aa3e
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	golang.org/x/sync v0.25.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/term v0.48.0
