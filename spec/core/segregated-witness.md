@@ -274,7 +274,7 @@ and `H`; the Tenderdash side of the commitment calls them `H-1` and `H`.
   that way, which is one more reason to upgrade every node first.
 - An update that lowers the consensus version is invalid at every height, as
   the DIP [dashpay/dips#207](https://github.com/dashpay/dips/pull/207) ("Consensus version and the hash rule") requires, so a chain never
-  leaves version 3 for a lower one. A node that syncs a chain with a decrease in
+  leaves version 3 for a lower one. A node that replays a chain with a decrease in
   its history rejects that block under this rule, so such a chain can be
   upgraded only if its consensus version history never decreases. `max_witness_bytes` may be set back to `0`;
   this forbids witnesses in new blocks and changes nothing about stored ones.
@@ -583,7 +583,9 @@ this Tenderdash at the handshake. The application version is no longer a
 consensus parameter: the application determines its initial protocol version
 itself in `InitChain`, so an application that took it from the parameters must
 make that migration before Tenderdash is upgraded. Both are deployment
-prerequisites. `P2PProtocol` and `BlockProtocol` keep their values.
+prerequisites for Dash Platform; a generic application also needs the
+[upgrading notes](../../UPGRADING.md), since `RequestPrepareProposal.version.app`
+is always 0. `P2PProtocol` and `BlockProtocol` keep their values.
 `witnesses_omitted` is an assertion by Tenderdash on its own application
 connection; it is not a proof.
 
@@ -773,9 +775,9 @@ match is rejected, and compare the complete responses and the vote extensions.
   that is not well formed under the new parameters, in the update after the
   commit. A refusal by a `CheckTx` that started before the clear changes
   nothing in the cache. More generally, a `CheckTx` that does not end with an
-  accepted result (a refusal, a cancellation or a transport error) removes only
-  the cache entry that its own call made, never one made by another call, such
-  as the entry of a copy that arrived after the clear. An entry made while `ENVELOPE_MARKER` had no meaning
+  accepted result (a refusal, a cancellation or a transport error) removes or
+  changes no cache entry made after the cache was cleared, such as the entry of
+  a copy that arrived after the clear. An entry made while `ENVELOPE_MARKER` had no meaning
   then cannot block the matching pair. Held pairs keep their uniqueness
   through the check at install.
 - When a block is committed, its transactions are removed from the mempool by
@@ -1173,8 +1175,8 @@ the mempool's cache, so a committed transaction is answered as committed:
 A malformed pair gets none of these answers: it is refused with `TxMalformed`.
 A well-formed pair whose `TxID` is known as committed is answered with
 `TxAlreadyCommitted` even when the parameters now in force would refuse it.
-The install guard that exists today (#1691) drops a transaction committed
-while it was checked, and the caller then receives the ordinary `CheckTx`
+The install guard of [#1691](https://github.com/dashpay/tenderdash/pull/1691)
+drops a transaction committed while it was checked, and the caller then receives the ordinary `CheckTx`
 result. This specification requires more: the install reports a typed outcome
 and the commit height to the RPC caller. So a pair that `CheckTx` accepted and
 that the check at install then drops as a duplicate is answered with
