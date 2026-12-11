@@ -259,7 +259,6 @@ func TestVotingPowerThresholdUpdateWithUnchangedMembers(t *testing.T) {
 // duration on its own and is rejected when it sets either to 0; below 3 it sets
 // the pair from the update alone and a 0 means the derived value.
 func TestProposerLivenessPairUpdate(t *testing.T) {
-	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	dur := func(d time.Duration) *time.Duration { return &d }
 	const heartbeat, silence = 2 * time.Second, 10 * time.Second
 

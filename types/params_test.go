@@ -1023,7 +1023,6 @@ func TestConsensusParamsUpdateVotingPowerThreshold(t *testing.T) {
 // ValidateUpdate rejects. Below 3 an update naming either sets the pair from
 // the update alone, so the other is derived again, as history was built.
 func TestConsensusParamsUpdateProposerLivenessPair(t *testing.T) {
-	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	dur := func(d time.Duration) *time.Duration { return &d }
 	v3 := &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_CONSENSUS_VERSION_3}
 	const heartbeat, silence = 2 * time.Second, 10 * time.Second
