@@ -16,8 +16,7 @@ import (
 //  3. with mismatched witnesses of the same count.
 //
 // It verifies that (1) and (2) produce byte-identical ProcessProposal and
-// ExtendVote responses (ADR-D002 D9) and that (3) does not diverge silently
-// when witnesses are checked.
+// ExtendVote responses (ADR-D002 D9) and that (3) is rejected.
 func VerifyWitnessOmissionDeterminism(
 	ctx context.Context,
 	newApp func() (abci.Application, error),
@@ -72,8 +71,8 @@ func VerifyWitnessOmissionDeterminism(
 		if err != nil {
 			return fmt.Errorf("mismatched-witness ProcessProposal failed: %w", err)
 		}
-		if mismatchedResp.Status == abci.ResponseProcessProposal_ACCEPT && !proto.Equal(withWitnessResp, mismatchedResp) {
-			return fmt.Errorf("ProcessProposal accepted mismatched witnesses with a divergent response")
+		if mismatchedResp.Status != abci.ResponseProcessProposal_REJECT {
+			return fmt.Errorf("ProcessProposal did not reject mismatched witnesses: %v", mismatchedResp.Status)
 		}
 	}
 
