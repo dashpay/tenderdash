@@ -141,7 +141,6 @@ func TestEvidenceModeConsensusUpdates(t *testing.T) {
 // An update never lowers the consensus version; a present version group with 0
 // counts as lowering it.
 func TestConsensusVersionNeverDecreases(t *testing.T) {
-	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	for _, source := range []string{PrepareProposalSource, ProcessProposalSource} {
 		for _, tc := range []struct {
 			name    string
@@ -185,7 +184,6 @@ func TestConsensusVersionNeverDecreases(t *testing.T) {
 // threshold to the quorum default, and a positive value replaces it. Below 3 a
 // present validator group without a threshold clears the parameter as before.
 func TestVotingPowerThresholdUpdateWithUnchangedMembers(t *testing.T) {
-	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	const override, replacement uint64 = 450, 500
 	ptr := func(v uint64) *uint64 { return &v }
 	threshold := func(v uint64) *tmproto.ValidatorParams_VotingPowerThreshold {
@@ -366,7 +364,6 @@ func completeVersion3Update(params types.ConsensusParams) *tmproto.ConsensusPara
 // params it is merged into cannot fill a gap. Once at version 3, partial updates
 // merge as before.
 func TestConsensusVersion3ActivationRequiresCompleteUpdate(t *testing.T) {
-	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	const incomplete = "must name every parameter group and duration"
 	for _, source := range []string{InitChainSource, PrepareProposalSource, ProcessProposalSource} {
 		for _, tc := range []struct {

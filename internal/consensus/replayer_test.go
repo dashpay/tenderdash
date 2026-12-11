@@ -546,7 +546,6 @@ func initChainState(t *testing.T, params tmtypes.ConsensusParams, update *tmprot
 // itself. A complete genesis at version 3 starts a chain committed by the full
 // hash; a response to it is an ordinary update.
 func TestInitChainConsensusParams(t *testing.T) {
-	tmtypes.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	const (
 		decrease   = "consensus version must not decrease"
 		incomplete = "must name every parameter group and duration"
@@ -625,7 +624,6 @@ func TestInitChainConsensusParams(t *testing.T) {
 // Replay into a fresh application, starting before, at or after H, reproduces
 // the original state, though blocks before H returned version groups below 3.
 func TestBlockReplayerReplayAcrossVersion3Activation(t *testing.T) {
-	tmtypes.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	ctx := t.Context()
 	const (
 		chainSize   = 6

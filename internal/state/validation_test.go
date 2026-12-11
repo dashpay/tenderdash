@@ -528,7 +528,6 @@ func legacyConsensusHash(t *testing.T, params types.ConsensusParams) []byte {
 // legacy current hash and the full next hash, and blocks from then on carry
 // full hashes. A version without a hash rule fails validation.
 func TestValidateBlockConsensusHashesAcrossVersion3(t *testing.T) {
-	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	ctx := context.Background()
 	wrongHash := crypto.Checksum([]byte("this hash is wrong"))
 	lastCommit := types.NewCommit(0, 0, types.BlockID{}, nil, nil)

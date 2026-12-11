@@ -26,7 +26,6 @@ import (
 // The parameter guard still refuses MaxWitnessBytes > 0 in an update, so the
 // witness parameters are set on both nodes' state after the activating block.
 func TestReplayAcrossVersion3ActivationWithSidecars(t *testing.T) {
-	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	ctx := t.Context()
 	const (
 		chainSize   = 6

@@ -129,7 +129,6 @@ func (a *recordingApp) requests() []*abci.RequestProcessProposal {
 // envelope to every block it builds, and the second validator proposes round 1.
 func newWitnessNode(ctx context.Context, t *testing.T, validators int) (*State, []*validatorStub, *recordingApp, sm.State) {
 	t.Helper()
-	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	kv, err := kvstore.NewMemoryApp(kvstore.WithPrepareTxsFunc(prepareWithEnvelope(testWitnessSize)),
 		kvstore.WithDuplicateRequestDetection(false))
 	require.NoError(t, err)

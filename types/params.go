@@ -5,10 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strconv"
 	"strings"
-	"sync/atomic"
-	"testing"
 	"time"
 
 	"github.com/dashpay/tenderdash/crypto/bls12381"
@@ -88,42 +85,15 @@ type VersionParams struct {
 }
 
 // MaxConsensusVersion is the highest consensus version this binary implements.
-const MaxConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_2)
-
-// maxConsensusVersionForTesting, when above MaxConsensusVersion, is the highest
-// consensus version validation accepts. Only SetMaxConsensusVersionForTesting
-// sets it, and only in a test binary.
-var maxConsensusVersionForTesting atomic.Int32
-
-func maxConsensusVersion() int32 {
-	return max(MaxConsensusVersion, maxConsensusVersionForTesting.Load())
-}
+const MaxConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
 
 // ValidateSupported reports an error if the consensus version is outside the
 // range this binary implements.
 func (v VersionParams) ValidateSupported() error {
-	if maxV := maxConsensusVersion(); v.ConsensusVersion < 0 || v.ConsensusVersion > maxV {
-		return fmt.Errorf("consensus version %d is not supported; this binary implements 0 to %d", v.ConsensusVersion, maxV)
+	if v.ConsensusVersion < 0 || v.ConsensusVersion > MaxConsensusVersion {
+		return fmt.Errorf("consensus version %d is not supported; this binary implements 0 to %d", v.ConsensusVersion, MaxConsensusVersion)
 	}
 	return nil
-}
-
-// SetMaxConsensusVersionForTesting makes validation accept consensus versions up
-// to v, a defined version above MaxConsensusVersion, until tb ends, so tests can
-// exercise a version this binary does not release yet. It panics outside a test
-// binary, and in a parallel test, as the limit is global.
-func SetMaxConsensusVersionForTesting(tb testing.TB, v int32) {
-	if !testing.Testing() {
-		panic("SetMaxConsensusVersionForTesting should only be used in tests")
-	}
-	tb.Helper()
-	if _, ok := tmproto.VersionParams_ConsensusVersion_name[v]; !ok || v <= MaxConsensusVersion {
-		tb.Fatalf("consensus version %d is not a defined version above %d", v, MaxConsensusVersion)
-	}
-	// Setenv refuses parallel tests; nothing reads the variable.
-	tb.Setenv("TENDERDASH_MAX_CONSENSUS_VERSION_FOR_TESTING", strconv.Itoa(int(v)))
-	prev := maxConsensusVersionForTesting.Swap(v)
-	tb.Cleanup(func() { maxConsensusVersionForTesting.Store(prev) })
 }
 
 // FullCommitmentEnabled reports whether the parameters are FULL, which
@@ -506,8 +476,8 @@ func (params ConsensusParams) ValidateConsensusParams() error {
 			tp.ProposerSilence, tp.ProposerHeartbeat)
 	}
 
-	if v, maxV := params.Version.ConsensusVersion, maxConsensusVersion(); v < 0 || v > maxV {
-		return fmt.Errorf("unknown consensus version %d; this binary implements 0 to %d", v, maxV)
+	if v := params.Version.ConsensusVersion; v < 0 || v > MaxConsensusVersion {
+		return fmt.Errorf("unknown consensus version %d; this binary implements 0 to %d", v, MaxConsensusVersion)
 	}
 
 	if len(params.Validator.PubKeyTypes) == 0 {

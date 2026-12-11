@@ -21,9 +21,7 @@ func TestConsensusParamsValidatedVersionsHaveHashRule(t *testing.T) {
 	for v := range tmproto.VersionParams_ConsensusVersion_name {
 		maxDefined = max(maxDefined, v)
 	}
-	if maxDefined > MaxConsensusVersion {
-		SetMaxConsensusVersionForTesting(t, maxDefined)
-	}
+	require.Equal(t, maxDefined, MaxConsensusVersion, "MaxConsensusVersion should match highest defined version")
 
 	accepted := 0
 	for v := int32(-1); v <= maxDefined+1; v++ {

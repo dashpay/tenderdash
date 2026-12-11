@@ -14,11 +14,9 @@ import (
 
 // Every consensus version that consensus params validation accepts has a
 // proposer selector, and the first version past that range has none, so the
-// validator and the selector cannot drift apart. Version 3 has a selector
-// before its release, so the range is checked with it enabled.
+// validator and the selector cannot drift apart.
 func TestNewProposerSelectorCoversValidatedVersions(t *testing.T) {
-	maxVersion := int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
-	types.SetMaxConsensusVersionForTesting(t, maxVersion)
+	maxVersion := types.MaxConsensusVersion
 	vset, _ := types.RandValidatorSet(4)
 	for v := int32(-1); v <= maxVersion+1; v++ {
 		t.Run(strconv.Itoa(int(v)), func(t *testing.T) {

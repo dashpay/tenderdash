@@ -693,7 +693,8 @@ func TestConsensusParamsValidationConsensusVersion(t *testing.T) {
 		{version: int32(tmproto.VersionParams_CONSENSUS_VERSION_0), valid: true},
 		{version: int32(tmproto.VersionParams_CONSENSUS_VERSION_1), valid: true},
 		{version: int32(tmproto.VersionParams_CONSENSUS_VERSION_2), valid: true},
-		{version: int32(tmproto.VersionParams_CONSENSUS_VERSION_2) + 1, valid: false},
+		{version: int32(tmproto.VersionParams_CONSENSUS_VERSION_3), valid: true},
+		{version: int32(tmproto.VersionParams_CONSENSUS_VERSION_3) + 1, valid: false},
 		{version: math.MaxInt32, valid: false},
 	} {
 		t.Run(strconv.Itoa(int(tc.version)), func(t *testing.T) {
@@ -709,29 +710,9 @@ func TestConsensusParamsValidationConsensusVersion(t *testing.T) {
 	}
 }
 
-// The test-only override admits a defined version above MaxConsensusVersion for
-// the rest of the test and restores the production limit afterwards.
-func TestSetMaxConsensusVersionForTesting(t *testing.T) {
-	v3 := int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
-	params := DefaultConsensusParams()
-	params.Version.ConsensusVersion = v3
-	require.ErrorContains(t, params.ValidateConsensusParams(), "unknown consensus version 3")
-
-	t.Run("override", func(t *testing.T) {
-		SetMaxConsensusVersionForTesting(t, v3)
-		assert.NoError(t, params.ValidateConsensusParams())
-		params.Version.ConsensusVersion = v3 + 1
-		assert.ErrorContains(t, params.ValidateConsensusParams(), "unknown consensus version 4")
-		params.Version.ConsensusVersion = v3
-	})
-
-	assert.ErrorContains(t, params.ValidateConsensusParams(), "unknown consensus version 3")
-}
-
 // A consensus version never decreases: a present version group with 0 is a
 // decrease, because protobuf cannot tell it from an omitted value.
 func TestConsensusParamsValidateUpdateConsensusVersion(t *testing.T) {
-	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	for _, tc := range []struct {
 		name    string
 		current int32
@@ -908,7 +889,6 @@ func TestConsensusParamsUpdateBlockWitnessFields(t *testing.T) {
 // Until segregated witness is implemented, validation rejects any non-zero
 // witness parameter, at every consensus version.
 func TestConsensusParamsValidationWitnessFields(t *testing.T) {
-	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	for _, version := range []int32{0, 2, 3} {
 		for _, tc := range []struct {
 			name                  string
@@ -1109,7 +1089,6 @@ func TestConsensusParamsUpdateProposerLivenessPair(t *testing.T) {
 
 // Different patches that reach the same state give equal params and hashes.
 func TestConsensusParamsUpdateSameStateFromDifferentPatches(t *testing.T) {
-	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	threshold := func(v uint64) *tmproto.ValidatorParams_VotingPowerThreshold {
 		return &tmproto.ValidatorParams_VotingPowerThreshold{VotingPowerThreshold: v}
 	}
