@@ -28,6 +28,12 @@ max-txs-bytes = 1073741824
 # Size of the cache (used to filter transactions we saw earlier) in transactions
 cache-size = 10000
 
+# Size of the cache of committed transactions, in transactions. Resubmitting a
+# transaction in this cache over RPC returns the error TxAlreadyCommitted
+# (code -32006) with the commit height; peers' copies are dropped.
+# 0 disables the cache.
+committed-cache-size = 10000
+
 # Do not remove invalid transactions from the cache (default: false)
 # Set to true if it's not possible for any invalid transaction to become valid
 # again in the future.
@@ -76,6 +82,10 @@ Max transactions bytes defines the total size of all the transactions in the mem
 ## Cache size
 
 Cache size determines the size of the cache holding transactions we have already seen. The cache exists to avoid running `checktx` each time we receive a transaction.
+
+## Committed Cache Size
+
+Committed cache size determines how many committed transactions the node remembers, each with its commit height, whatever its result. A transaction in this cache is not checked again: an RPC caller gets the error `TxAlreadyCommitted` (code -32006) with the commit height, and a peer's copy is dropped. Clearing the cache of seen transactions leaves this cache intact. Default is 10000; 0 disables it.
 
 ## Keep Invalid Transactions In Cache
 

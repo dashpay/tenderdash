@@ -1,8 +1,8 @@
 package p2p
 
 import (
-	"container/heap"
 	"context"
+	"slices"
 	"sort"
 	"strconv"
 	"time"
@@ -10,8 +10,6 @@ import (
 	sync "github.com/sasha-s/go-deadlock"
 
 	"github.com/cosmos/gogoproto/proto"
-
-	"github.com/dashpay/tenderdash/libs/log"
 )
 
 // pqEnvelope defines a wrapper around an Envelope with priority to be inserted
@@ -28,8 +26,7 @@ type pqEnvelope struct {
 // priorityQueue defines a type alias for a priority queue implementation.
 type priorityQueue []*pqEnvelope
 
-func (pq priorityQueue) get(i int) *pqEnvelope { return pq[i] }
-func (pq priorityQueue) Len() int              { return len(pq) }
+func (pq priorityQueue) Len() int { return len(pq) }
 
 func (pq priorityQueue) Less(i, j int) bool {
 	// if both elements have the same priority, prioritize based
@@ -76,16 +73,24 @@ func (pq *priorityQueue) Pop() interface{} {
 // compile-time.
 var _ queue = (*pqScheduler)(nil)
 
+// pqScheduler keeps one FIFO of Envelopes per channel priority and hands out
+// the oldest Envelope of the highest priority first.
 type pqScheduler struct {
-	logger       log.Logger
-	metrics      *Metrics
-	lc           *metricsLabelCache
-	size         uint
-	sizes        map[uint]uint // cumulative priority sizes
-	pq           *priorityQueue
-	chDescs      []*ChannelDescriptor
-	capacity     uint
-	chPriorities map[ChannelID]uint
+	metrics    *Metrics
+	lc         *metricsLabelCache
+	priorityFn func(ChannelID) uint
+	capacity   uint
+	maxLen     int
+	overflow   queueOverflow
+
+	size   uint
+	length int
+	// fifos holds the queued Envelopes by priority; priorities lists its keys
+	// in descending order.
+	fifos      map[uint]*pqFIFO
+	priorities []uint
+	// pending is the Envelope waiting for room; no input is taken meanwhile.
+	pending *pqEnvelope
 
 	enqueueCh chan Envelope
 	dequeueCh chan Envelope
@@ -95,53 +100,34 @@ type pqScheduler struct {
 	done    chan struct{}
 }
 
+// newPQScheduler returns a scheduler holding at most capacity bytes of
+// messages and maxLen envelopes, besides those in its enqueue and dequeue
+// buffers. priorityFn gives the priority of each envelope's channel; overflow
+// selects whether an envelope past these bounds is dropped or waits for room.
 func newPQScheduler(
-	logger log.Logger,
 	m *Metrics,
 	lc *metricsLabelCache,
-	chDescs map[ChannelID]*ChannelDescriptor,
+	priorityFn func(ChannelID) uint,
 	enqueueBuf, dequeueBuf, capacity uint,
+	maxLen int,
+	overflow queueOverflow,
 ) *pqScheduler {
-
-	// copy each ChannelDescriptor and sort them by ascending channel priority
-	chDescsCopy := make([]*ChannelDescriptor, 0, len(chDescs))
-	for _, chDesc := range chDescs {
-		chDescsCopy = append(chDescsCopy, chDesc)
-	}
-
-	sort.Slice(chDescsCopy, func(i, j int) bool { return chDescsCopy[i].Priority < chDescsCopy[j].Priority })
-
-	var (
-		chPriorities = make(map[ChannelID]uint)
-		sizes        = make(map[uint]uint)
-	)
-
-	for _, chDesc := range chDescsCopy {
-		chID := chDesc.ID
-		chPriorities[chID] = uint(chDesc.Priority)
-		sizes[uint(chDesc.Priority)] = 0
-	}
-
-	pq := make(priorityQueue, 0)
-	heap.Init(&pq)
-
 	closeCh := make(chan struct{})
 	once := &sync.Once{}
 
 	return &pqScheduler{
-		logger:       logger.With("router", "scheduler"),
-		metrics:      m,
-		lc:           lc,
-		chDescs:      chDescsCopy,
-		capacity:     capacity,
-		chPriorities: chPriorities,
-		pq:           &pq,
-		sizes:        sizes,
-		enqueueCh:    make(chan Envelope, enqueueBuf),
-		dequeueCh:    make(chan Envelope, dequeueBuf),
-		closeFn:      func() { once.Do(func() { close(closeCh) }) },
-		closeCh:      closeCh,
-		done:         make(chan struct{}),
+		metrics:    m,
+		lc:         lc,
+		priorityFn: priorityFn,
+		capacity:   capacity,
+		maxLen:     maxLen,
+		overflow:   overflow,
+		fifos:      make(map[uint]*pqFIFO),
+		enqueueCh:  make(chan Envelope, enqueueBuf),
+		dequeueCh:  make(chan Envelope, dequeueBuf),
+		closeFn:    func() { once.Do(func() { close(closeCh) }) },
+		closeCh:    closeCh,
+		done:       make(chan struct{}),
 	}
 }
 
@@ -152,128 +138,38 @@ func (s *pqScheduler) dequeue() <-chan Envelope  { return s.dequeueCh }
 func (s *pqScheduler) close()                    { s.closeFn() }
 func (s *pqScheduler) closed() <-chan struct{}   { return s.done }
 
-// process starts a block process where we listen for Envelopes to enqueue. If
-// there is sufficient capacity, it will be enqueued into the priority queue,
-// otherwise, we attempt to dequeue enough elements from the priority queue to
-// make room for the incoming Envelope by dropping lower priority elements. If
-// there isn't sufficient capacity at lower priorities for the incoming Envelope,
-// it is dropped.
-//
-// After we attempt to enqueue the incoming Envelope, if the priority queue is
-// non-empty, we pop the top Envelope and send it on the dequeueCh.
+// process admits incoming Envelopes and hands queued ones to dequeueCh, so the
+// producer does not wait for the consumer. While an Envelope waits for room
+// (see place), it takes no input. Envelopes still held when the scheduler
+// stops are released.
 func (s *pqScheduler) process(ctx context.Context) {
 	defer close(s.done)
+	defer s.release()
 
 	for {
+		// Sending on a nil channel blocks forever, so the send case stays disabled
+		// while the queue is empty.
+		var out chan<- Envelope
+		var next Envelope
+		if s.length > 0 {
+			out, next = s.dequeueCh, s.next().envelope
+		}
+		in := s.enqueueCh
+		if s.pending != nil {
+			in = nil
+		}
+
 		select {
-		case e := <-s.enqueueCh:
-			chIDStr := strconv.Itoa(int(e.ChannelID))
-			pqEnv := &pqEnvelope{
-				envelope:  e,
-				size:      uint(proto.Size(e.Message)),
-				priority:  s.chPriorities[e.ChannelID],
-				timestamp: time.Now().UTC(),
+		case e := <-in:
+			s.admit(e)
+
+		case out <- next:
+			s.pop()
+			if pqEnv := s.pending; pqEnv != nil {
+				s.pending = nil
+				s.place(pqEnv)
 			}
 
-			// enqueue
-
-			// Check if we have sufficient capacity to simply enqueue the incoming
-			// Envelope.
-			if s.size+pqEnv.size <= s.capacity {
-				s.metrics.PeerPendingSendBytes.With("peer_id", string(pqEnv.envelope.To)).Add(float64(pqEnv.size))
-				// enqueue the incoming Envelope
-				s.push(pqEnv)
-			} else {
-				// There is not sufficient capacity to simply enqueue the incoming
-				// Envelope. So we have to attempt to make room for it by dropping lower
-				// priority Envelopes or drop the incoming Envelope otherwise.
-
-				// The cumulative size of all enqueue envelopes at the incoming envelope's
-				// priority or lower.
-				total := s.sizes[pqEnv.priority]
-
-				if total >= pqEnv.size {
-					// There is room for the incoming Envelope, so we drop as many lower
-					// priority Envelopes as we need to.
-					var (
-						canEnqueue bool
-						tmpSize    = s.size
-						i          = s.pq.Len() - 1
-					)
-
-					// Drop lower priority Envelopes until sufficient capacity exists for
-					// the incoming Envelope
-					for i >= 0 && !canEnqueue {
-						pqEnvTmp := s.pq.get(i)
-
-						if pqEnvTmp.priority < pqEnv.priority {
-							if tmpSize+pqEnv.size <= s.capacity {
-								canEnqueue = true
-							} else {
-								pqEnvTmpChIDStr := strconv.Itoa(int(pqEnvTmp.envelope.ChannelID))
-								s.metrics.PeerQueueDroppedMsgs.With("ch_id", pqEnvTmpChIDStr).Add(1)
-								s.logger.Debug("dropped envelope",
-									"ch_id", pqEnvTmpChIDStr,
-									"priority", pqEnvTmp.priority,
-									"msg_size", pqEnvTmp.size,
-									"capacity", s.capacity)
-
-								s.metrics.PeerPendingSendBytes.With("peer_id", string(pqEnvTmp.envelope.To)).Add(float64(-pqEnvTmp.size))
-								pqEnvTmp.envelope.NotifyDelivery()
-
-								// dequeue/drop from the priority queue
-								heap.Remove(s.pq, pqEnvTmp.index)
-
-								// update the size tracker
-								tmpSize -= pqEnvTmp.size
-
-								// start from the end again
-								i = s.pq.Len() - 1
-							}
-						} else {
-							i--
-						}
-					}
-
-					// enqueue the incoming Envelope
-					s.push(pqEnv)
-				} else {
-					// There is not sufficient capacity to drop lower priority Envelopes,
-					// so we drop the incoming Envelope.
-					s.metrics.PeerQueueDroppedMsgs.With("ch_id", chIDStr).Add(1)
-					s.logger.Debug("dropped envelope",
-						"ch_id", chIDStr,
-						"priority", pqEnv.priority,
-						"msg_size", pqEnv.size,
-						"capacity", s.capacity)
-					pqEnv.envelope.NotifyDelivery()
-				}
-			}
-
-			// dequeue
-
-			for s.pq.Len() > 0 {
-				pqEnv = heap.Pop(s.pq).(*pqEnvelope)
-				s.size -= pqEnv.size
-
-				// deduct the Envelope size from all the relevant cumulative sizes
-				for i := 0; i < len(s.chDescs) && pqEnv.priority <= uint(s.chDescs[i].Priority); i++ {
-					s.sizes[uint(s.chDescs[i].Priority)] -= pqEnv.size
-				}
-
-				s.metrics.PeerSendBytesTotal.With(
-					"chID", chIDStr,
-					"peer_id", string(pqEnv.envelope.To),
-					"message_type", s.lc.ValueToMetricLabel(pqEnv.envelope.Message)).Add(float64(pqEnv.size))
-				s.metrics.PeerPendingSendBytes.With(
-					"peer_id", string(pqEnv.envelope.To)).Add(float64(-pqEnv.size))
-				select {
-				case s.dequeueCh <- pqEnv.envelope:
-				case <-s.closeCh:
-					pqEnv.envelope.NotifyDelivery()
-					return
-				}
-			}
 		case <-ctx.Done():
 			return
 		case <-s.closeCh:
@@ -282,15 +178,189 @@ func (s *pqScheduler) process(ctx context.Context) {
 	}
 }
 
-func (s *pqScheduler) push(pqEnv *pqEnvelope) {
-	// enqueue the incoming Envelope
-	heap.Push(s.pq, pqEnv)
-	s.size += pqEnv.size
-	s.metrics.PeerQueueMsgSize.With("ch_id", strconv.Itoa(int(pqEnv.envelope.ChannelID))).Add(float64(pqEnv.size))
+func (s *pqScheduler) admit(e Envelope) {
+	s.place(&pqEnvelope{
+		envelope: e,
+		size:     uint(proto.Size(e.Message)),
+		priority: s.priorityFn(e.ChannelID),
+	})
+}
 
-	// Update the cumulative sizes by adding the Envelope's size to every
-	// priority less than or equal to it.
-	for i := 0; i < len(s.chDescs) && pqEnv.priority <= uint(s.chDescs[i].Priority); i++ {
-		s.sizes[uint(s.chDescs[i].Priority)] += pqEnv.size
+// place enqueues pqEnv, first making room by handing Envelopes to a dequeueCh
+// with free slots, pqEnv itself once it outranks every queued one and fits an
+// empty queue. With overflowWait, pqEnv then waits for room if it fits an empty
+// queue. Otherwise lower-priority Envelopes are dropped, lowest priority and
+// oldest first, if that makes room; if not, pqEnv is dropped.
+func (s *pqScheduler) place(pqEnv *pqEnvelope) {
+	for !s.fits(pqEnv.size, 0, 0) && s.length > 0 {
+		if pqEnv.priority > s.next().priority && s.fits(pqEnv.size, s.size, s.length) {
+			if s.send(pqEnv) {
+				return
+			}
+			break
+		}
+		if !s.handoff() {
+			break
+		}
 	}
+	if !s.fits(pqEnv.size, 0, 0) {
+		if s.overflow == overflowWait && s.fits(pqEnv.size, s.size, s.length) {
+			s.pending = pqEnv
+			return
+		}
+		var lowerSize uint
+		var lowerLen int
+		for _, priority := range s.priorities {
+			if priority < pqEnv.priority {
+				lowerSize += s.fifos[priority].size
+				lowerLen += s.fifos[priority].len()
+			}
+		}
+		if !s.fits(pqEnv.size, lowerSize, lowerLen) {
+			s.drop(pqEnv)
+			return
+		}
+		for i := len(s.priorities) - 1; i >= 0 && s.priorities[i] < pqEnv.priority; i-- {
+			fifo := s.fifos[s.priorities[i]]
+			for fifo.len() > 0 && !s.fits(pqEnv.size, 0, 0) {
+				s.drop(s.remove(fifo))
+			}
+		}
+	}
+	s.push(pqEnv)
+}
+
+// fits reports whether an Envelope of size fits once Envelopes totalling
+// freedSize bytes and freedLen in number are removed.
+func (s *pqScheduler) fits(size, freedSize uint, freedLen int) bool {
+	return s.size-freedSize+size <= s.capacity && s.length-freedLen+1 <= s.maxLen
+}
+
+func (s *pqScheduler) push(pqEnv *pqEnvelope) {
+	fifo, ok := s.fifos[pqEnv.priority]
+	if !ok {
+		fifo = &pqFIFO{}
+		s.fifos[pqEnv.priority] = fifo
+		i := sort.Search(len(s.priorities), func(i int) bool { return s.priorities[i] < pqEnv.priority })
+		s.priorities = slices.Insert(s.priorities, i, pqEnv.priority)
+	}
+	fifo.push(pqEnv)
+	s.size += pqEnv.size
+	s.length++
+	s.metrics.PeerQueueMsgSize.With("ch_id", strconv.Itoa(int(pqEnv.envelope.ChannelID))).Add(float64(pqEnv.size))
+	s.metrics.PeerPendingSendBytes.With("peer_id", string(pqEnv.envelope.To)).Add(float64(pqEnv.size))
+}
+
+// next returns the oldest Envelope of the highest priority; the queue must not
+// be empty.
+func (s *pqScheduler) next() *pqEnvelope {
+	for _, priority := range s.priorities {
+		if fifo := s.fifos[priority]; fifo.len() > 0 {
+			return fifo.front()
+		}
+	}
+	panic("pqScheduler: next on an empty queue")
+}
+
+// handoff moves the next Envelope to dequeueCh if it has room.
+func (s *pqScheduler) handoff() bool {
+	if s.length == 0 {
+		return false
+	}
+	select {
+	case s.dequeueCh <- s.next().envelope:
+		s.pop()
+		return true
+	default:
+		return false
+	}
+}
+
+// send hands pqEnv, which was never queued, to dequeueCh if it has room.
+func (s *pqScheduler) send(pqEnv *pqEnvelope) bool {
+	select {
+	case s.dequeueCh <- pqEnv.envelope:
+		s.metrics.PeerQueueMsgSize.With("ch_id", strconv.Itoa(int(pqEnv.envelope.ChannelID))).Add(float64(pqEnv.size))
+		s.countSent(pqEnv)
+		return true
+	default:
+		return false
+	}
+}
+
+// pop removes the Envelope next returned, once it was sent on dequeueCh.
+func (s *pqScheduler) pop() {
+	s.countSent(s.remove(s.fifos[s.next().priority]))
+}
+
+func (s *pqScheduler) countSent(pqEnv *pqEnvelope) {
+	s.metrics.PeerSendBytesTotal.With(
+		"chID", strconv.Itoa(int(pqEnv.envelope.ChannelID)),
+		"peer_id", string(pqEnv.envelope.To),
+		"message_type", s.lc.ValueToMetricLabel(pqEnv.envelope.Message)).Add(float64(pqEnv.size))
+}
+
+// remove takes the oldest Envelope out of fifo and the pending byte count.
+func (s *pqScheduler) remove(fifo *pqFIFO) *pqEnvelope {
+	pqEnv := fifo.pop()
+	s.size -= pqEnv.size
+	s.length--
+	s.metrics.PeerPendingSendBytes.With("peer_id", string(pqEnv.envelope.To)).Add(-float64(pqEnv.size))
+	return pqEnv
+}
+
+func (s *pqScheduler) drop(pqEnv *pqEnvelope) {
+	s.metrics.PeerQueueDroppedMsgs.With("ch_id", strconv.Itoa(int(pqEnv.envelope.ChannelID))).Add(1)
+	pqEnv.envelope.NotifyDelivery()
+}
+
+// release unblocks the senders of the Envelopes still queued or buffered.
+// Envelopes sent on enqueueCh from now on are not released.
+func (s *pqScheduler) release() {
+	if s.pending != nil {
+		s.pending.envelope.NotifyDelivery()
+		s.pending = nil
+	}
+	for _, fifo := range s.fifos {
+		for fifo.len() > 0 {
+			s.remove(fifo).envelope.NotifyDelivery()
+		}
+	}
+	for _, ch := range []chan Envelope{s.dequeueCh, s.enqueueCh} {
+		for range len(ch) {
+			select {
+			case e := <-ch:
+				e.NotifyDelivery()
+			default:
+			}
+		}
+	}
+}
+
+// pqFIFO is a first-in, first-out queue of Envelopes of one priority.
+type pqFIFO struct {
+	items []*pqEnvelope
+	head  int
+	size  uint
+}
+
+func (f *pqFIFO) len() int               { return len(f.items) - f.head }
+func (f *pqFIFO) front() *pqEnvelope     { return f.items[f.head] }
+func (f *pqFIFO) push(pqEnv *pqEnvelope) { f.items = append(f.items, pqEnv); f.size += pqEnv.size }
+
+func (f *pqFIFO) pop() *pqEnvelope {
+	pqEnv := f.items[f.head]
+	f.items[f.head] = nil
+	f.head++
+	f.size -= pqEnv.size
+	switch {
+	case f.head == len(f.items):
+		f.items, f.head = f.items[:0], 0
+	case f.head > len(f.items)/2:
+		// Reclaim the consumed front once it outweighs the live entries.
+		n := copy(f.items, f.items[f.head:])
+		clear(f.items[n:])
+		f.items, f.head = f.items[:n], 0
+	}
+	return pqEnv
 }

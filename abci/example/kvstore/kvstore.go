@@ -300,14 +300,7 @@ func (app *Application) InitChain(_ context.Context, req *abci.RequestInitChain)
 	if err != nil {
 		return nil, err
 	}
-	consensusParams, ok := app.consensusParamsUpdates[app.initialHeight]
-	if !ok {
-		consensusParams = types1.ConsensusParams{
-			Version: &types1.VersionParams{
-				AppVersion: uint64(app.LastCommittedState.GetHeight()) + 1,
-			},
-		}
-	}
+	consensusParams := app.consensusParamsUpdates[app.initialHeight]
 	vsu := app.getValidatorSetUpdate(app.initialHeight, 0)
 	if vsu == nil {
 		return nil, errors.New("validator-set update cannot be nil")
