@@ -886,36 +886,48 @@ func TestConsensusParamsUpdateBlockWitnessFields(t *testing.T) {
 	assert.Equal(t, current.Block, untouched.Block)
 }
 
-// Until segregated witness is implemented, validation rejects any non-zero
-// witness parameter, at every consensus version.
+// Witness parameters follow the CONSENSUS_VERSION_3 rules: non-negative,
+// positive values require version 3, max_witness_bytes > 0 requires
+// witness_retention > 0 and max_bytes + max_witness_bytes <= MaxBlockSizeBytes - 1 MiB.
 func TestConsensusParamsValidationWitnessFields(t *testing.T) {
-	for _, version := range []int32{0, 2, 3} {
-		for _, tc := range []struct {
-			name                  string
-			maxWitness, retention int64
-			valid                 bool
-		}{
-			{"zero", 0, 0, true},
-			{"max witness bytes", 1000, 20, false},
-			{"retention only", 0, 20, false},
-			{"negative max witness bytes", -1, 0, false},
-			{"negative retention", 0, -1, false},
-		} {
-			t.Run(strconv.Itoa(int(version))+"/"+tc.name, func(t *testing.T) {
-				params := DefaultConsensusParams()
-				params.Version.ConsensusVersion = version
-				params.Timeout.ProposerHeartbeat = time.Second
-				params.Timeout.ProposerSilence = 5 * time.Second
-				params.Block.MaxWitnessBytes = tc.maxWitness
-				params.Block.WitnessRetention = tc.retention
-				err := params.ValidateConsensusParams()
-				if tc.valid {
-					assert.NoError(t, err)
-				} else {
-					assert.ErrorContains(t, err, "segregated witness")
-				}
-			})
-		}
+	const maxCombined = MaxBlockSizeBytes - (1 << 20)
+	for _, tc := range []struct {
+		name                             string
+		version                          int32
+		maxBytes, maxWitness, retention  int64
+		valid                            bool
+	}{
+		{"v0 zero", 0, 22020096, 0, 0, true},
+		{"v0 max witness", 0, 22020096, 1000, 20, false},
+		{"v0 retention only", 0, 22020096, 0, 20, false},
+		{"v2 zero at max block size", 2, MaxBlockSizeBytes, 0, 0, true},
+		{"v2 max witness", 2, 22020096, 1000, 20, false},
+		{"v2 retention only", 2, 22020096, 0, 20, false},
+		{"v3 zero at max block size", 3, MaxBlockSizeBytes, 0, 0, true},
+		{"v3 retention only", 3, MaxBlockSizeBytes, 0, 20, true},
+		{"v3 max witness without retention", 3, 22020096, 1000, 0, false},
+		{"v3 valid witness params", 3, 22020096, 1000, 20, true},
+		{"v3 exact combined limit", 3, maxCombined - 1024, 1024, 1, true},
+		{"v3 over combined limit", 3, maxCombined - 1024, 1025, 1, false},
+		{"v3 max witness overflow", 3, 1024, math.MaxInt64, 1, false},
+		{"v3 negative max witness", 3, 22020096, -1, 0, false},
+		{"v3 negative retention", 3, 22020096, 0, -1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			params := DefaultConsensusParams()
+			params.Version.ConsensusVersion = tc.version
+			params.Timeout.ProposerHeartbeat = time.Second
+			params.Timeout.ProposerSilence = 5 * time.Second
+			params.Block.MaxBytes = tc.maxBytes
+			params.Block.MaxWitnessBytes = tc.maxWitness
+			params.Block.WitnessRetention = tc.retention
+			err := params.ValidateConsensusParams()
+			if tc.valid {
+				assert.NoError(t, err)
+			} else {
+				assert.Error(t, err)
+			}
+		})
 	}
 }
 

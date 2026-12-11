@@ -404,10 +404,30 @@ func (params ConsensusParams) ValidateConsensusParams() error {
 			params.Block.MaxGas)
 	}
 
-	if params.Block.MaxWitnessBytes != 0 || params.Block.WitnessRetention != 0 {
-		return fmt.Errorf("block.MaxWitnessBytes (%d) and block.WitnessRetention (%d) must be 0: "+
-			"this binary does not implement segregated witness",
-			params.Block.MaxWitnessBytes, params.Block.WitnessRetention)
+	if params.Block.MaxWitnessBytes < 0 {
+		return fmt.Errorf("block.MaxWitnessBytes must be greater or equal to 0. Got %d",
+			params.Block.MaxWitnessBytes)
+	}
+	if params.Block.WitnessRetention < 0 {
+		return fmt.Errorf("block.WitnessRetention must be greater or equal to 0. Got %d",
+			params.Block.WitnessRetention)
+	}
+	if !params.Version.SegregatedWitnessEnabled() &&
+		(params.Block.MaxWitnessBytes > 0 || params.Block.WitnessRetention > 0) {
+		return fmt.Errorf("block.MaxWitnessBytes (%d) and block.WitnessRetention (%d) require consensus version >= %d",
+			params.Block.MaxWitnessBytes, params.Block.WitnessRetention,
+			tmproto.VersionParams_CONSENSUS_VERSION_3)
+	}
+	if params.Block.MaxWitnessBytes > 0 {
+		if params.Block.WitnessRetention <= 0 {
+			return fmt.Errorf("block.WitnessRetention must be greater than 0 while block.MaxWitnessBytes > 0. Got %d",
+				params.Block.WitnessRetention)
+		}
+		const maxCombinedBlockAndWitnessBytes = MaxBlockSizeBytes - (1 << 20)
+		if params.Block.MaxWitnessBytes > maxCombinedBlockAndWitnessBytes-params.Block.MaxBytes {
+			return fmt.Errorf("block.MaxBytes (%d) + block.MaxWitnessBytes (%d) exceeds limit %d",
+				params.Block.MaxBytes, params.Block.MaxWitnessBytes, maxCombinedBlockAndWitnessBytes)
+		}
 	}
 
 	if params.Evidence.MaxAgeNumBlocks <= 0 {
