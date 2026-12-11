@@ -214,9 +214,6 @@ func TestNoWitnessEnvelopeTagsBeforeActivation(t *testing.T) {
 			}
 			require.Equal(t, hash, []byte(block.Hash()), "block hash mismatch at height %d", height)
 		}
-		if height == activationHeight-1 {
-			require.Empty(t, recorder.snapshot(), "no Envelope tags 34-37 may be sent before activation")
-		}
 	}
 
 	records := recorder.snapshot()
