@@ -1,0 +1,46 @@
+# End-to-end network starting directly at CONSENSUS_VERSION_3 with witness
+# sidecars enabled, two archive validators, two sidecar-pruning validators,
+# and a late-joining full node syncing sidecars from archive nodes without a
+# trust anchor.
+#
+# Parameter values (max_witness_bytes, witness_retention) are test values
+# pending final Dash Platform values (plan: segwit-plan-team/plan.md O1).
+
+initial_height = 1
+initial_consensus_version = 3
+max_witness_bytes = 1048576
+witness_retention = 5
+witness_mode = "allow"
+queue_type = "simple-priority"
+abci_protocol = "builtin"
+
+[validators]
+validator01 = 100
+validator02 = 100
+validator03 = 100
+validator04 = 100
+
+[node.validator01]
+database = "goleveldb"
+sidecar_pruning = false
+
+[node.validator02]
+database = "goleveldb"
+sidecar_pruning = false
+
+[node.validator03]
+database = "goleveldb"
+sidecar_pruning = true
+sidecar_retention = 2
+
+[node.validator04]
+database = "goleveldb"
+sidecar_pruning = true
+sidecar_retention = 2
+
+[node.full01]
+mode = "full"
+database = "goleveldb"
+start_at = 10
+sidecar_pruning = false
+persistent_peers = ["validator01", "validator02", "validator03", "validator04"]

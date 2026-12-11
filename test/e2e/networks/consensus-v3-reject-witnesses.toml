@@ -1,0 +1,28 @@
+# End-to-end network at CONSENSUS_VERSION_3 exercising the explicit witness
+# rejection mode (witness_mode = "reject", max_witness_bytes = 0).
+
+initial_height = 1
+initial_consensus_version = 3
+max_witness_bytes = 0
+witness_retention = 0
+witness_mode = "reject"
+queue_type = "simple-priority"
+abci_protocol = "builtin"
+
+[validators]
+validator01 = 100
+validator02 = 100
+validator03 = 100
+validator04 = 100
+
+[node.validator01]
+database = "goleveldb"
+
+[node.validator02]
+database = "goleveldb"
+
+[node.validator03]
+database = "goleveldb"
+
+[node.validator04]
+database = "goleveldb"

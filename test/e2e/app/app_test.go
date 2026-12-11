@@ -19,6 +19,8 @@ import (
 	abci "github.com/dashpay/tenderdash/abci/types"
 	"github.com/dashpay/tenderdash/crypto"
 	tmtypes "github.com/dashpay/tenderdash/proto/tendermint/types"
+	tmversion "github.com/dashpay/tenderdash/proto/tendermint/version"
+	"github.com/dashpay/tenderdash/types"
 )
 
 func newApp(t *testing.T) *Application {
@@ -232,4 +234,89 @@ func TestPrepareProposalKeepsWitnesses(t *testing.T) {
 	require.Len(t, resp.TxRecords, 2)
 	assert.Empty(t, resp.TxRecords[0].Witness)
 	assert.Equal(t, witness, resp.TxRecords[1].Witness)
+}
+
+func TestConsensusVersion3UpdateIsComplete(t *testing.T) {
+	cfg := kvstore.DefaultConfig(t.TempDir())
+	cfg.ConsensusVersionUpdates = map[string]int32{"1": 3}
+	cfg.MaxWitnessBytes = 1048576
+	cfg.WitnessRetention = 5
+	app, err := NewApplication(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = app.Close() })
+
+	resp, err := app.PrepareProposal(context.Background(), &abci.RequestPrepareProposal{
+		Height:     1,
+		Time:       time.Now(),
+		MaxTxBytes: 1024,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, resp.ConsensusParamUpdates)
+	require.NotNil(t, resp.ConsensusParamUpdates.Version)
+	assert.EqualValues(t, 3, resp.ConsensusParamUpdates.Version.ConsensusVersion)
+	require.NotNil(t, resp.ConsensusParamUpdates.Block)
+	assert.EqualValues(t, 1048576, resp.ConsensusParamUpdates.Block.MaxWitnessBytes)
+	assert.EqualValues(t, 5, resp.ConsensusParamUpdates.Block.WitnessRetention)
+
+	base := types.DefaultConsensusParams()
+	base.Version.ConsensusVersion = 2
+	merged := base.UpdateConsensusParams(resp.ConsensusParamUpdates)
+	require.NoError(t, merged.ValidateConsensusParams())
+	require.NoError(t, base.ValidateUpdate(merged))
+}
+
+func TestWitnessRejectMode(t *testing.T) {
+	cfg := kvstore.DefaultConfig(t.TempDir())
+	cfg.WitnessMode = "reject"
+	app, err := NewApplication(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = app.Close() })
+
+	// Plain tx without witness is accepted.
+	checkPlain, err := app.CheckTx(context.Background(), &abci.RequestCheckTx{Tx: []byte("a=1")})
+	require.NoError(t, err)
+	assert.Zero(t, checkPlain.Code)
+
+	// Tx with non-empty witness is explicitly rejected.
+	checkWitness, err := app.CheckTx(context.Background(), &abci.RequestCheckTx{
+		Tx:      []byte("a=1"),
+		Witness: []byte("sig"),
+	})
+	require.NoError(t, err)
+	assert.NotZero(t, checkWitness.Code)
+
+	// ProcessProposal rejects proposals carrying non-empty witnesses.
+	procResp, err := app.ProcessProposal(context.Background(), &abci.RequestProcessProposal{
+		Height:    1,
+		Time:      time.Now(),
+		Txs:       [][]byte{[]byte("a=1")},
+		Witnesses: [][]byte{[]byte("sig")},
+	})
+	require.NoError(t, err)
+	assert.Equal(t, abci.ResponseProcessProposal_REJECT, procResp.Status)
+}
+
+func TestVerifyWitnessOmissionDeterminism(t *testing.T) {
+	now := time.Now().UTC()
+	newAppFn := func() (abci.Application, error) {
+		cfg := kvstore.DefaultConfig(t.TempDir())
+		cfg.WitnessMode = "allow"
+		a, err := NewApplication(cfg)
+		if err != nil {
+			return nil, err
+		}
+		t.Cleanup(func() { _ = a.Close() })
+		return a, nil
+	}
+
+	req := abci.RequestProcessProposal{
+		Height:    1,
+		Time:      now,
+		Version:   &tmversion.Consensus{Block: 14, App: kvstore.ProtocolVersion},
+		Txs:       [][]byte{[]byte("a=1")},
+		Witnesses: [][]byte{[]byte("witness-bytes")},
+	}
+	extReq := &abci.RequestExtendVote{Height: 1}
+	err := VerifyWitnessOmissionDeterminism(context.Background(), newAppFn, req, extReq, [][]byte{[]byte("other-witness")})
+	require.NoError(t, err)
 }
