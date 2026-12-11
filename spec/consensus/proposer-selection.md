@@ -53,9 +53,9 @@ Changing the version is a consensus-parameter update and takes effect at the
 next height ([Validator-set and parameter changes](./consensus-alternative-flows.md#validator-set-and-parameter-changes)).
 Parameter validation rejects a version above `types.MaxConsensusVersion`, the
 highest one the binary implements, so nodes must run a Tenderdash that
-implements a version before the application switches to it. Version 3 is not
-released yet: `types.MaxConsensusVersion` is 2. An update never lowers the
-version.
+implements a version before the application switches to it. Currently
+`types.MaxConsensusVersion` is 3 (`CONSENSUS_VERSION_3`). An update never lowers
+the version.
 
 ## When the index is computed
 

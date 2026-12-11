@@ -247,7 +247,6 @@ func TestConsensusParamsValidation(t *testing.T) {
 	const height = int64(10)
 	const v2 = int32(tmproto.VersionParams_CONSENSUS_VERSION_2)
 	const v3 = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
-	types.SetMaxConsensusVersionForTesting(t, v3)
 
 	var zero uint64
 	v2Params := *types.DefaultConsensusParams()

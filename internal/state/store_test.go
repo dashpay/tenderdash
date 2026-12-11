@@ -347,7 +347,6 @@ func TestStoreLoadConsensusParams(t *testing.T) {
 // explicit voting threshold (0 quorum default or positive override), so a
 // restarted node reproduces the full hash its blocks committed.
 func TestStoreConsensusParamsVersion3RoundTrip(t *testing.T) {
-	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	const height = 5
 	zero, positive := uint64(0), uint64(7)
 	for name, threshold := range map[string]*uint64{"zero": &zero, "positive": &positive} {

@@ -769,12 +769,19 @@ func TestConsensusParamsValidationConsensusVersion(t *testing.T) {
 		{version: int32(tmproto.VersionParams_CONSENSUS_VERSION_0), valid: true},
 		{version: int32(tmproto.VersionParams_CONSENSUS_VERSION_1), valid: true},
 		{version: int32(tmproto.VersionParams_CONSENSUS_VERSION_2), valid: true},
-		{version: int32(tmproto.VersionParams_CONSENSUS_VERSION_2) + 1, valid: false},
+		{version: int32(tmproto.VersionParams_CONSENSUS_VERSION_3), valid: true},
+		{version: int32(tmproto.VersionParams_CONSENSUS_VERSION_3) + 1, valid: false},
 		{version: math.MaxInt32, valid: false},
 	} {
 		t.Run(strconv.Itoa(int(tc.version)), func(t *testing.T) {
 			params := DefaultConsensusParams()
 			params.Version.ConsensusVersion = tc.version
+			if params.Version.FullCommitmentEnabled() {
+				var zero uint64
+				params.Validator.VotingPowerThreshold = &zero
+				params.Timeout.ProposerHeartbeat = defaultProposerHeartbeat
+				params.Timeout.ProposerSilence = defaultProposerSilence
+			}
 			err := params.ValidateConsensusParams()
 			if tc.valid {
 				assert.NoError(t, err)
@@ -785,33 +792,9 @@ func TestConsensusParamsValidationConsensusVersion(t *testing.T) {
 	}
 }
 
-// The test-only override admits a defined version above MaxConsensusVersion for
-// the rest of the test and restores the production limit afterwards.
-func TestSetMaxConsensusVersionForTesting(t *testing.T) {
-	v3 := int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
-	var zero uint64
-	params := DefaultConsensusParams()
-	params.Version.ConsensusVersion = v3
-	params.Validator.VotingPowerThreshold = &zero
-	params.Timeout.ProposerHeartbeat = defaultProposerHeartbeat
-	params.Timeout.ProposerSilence = defaultProposerSilence
-	require.ErrorContains(t, params.ValidateConsensusParams(), "unknown consensus version 3")
-
-	t.Run("override", func(t *testing.T) {
-		SetMaxConsensusVersionForTesting(t, v3)
-		assert.NoError(t, params.ValidateConsensusParams())
-		params.Version.ConsensusVersion = v3 + 1
-		assert.ErrorContains(t, params.ValidateConsensusParams(), "unknown consensus version 4")
-		params.Version.ConsensusVersion = v3
-	})
-
-	assert.ErrorContains(t, params.ValidateConsensusParams(), "unknown consensus version 3")
-}
-
 // A consensus version never decreases: a present version group with 0 is a
 // decrease, because protobuf cannot tell it from an omitted value.
 func TestConsensusParamsValidateUpdateConsensusVersion(t *testing.T) {
-	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	thresholdZero := &tmproto.ValidatorParams{
 		PubKeyTypes: valBLS12381,
 		XVotingPowerThreshold: &tmproto.ValidatorParams_VotingPowerThreshold{
@@ -1021,7 +1004,6 @@ func TestConsensusParamsUpdateBlockWitnessFields(t *testing.T) {
 // Until segregated witness is implemented, validation rejects any non-zero
 // witness parameter, at every consensus version.
 func TestConsensusParamsValidationWitnessFields(t *testing.T) {
-	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	for _, version := range []int32{0, 2, 3} {
 		for _, tc := range []struct {
 			name                  string
@@ -1077,7 +1059,6 @@ func TestConsensusParamsEqualsVotingPowerThreshold(t *testing.T) {
 // Consensus version 3 requires validator.threshold explicitly (0 for quorum
 // default, positive for an override); lower versions still allow nil.
 func TestConsensusParamsValidationVotingPowerThreshold(t *testing.T) {
-	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	ptr := func(v uint64) *uint64 { return &v }
 
 	for _, tc := range []struct {
@@ -1116,7 +1097,6 @@ func TestConsensusParamsValidationVotingPowerThreshold(t *testing.T) {
 // Consensus version 3 requires both proposer liveness durations explicitly;
 // versions 0 through 2 keep allowing either or both to be omitted (derived).
 func TestConsensusParamsValidationFullProposerLiveness(t *testing.T) {
-	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	var zero uint64
 
 	for _, tc := range []struct {
@@ -1161,7 +1141,6 @@ func TestConsensusParamsValidationFullProposerLiveness(t *testing.T) {
 // replaces the whole group, as it always has, so replaying history gives the
 // same params.
 func TestConsensusParamsUpdateVotingPowerThreshold(t *testing.T) {
-	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	ptr := func(v uint64) *uint64 { return &v }
 	threshold := func(v uint64) *tmproto.ValidatorParams_VotingPowerThreshold {
 		return &tmproto.ValidatorParams_VotingPowerThreshold{VotingPowerThreshold: v}
@@ -1257,7 +1236,6 @@ func TestConsensusParamsUpdateVotingPowerThreshold(t *testing.T) {
 // validation rejects. Below 3 an update naming either sets the pair from
 // the update alone, so the other is derived again, as history was built.
 func TestConsensusParamsUpdateProposerLivenessPair(t *testing.T) {
-	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	dur := func(d time.Duration) *time.Duration { return &d }
 	v3 := &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_CONSENSUS_VERSION_3}
 	v3Val := &tmproto.ValidatorParams{
@@ -1368,7 +1346,6 @@ func TestConsensusParamsUpdateProposerLivenessPair(t *testing.T) {
 
 // Different patches that reach the same state give equal params and hashes.
 func TestConsensusParamsUpdateSameStateFromDifferentPatches(t *testing.T) {
-	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	threshold := func(v uint64) *tmproto.ValidatorParams_VotingPowerThreshold {
 		return &tmproto.ValidatorParams_VotingPowerThreshold{VotingPowerThreshold: v}
 	}
