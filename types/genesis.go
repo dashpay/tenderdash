@@ -216,8 +216,7 @@ func (genDoc *GenesisDoc) ValidateAndComplete() error {
 
 	// A genesis at consensus version 3 or later names the liveness pair and the
 	// voting threshold explicitly, so InitChain carries every duration and
-	// threshold setting. Checked before the version range, so the rules stay
-	// testable while this binary rejects version 3.
+	// threshold setting.
 	cp := genDoc.ConsensusParams
 	if cp.Version.ConsensusVersion >= int32(tmproto.VersionParams_CONSENSUS_VERSION_3) &&
 		(cp.Timeout.ProposerHeartbeat == 0 || cp.Timeout.ProposerSilence == 0) {
