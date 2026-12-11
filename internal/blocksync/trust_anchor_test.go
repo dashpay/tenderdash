@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -504,20 +505,38 @@ func TestPeerServingAnotherBlockForAnAnchoredHeightIsFaulty(t *testing.T) {
 	require.False(t, found)
 }
 
+// holdObservingLogger reports the Info line that block sync logs when it holds
+// the handover below the anchor height.
+type holdObservingLogger struct {
+	log.Logger
+	held chan struct{}
+}
+
+func (l *holdObservingLogger) Info(msg string, _ ...interface{}) {
+	if strings.Contains(msg, "below the witness trust anchor height") {
+		select {
+		case l.held <- struct{}{}:
+		default:
+		}
+	}
+}
+
 // Block sync does not hand over to consensus below the anchor's height, unless
 // the anchor was rejected.
 func TestWaitForSyncHoldsBelowTheAnchorHeight(t *testing.T) {
 	for _, rejected := range []bool{false, true} {
 		clock := clockwork.NewFakeClock()
-		pool := NewSynchronizer(5, nil, newBlockApplier(nil, nil), WithClock(clock),
+		logger := &holdObservingLogger{Logger: log.NewNopLogger(), held: make(chan struct{}, 1)}
+		pool := NewSynchronizer(5, nil, newBlockApplier(nil, nil), WithClock(clock), WithLogger(logger),
 			WithTrustAnchor(TrustAnchor{Height: 10}, nil))
 		pool.lastAdvance = clock.Now()
 		pool.lastBlockTime = clock.Now()
+		// Caught up: without the anchor, block sync hands over on the first tick.
 		pool.AddPeer(newPeerData("peer", 1, 4))
 		if rejected {
 			pool.anchor.reject()
 		}
-		ctx, cancel := context.WithCancel(context.Background())
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		done := make(chan bool, 1)
 		go func() {
 			caughtUp, _ := pool.WaitForSync(ctx)
@@ -525,18 +544,29 @@ func TestWaitForSyncHoldsBelowTheAnchorHeight(t *testing.T) {
 		}()
 		require.NoError(t, clock.BlockUntilContext(ctx, 1))
 		clock.Advance(switchToConsensusIntervalSeconds * time.Second)
-		var caughtUp, ended bool
-		select {
-		case caughtUp = <-done:
-			ended = true
-		case <-time.After(200 * time.Millisecond):
+		if rejected {
+			select {
+			case caughtUp := <-done:
+				require.True(t, caughtUp)
+			case <-ctx.Done():
+				t.Fatal("a rejected anchor held block sync")
+			}
+		} else {
+			select {
+			case <-logger.held:
+			case <-ctx.Done():
+				t.Fatal("block sync did not hold the handover below the anchor height")
+			}
+			select {
+			case <-done:
+				t.Fatal("handed over below the anchor height")
+			default:
+			}
 		}
 		cancel()
-		if !ended {
+		if !rejected {
 			<-done
 		}
-		require.Equal(t, rejected, ended, "rejected anchor %v", rejected)
-		require.Equal(t, rejected, caughtUp)
 	}
 }
 
