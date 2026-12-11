@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"os"
 	"path/filepath"
@@ -292,42 +293,33 @@ func TestConsensusVersion3UpdateRequiresGenesisParams(t *testing.T) {
 	require.ErrorContains(t, err, "genesis_consensus_params")
 }
 
-func TestWitnessRejectMode(t *testing.T) {
-	cfg := kvstore.DefaultConfig(t.TempDir())
-	cfg.WitnessMode = "reject"
-	app, err := NewApplication(cfg)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = app.Close() })
-
-	// Plain tx without witness is accepted.
-	checkPlain, err := app.CheckTx(context.Background(), &abci.RequestCheckTx{Tx: []byte("a=1")})
-	require.NoError(t, err)
-	assert.Zero(t, checkPlain.Code)
-
-	// Tx with non-empty witness is explicitly rejected.
-	checkWitness, err := app.CheckTx(context.Background(), &abci.RequestCheckTx{
-		Tx:      []byte("a=1"),
-		Witness: []byte("sig"),
-	})
-	require.NoError(t, err)
-	assert.NotZero(t, checkWitness.Code)
-
-	// ProcessProposal rejects proposals carrying non-empty witnesses.
-	procResp, err := app.ProcessProposal(context.Background(), &abci.RequestProcessProposal{
-		Height:    1,
-		Time:      time.Now(),
-		Txs:       [][]byte{[]byte("a=1")},
-		Witnesses: [][]byte{[]byte("sig")},
-	})
-	require.NoError(t, err)
-	assert.Equal(t, abci.ResponseProcessProposal_REJECT, procResp.Status)
+// witnessEnvelope returns a version-1 envelope of body committing to witness.
+func witnessEnvelope(witness []byte, body string) []byte {
+	hash := sha256.Sum256(witness)
+	tx := append([]byte{types.EnvelopeMarker, types.EnvelopeVersion1}, hash[:]...)
+	return append(tx, body...)
 }
 
-func TestVerifyWitnessOmissionDeterminism(t *testing.T) {
-	now := time.Now().UTC()
-	newAppFn := func() (abci.Application, error) {
+// witnessProposal returns a ProcessProposal request for a block with a sidecar:
+// one envelope and its witness.
+func witnessProposal(t *testing.T) abci.RequestProcessProposal {
+	witness := []byte("witness-bytes")
+	tx := witnessEnvelope(witness, "a=1")
+	require.NoError(t, types.ValidateWitnessPair(tx, witness))
+	return abci.RequestProcessProposal{
+		Height:               1,
+		Time:                 time.Now().UTC(),
+		Version:              &tmversion.Consensus{Block: 14, App: kvstore.ProtocolVersion},
+		Txs:                  [][]byte{tx},
+		Witnesses:            [][]byte{witness},
+		WitnessPartSetHeader: &tmtypes.PartSetHeader{Total: 1, Hash: crypto.Checksum(witness)},
+	}
+}
+
+func newAppFactory(t *testing.T, mode string) func() (abci.Application, error) {
+	return func() (abci.Application, error) {
 		cfg := kvstore.DefaultConfig(t.TempDir())
-		cfg.WitnessMode = "allow"
+		cfg.WitnessMode = mode
 		a, err := NewApplication(cfg)
 		if err != nil {
 			return nil, err
@@ -335,15 +327,57 @@ func TestVerifyWitnessOmissionDeterminism(t *testing.T) {
 		t.Cleanup(func() { _ = a.Close() })
 		return a, nil
 	}
+}
 
-	req := abci.RequestProcessProposal{
-		Height:    1,
-		Time:      now,
-		Version:   &tmversion.Consensus{Block: 14, App: kvstore.ProtocolVersion},
-		Txs:       [][]byte{[]byte("a=1")},
-		Witnesses: [][]byte{[]byte("witness-bytes")},
-	}
-	extReq := &abci.RequestExtendVote{Height: 1}
-	err := VerifyWitnessOmissionDeterminism(context.Background(), newAppFn, req, extReq, [][]byte{[]byte("other-witness")})
+func TestWitnessRejectMode(t *testing.T) {
+	app, err := newAppFactory(t, "reject")()
 	require.NoError(t, err)
+	req := witnessProposal(t)
+
+	// Plain tx without witness is accepted.
+	checkPlain, err := app.CheckTx(context.Background(), &abci.RequestCheckTx{Tx: []byte("a=1")})
+	require.NoError(t, err)
+	assert.Zero(t, checkPlain.Code)
+
+	// An envelope with its witness is explicitly rejected.
+	checkWitness, err := app.CheckTx(context.Background(), &abci.RequestCheckTx{
+		Tx:      req.Txs[0],
+		Witness: req.Witnesses[0],
+	})
+	require.NoError(t, err)
+	assert.NotZero(t, checkWitness.Code)
+
+	// A block with a sidecar is rejected alike with witnesses supplied or omitted.
+	err = VerifyWitnessOmissionDeterminism(context.Background(), newAppFactory(t, "reject"), req,
+		&abci.RequestExtendVote{Height: 1}, [][]byte{nil})
+	require.NoError(t, err)
+	procResp, err := app.ProcessProposal(context.Background(), &req)
+	require.NoError(t, err)
+	assert.Equal(t, abci.ResponseProcessProposal_REJECT, procResp.Status)
+}
+
+// witnessIgnoringApp answers every ProcessProposal as if witnesses were omitted.
+type witnessIgnoringApp struct{ abci.Application }
+
+func (a witnessIgnoringApp) ProcessProposal(ctx context.Context, req *abci.RequestProcessProposal) (*abci.ResponseProcessProposal, error) {
+	r := *req
+	r.Witnesses, r.WitnessesOmitted = nil, true
+	return a.Application.ProcessProposal(ctx, &r)
+}
+
+func TestVerifyWitnessOmissionDeterminism(t *testing.T) {
+	req := witnessProposal(t)
+	extReq := &abci.RequestExtendVote{Height: 1}
+	// The envelope without its witness does not match.
+	mismatched := [][]byte{nil}
+
+	err := VerifyWitnessOmissionDeterminism(context.Background(), newAppFactory(t, "allow"), req, extReq, mismatched)
+	require.NoError(t, err)
+
+	ignoring := func() (abci.Application, error) {
+		a, err := newAppFactory(t, "allow")()
+		return witnessIgnoringApp{a}, err
+	}
+	err = VerifyWitnessOmissionDeterminism(context.Background(), ignoring, req, extReq, mismatched)
+	require.ErrorContains(t, err, "did not reject mismatched witnesses")
 }

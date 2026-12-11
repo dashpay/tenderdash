@@ -123,16 +123,14 @@ func (app *Application) CheckTx(ctx context.Context, req *abci.RequestCheckTx) (
 	return app.Application.CheckTx(ctx, req)
 }
 
-// ProcessProposal rejects proposals containing non-empty witnesses when witness_mode is "reject".
+// ProcessProposal rejects blocks with a witness sidecar when witness_mode is
+// "reject". It decides on the witness header, which is present whether the
+// witnesses are supplied or omitted, so both answers match (ADR-D002 D9).
 func (app *Application) ProcessProposal(ctx context.Context, req *abci.RequestProcessProposal) (*abci.ResponseProcessProposal, error) {
-	if app.cfg != nil && app.cfg.WitnessMode == "reject" {
-		for _, w := range req.Witnesses {
-			if len(w) > 0 {
-				return &abci.ResponseProcessProposal{
-					Status: abci.ResponseProcessProposal_REJECT,
-				}, nil
-			}
-		}
+	if app.cfg != nil && app.cfg.WitnessMode == "reject" && req.WitnessPartSetHeader != nil {
+		return &abci.ResponseProcessProposal{
+			Status: abci.ResponseProcessProposal_REJECT,
+		}, nil
 	}
 	return app.Application.ProcessProposal(ctx, req)
 }
