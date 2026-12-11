@@ -64,10 +64,11 @@ version from below 3 to 3 or later, including `ResponseInitChain.consensus_param
 and any full version 3 snapshot must name all seven parameter groups, every
 duration, and `validator.voting_power_threshold` (`0` for the quorum default or
 a positive override), with `evidence.max_age_duration`,
-`timeout.proposer_heartbeat` and `timeout.proposer_silence` above 0; later
-partial updates at version 3 or later may omit
-`validator.voting_power_threshold`. This release enables `CONSENSUS_VERSION_3`
-(`types.MaxConsensusVersion = 3`).
+`timeout.proposer_heartbeat` and `timeout.proposer_silence` above 0, and set
+`block.max_witness_bytes` and `block.witness_retention` above 0, since
+activation enables segregated witnesses; later partial updates at version 3 or
+later may omit `validator.voting_power_threshold`. This release enables
+`CONSENSUS_VERSION_3` (`types.MaxConsensusVersion = 3`).
 
 ### BREAKING: consensus parameter updates cannot lower the consensus version
 
