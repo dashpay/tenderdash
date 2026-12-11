@@ -98,6 +98,15 @@ func maxConsensusVersion() int32 {
 	return max(MaxConsensusVersion, maxConsensusVersionForTesting.Load())
 }
 
+// ValidateSupported reports an error if the consensus version is outside the
+// range this binary implements.
+func (v VersionParams) ValidateSupported() error {
+	if maxV := maxConsensusVersion(); v.ConsensusVersion < 0 || v.ConsensusVersion > maxV {
+		return fmt.Errorf("consensus version %d is not supported; this binary implements 0 to %d", v.ConsensusVersion, maxV)
+	}
+	return nil
+}
+
 // SetMaxConsensusVersionForTesting makes validation accept consensus versions up
 // to v, a defined version above MaxConsensusVersion, until tb ends, so tests can
 // exercise a version this binary does not release yet. It panics outside a test

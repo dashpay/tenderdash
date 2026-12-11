@@ -25,6 +25,7 @@ import (
 	sm "github.com/dashpay/tenderdash/internal/state"
 	statefactory "github.com/dashpay/tenderdash/internal/state/test/factory"
 	tmstate "github.com/dashpay/tenderdash/proto/tendermint/state"
+	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	"github.com/dashpay/tenderdash/types"
 	"github.com/dashpay/tenderdash/version"
 )
@@ -790,4 +791,59 @@ func TestStateUpdateTakesAppVersionFromCommittedHeader(t *testing.T) {
 	newState, err := state.Update(types.BlockID{}, &header, &changes)
 	require.NoError(t, err)
 	assert.EqualValues(t, 7, newState.Version.Consensus.App)
+}
+
+func TestStateRejectsUnsupportedConsensusVersion(t *testing.T) {
+	const v3 = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+
+	tearDown, stateDB, state := setupTestCase(t)
+	defer tearDown(t)
+	stateStore := sm.NewStore(stateDB)
+
+	state.LastBlockHeight = 1
+	state.LastValidators = state.Validators
+	state.LastHeightConsensusParamsChanged = 2
+	state.ConsensusParams.Version.ConsensusVersion = v3
+	require.NoError(t, stateStore.Save(state))
+
+	wantErr := fmt.Sprintf("consensus version %d is not supported; this binary implements 0 to %d",
+		v3, types.MaxConsensusVersion)
+
+	t.Run("Load rejects persisted unsupported version", func(t *testing.T) {
+		_, err := stateStore.Load()
+		require.ErrorContains(t, err, wantErr)
+	})
+
+	t.Run("FromProto rejects unsupported version", func(t *testing.T) {
+		pb, err := state.ToProto()
+		require.NoError(t, err)
+		_, err = sm.FromProto(pb)
+		require.ErrorContains(t, err, wantErr)
+	})
+
+	t.Run("LoadConsensusParams rejects persisted unsupported version", func(t *testing.T) {
+		_, err := stateStore.LoadConsensusParams(2)
+		require.ErrorContains(t, err, wantErr)
+	})
+
+	t.Run("Bootstrap rejects unsupported version", func(t *testing.T) {
+		bootstrapStore := sm.NewStore(dbm.NewMemDB())
+		err := bootstrapStore.Bootstrap(state)
+		require.ErrorContains(t, err, wantErr)
+	})
+
+	t.Run("admitted when test limit is raised", func(t *testing.T) {
+		types.SetMaxConsensusVersionForTesting(t, v3)
+
+		loaded, err := stateStore.Load()
+		require.NoError(t, err)
+		assert.Equal(t, v3, loaded.ConsensusParams.Version.ConsensusVersion)
+
+		params, err := stateStore.LoadConsensusParams(2)
+		require.NoError(t, err)
+		assert.Equal(t, v3, params.Version.ConsensusVersion)
+
+		bootstrapStore := sm.NewStore(dbm.NewMemDB())
+		require.NoError(t, bootstrapStore.Bootstrap(state))
+	})
 }
