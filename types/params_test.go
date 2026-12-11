@@ -915,6 +915,100 @@ func TestConsensusParamsUpdateVotingPowerThreshold(t *testing.T) {
 	}
 }
 
+// From consensus version 3 each proposer liveness duration is merged on its
+// own: an absent one keeps the value in force and a present 0 is set, which
+// ValidateUpdate rejects. Below 3 an update naming either sets the pair from
+// the update alone, so the other is derived again, as history was built.
+func TestConsensusParamsUpdateProposerLivenessPair(t *testing.T) {
+	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
+	dur := func(d time.Duration) *time.Duration { return &d }
+	v3 := &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_CONSENSUS_VERSION_3}
+	const heartbeat, silence = 2 * time.Second, 10 * time.Second
+
+	for _, tc := range []struct {
+		name                       string
+		version                    int32
+		update                     *tmproto.ConsensusParams
+		wantHeartbeat, wantSilence time.Duration
+		valid                      bool
+	}{
+		{"from 3, heartbeat only keeps silence", 3,
+			&tmproto.ConsensusParams{Timeout: &tmproto.TimeoutParams{ProposerHeartbeat: dur(3 * time.Second)}},
+			3 * time.Second, silence, true},
+		{"from 3, silence only keeps heartbeat", 3,
+			&tmproto.ConsensusParams{Timeout: &tmproto.TimeoutParams{ProposerSilence: dur(20 * time.Second)}},
+			heartbeat, 20 * time.Second, true},
+		{"from 3, both set", 3,
+			&tmproto.ConsensusParams{Timeout: &tmproto.TimeoutParams{
+				ProposerHeartbeat: dur(3 * time.Second), ProposerSilence: dur(20 * time.Second)}},
+			3 * time.Second, 20 * time.Second, true},
+		{"from 3, neither keeps both", 3,
+			&tmproto.ConsensusParams{Timeout: &tmproto.TimeoutParams{Propose: dur(4 * time.Second)}},
+			heartbeat, silence, true},
+		{"from 3, present 0 heartbeat is rejected", 3,
+			&tmproto.ConsensusParams{Timeout: &tmproto.TimeoutParams{ProposerHeartbeat: dur(0)}},
+			0, silence, false},
+		{"from 3, present 0 silence is rejected", 3,
+			&tmproto.ConsensusParams{Timeout: &tmproto.TimeoutParams{ProposerSilence: dur(0)}},
+			heartbeat, 0, false},
+		{"activating 3 from 2, absent keeps both", 2,
+			&tmproto.ConsensusParams{Version: v3},
+			heartbeat, silence, true},
+		{"activating 3 from 2, present 0 is rejected", 2,
+			&tmproto.ConsensusParams{Version: v3, Timeout: &tmproto.TimeoutParams{ProposerSilence: dur(0)}},
+			heartbeat, 0, false},
+		{"below 3, heartbeat only clears silence", 2,
+			&tmproto.ConsensusParams{Timeout: &tmproto.TimeoutParams{ProposerHeartbeat: dur(3 * time.Second)}},
+			3 * time.Second, 0, true},
+		{"below 3, silence only clears heartbeat", 2,
+			&tmproto.ConsensusParams{Timeout: &tmproto.TimeoutParams{ProposerSilence: dur(20 * time.Second)}},
+			0, 20 * time.Second, true},
+		{"below 3, present 0 clears both", 2,
+			&tmproto.ConsensusParams{Timeout: &tmproto.TimeoutParams{ProposerHeartbeat: dur(0)}},
+			0, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := *DefaultConsensusParams()
+			current.Version.ConsensusVersion = tc.version
+			current.Timeout.ProposerHeartbeat, current.Timeout.ProposerSilence = heartbeat, silence
+
+			next := current.UpdateConsensusParams(tc.update)
+			assert.Equal(t, tc.wantHeartbeat, next.Timeout.ProposerHeartbeat)
+			assert.Equal(t, tc.wantSilence, next.Timeout.ProposerSilence)
+			require.NoError(t, next.ValidateConsensusParams())
+			err := current.ValidateUpdate(next)
+			if tc.valid {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorContains(t, err, "must be greater than 0")
+			}
+		})
+	}
+
+	// A node that state-synced may hold the pair unset where the chain holds the
+	// derived values explicitly: both hash alike, so both must merge alike.
+	t.Run("from 3, an unset pair merges as the values in force", func(t *testing.T) {
+		synced := *DefaultConsensusParams()
+		synced.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+		chain := synced
+		inForce := chain.Timeout.TimeoutParamsOrDefaults()
+		chain.Timeout.ProposerHeartbeat, chain.Timeout.ProposerSilence = inForce.ProposerHeartbeat, inForce.ProposerSilence
+		require.Equal(t, chain.HashConsensusParams(), synced.HashConsensusParams())
+
+		for name, update := range map[string]*tmproto.ConsensusParams{
+			"heartbeat only": {Timeout: &tmproto.TimeoutParams{ProposerHeartbeat: dur(500 * time.Millisecond)}},
+			"other group":    {Abci: &tmproto.ABCIParams{RecheckTx: true}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				fromChain := chain.UpdateConsensusParams(update)
+				fromSynced := synced.UpdateConsensusParams(update)
+				require.NoError(t, synced.ValidateUpdate(fromSynced))
+				assert.Equal(t, fromChain.Timeout, fromSynced.Timeout)
+			})
+		}
+	})
+}
+
 // Different patches that reach the same state give equal params and hashes.
 func TestConsensusParamsUpdateSameStateFromDifferentPatches(t *testing.T) {
 	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
