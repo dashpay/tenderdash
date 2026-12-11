@@ -79,14 +79,19 @@ the full consensus parameter commitment (`HashedParamsV2`) and segregated
 witnesses once the application activates version 3. `version.ABCISemVer` is
 raised to `1.6.0` (proposed) so applications can distinguish this release in
 `RequestInfo.abci_version`; `P2PProtocol` (11) and `BlockProtocol` (14) remain
-unchanged.
+unchanged. `P2PProtocol` stays 11 although Envelope tags 34–37 are new: no peer
+compares it, an earlier release drops the new messages, and a node sends none of
+them before `CONSENSUS_VERSION_3` activates.
 
 Operator rollout checklist:
 
 1. **Upgrade all nodes before activation.** Deploy this release to every
    validator and full node before the application submits the activating
-   parameter update. Nodes running an earlier release refuse the version-3
-   update and stop rather than forking.
+   parameter update. Only releases that refuse a consensus version they do not
+   implement (this release onward) stop at an unsupported update. Earlier
+   releases, v2.0.0 included, accept the version-3 update without implementing
+   it and then disagree with upgraded nodes on `ConsensusHash`, so they stop
+   following the chain or, with enough voting power, halt it at activation.
 2. **ABCI transport limits.** Ensure both Tenderdash and the application
    configure ABCI transport message limits large enough for
    `max_bytes + max_witness_bytes` and the proposer's `ResponsePrepareProposal`
