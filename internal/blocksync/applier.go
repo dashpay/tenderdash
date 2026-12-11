@@ -245,8 +245,9 @@ func (e *blockApplier) apply(
 // witnesses omitted: the trust anchor establishes blockID for its height and the
 // block has a witness commitment. Another block at such a height is refused, as
 // its peer is faulty, unless it is the block at the anchor's height with the
-// anchor's hash: its commit verified, so the anchor's part-set header is wrong,
-// and the anchor is rejected.
+// anchor's hash: its commit verified, so the anchor's part-set header is wrong.
+// The anchor is then rejected and that block is validated with its sidecar; the
+// blocks below it, proven by the hash chain alone, may already be omitted.
 func (e *blockApplier) anchorOmits(block *types.Block, blockID types.BlockID) (bool, error) {
 	want, ok := e.anchor.blockID(block.Height)
 	switch {
