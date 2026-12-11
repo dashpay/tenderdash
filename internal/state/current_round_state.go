@@ -179,8 +179,14 @@ func (candidate *CurrentRoundState) populateConsensusParams() error {
 	}
 	candidate.NextConsensusParams = nextParams
 
-	// Change results from this height but only applies to the next height.
-	candidate.LastHeightConsensusParamsChanged = candidate.GetHeight() + 1
+	// A block's update applies from the next height. The InitChain update applies to
+	// the first block itself, like the genesis parameters it amends, so the record of
+	// the initial height must hold them.
+	if candidate.Params.Source == InitChainSource {
+		candidate.LastHeightConsensusParamsChanged = candidate.GetHeight()
+	} else {
+		candidate.LastHeightConsensusParamsChanged = candidate.GetHeight() + 1
+	}
 
 	return nil
 }

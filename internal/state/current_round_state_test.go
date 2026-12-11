@@ -10,6 +10,7 @@ import (
 	"github.com/dashpay/tenderdash/crypto"
 	"github.com/dashpay/tenderdash/internal/test/factory"
 	tmbytes "github.com/dashpay/tenderdash/libs/bytes"
+	dbm "github.com/dashpay/tenderdash/libs/db"
 	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	"github.com/dashpay/tenderdash/types"
 )
@@ -122,7 +123,12 @@ func TestEvidenceModeConsensusUpdates(t *testing.T) {
 					)
 					require.NoError(t, err)
 					require.Equal(t, tc.after, candidate.NextConsensusParams.Evidence.MaxBytes)
-					require.Equal(t, candidate.GetHeight()+1, candidate.LastHeightConsensusParamsChanged)
+					if source == InitChainSource {
+						// The InitChain update applies to the first block.
+						require.Equal(t, candidate.GetHeight(), candidate.LastHeightConsensusParamsChanged)
+					} else {
+						require.Equal(t, candidate.GetHeight()+1, candidate.LastHeightConsensusParamsChanged)
+					}
 
 					require.Equal(t, tc.before, base.ConsensusParams.Evidence.MaxBytes)
 				})
@@ -244,4 +250,48 @@ func TestVotingPowerThresholdUpdateWithUnchangedMembers(t *testing.T) {
 			assert.Equal(t, override, base.Validators.VotingPowerThreshold, "the base validator set is not modified")
 		})
 	}
+}
+
+// The record stored for the initial height holds the parameters the first block
+// runs under, those the InitChain update amends, also after the first block
+// updates the parameters itself.
+func TestInitChainParamsAreStoredForTheInitialHeight(t *testing.T) {
+	ctx := t.Context()
+	genDoc, _ := factory.RandGenesisDoc(1, types.DefaultConsensusParams())
+	genesis, err := MakeGenesisState(genDoc)
+	require.NoError(t, err)
+	initial := genesis.InitialHeight
+
+	initChain := *genesis.ConsensusParams.ToProto().Block
+	initChain.MaxBytes = genesis.ConsensusParams.Block.MaxBytes - 1000
+	rp := RoundParams{
+		Source:                InitChainSource,
+		ConsensusParamUpdates: &tmproto.ConsensusParams{Block: &initChain},
+	}
+	candidate, err := genesis.NewStateChangeset(ctx, rp)
+	require.NoError(t, err)
+	state := genesis.Copy()
+	require.NoError(t, candidate.UpdateState(&state))
+	wantInitial := state.ConsensusParams
+	require.Equal(t, initChain.MaxBytes, wantInitial.Block.MaxBytes)
+
+	store := NewStore(dbm.NewMemDB())
+	require.NoError(t, store.Save(state))
+	got, err := store.LoadConsensusParams(initial)
+	require.NoError(t, err, "the first block's parameters must be loadable before it commits")
+	require.Equal(t, wantInitial, got)
+
+	// The first block changes the parameters again; they apply from the next height.
+	second := state.Copy()
+	second.LastBlockHeight = initial
+	second.ConsensusParams.Block.MaxBytes = wantInitial.Block.MaxBytes - 1000
+	second.LastHeightConsensusParamsChanged = initial + 1
+	require.NoError(t, store.Save(second))
+
+	got, err = store.LoadConsensusParams(initial)
+	require.NoError(t, err)
+	require.Equal(t, wantInitial, got, "the first block ran under the InitChain parameters, not its own update")
+	got, err = store.LoadConsensusParams(initial + 1)
+	require.NoError(t, err)
+	require.Equal(t, second.ConsensusParams, got)
 }
