@@ -331,6 +331,9 @@ func (w *anchorWalker) fetch(
 	}
 	w.reportUnserved(anchorHeight, top, peers, refused[top])
 	delete(refused, top)
+	// Known limitation: a window waits for its slowest request, and a peer that
+	// does not answer is refused for one height only, so it costs every window
+	// anchorHeaderTimeout while it stays connected.
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
