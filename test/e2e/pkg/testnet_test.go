@@ -81,7 +81,7 @@ func TestLoadConsensusV3Manifests(t *testing.T) {
 		tn, err := LoadTestnet("../networks/consensus-v3-upgrade.toml")
 		require.NoError(t, err)
 		require.EqualValues(t, 2, tn.InitialConsensusVersion)
-		require.EqualValues(t, 3, tn.ConsensusVersionUpdates[6])
+		require.EqualValues(t, 3, tn.ConsensusVersionUpdates[12])
 		require.EqualValues(t, 1048576, tn.MaxWitnessBytes)
 		require.EqualValues(t, 5, tn.WitnessRetention)
 		require.Equal(t, "allow", tn.WitnessMode)
@@ -91,7 +91,11 @@ func TestLoadConsensusV3Manifests(t *testing.T) {
 			byName[n.Name] = n
 		}
 		require.Contains(t, byName["validator03"].Perturbations, PerturbationRestart)
-		require.EqualValues(t, 12, byName["full01"].StartAt)
+		// A late joiner would delay the restart until after activation.
+		for _, n := range tn.Nodes {
+			require.Zero(t, n.StartAt, "node %s", n.Name)
+		}
+		require.EqualValues(t, 1000, tn.FinalizeBlockDelayMS)
 	})
 
 	t.Run("reject witnesses mode", func(t *testing.T) {
