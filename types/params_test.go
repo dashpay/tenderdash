@@ -840,21 +840,24 @@ func TestConsensusParamsValidateUpdateConsensusVersion(t *testing.T) {
 }
 
 // completeVersion3Update returns an update that raises the consensus version to
-// 3 and names every parameter group, duration and an explicit zero voting threshold.
+// 3 and names every parameter group, duration, witness limit and an explicit
+// zero voting threshold.
 func completeVersion3Update() *tmproto.ConsensusParams {
 	zero := uint64(0)
 	params := *DefaultConsensusParams()
 	params.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
 	params.Validator.VotingPowerThreshold = &zero
 	params.Timeout.ProposerHeartbeat, params.Timeout.ProposerSilence = time.Second, 5*time.Second
+	params.Block.MaxWitnessBytes, params.Block.WitnessRetention = 1<<20, 100
 	pb := params.ToProto()
 	return &pb
 }
 
 // An update raising the consensus version from below 3 to 3 or later names every
 // group, duration and validator.voting_power_threshold itself (0 for the quorum
-// default or a positive override). Later ordinary partial updates at 3 or later
-// and non-activating updates are not checked for completeness.
+// default or a positive override), and both witness limits with positive values.
+// Later ordinary partial updates at 3 or later and non-activating updates are
+// not checked for completeness.
 func TestConsensusParamsValidateActivation(t *testing.T) {
 	const missing = "must name every parameter group, duration and validator.voting_power_threshold"
 	ptr := func(v uint64) *uint64 { return &v }
@@ -901,6 +904,9 @@ func TestConsensusParamsValidateActivation(t *testing.T) {
 		{"not activating: already 3, partial validator without threshold", 3, ptr(7), func(u *tmproto.ConsensusParams) {
 			*u = tmproto.ConsensusParams{Validator: &tmproto.ValidatorParams{PubKeyTypes: u.Validator.PubKeyTypes}}
 		}, nil},
+		{"not activating: already 3, witnesses forbidden", 3, ptr(0), func(u *tmproto.ConsensusParams) {
+			*u = tmproto.ConsensusParams{Block: &tmproto.BlockParams{MaxBytes: u.Block.MaxBytes, MaxGas: -1}}
+		}, nil},
 		{"not activating: raises below 3", 0, nil, func(u *tmproto.ConsensusParams) {
 			*u = tmproto.ConsensusParams{Version: v(2)}
 		}, nil},
@@ -911,6 +917,13 @@ func TestConsensusParamsValidateActivation(t *testing.T) {
 		{"synchrony", 2, nil, func(u *tmproto.ConsensusParams) { u.Synchrony = nil }, []string{"synchrony"}},
 		{"timeout", 2, nil, func(u *tmproto.ConsensusParams) { u.Timeout = nil }, []string{"timeout"}},
 		{"abci", 2, nil, func(u *tmproto.ConsensusParams) { u.Abci = nil }, []string{"abci"}},
+		{"block.max_witness_bytes zero", 2, nil, func(u *tmproto.ConsensusParams) { u.Block.MaxWitnessBytes = 0 },
+			[]string{"block.max_witness_bytes"}},
+		{"block.witness_retention zero", 2, nil, func(u *tmproto.ConsensusParams) { u.Block.WitnessRetention = 0 },
+			[]string{"block.witness_retention"}},
+		{"both witness limits zero", 0, nil, func(u *tmproto.ConsensusParams) {
+			u.Block.MaxWitnessBytes, u.Block.WitnessRetention = 0, 0
+		}, []string{"block.max_witness_bytes, block.witness_retention"}},
 		{"evidence.max_age_duration zero", 2, nil, func(u *tmproto.ConsensusParams) { u.Evidence.MaxAgeDuration = 0 },
 			[]string{"evidence.max_age_duration"}},
 		{"evidence.max_age_duration negative", 2, nil, func(u *tmproto.ConsensusParams) { u.Evidence.MaxAgeDuration = -1 },

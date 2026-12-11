@@ -417,12 +417,14 @@ func TestInitChainParamsAreStoredForTheInitialHeight(t *testing.T) {
 }
 
 // completeVersion3Update returns params raised to consensus version 3 as an
-// update that names every group, duration and an explicit zero voting threshold.
+// update that names every group, duration, witness limit and an explicit zero
+// voting threshold.
 func completeVersion3Update(params types.ConsensusParams) *tmproto.ConsensusParams {
 	zero := uint64(0)
 	params.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
 	params.Validator.VotingPowerThreshold = &zero
 	params.Timeout.ProposerHeartbeat, params.Timeout.ProposerSilence = time.Second, 5*time.Second
+	params.Block.MaxWitnessBytes, params.Block.WitnessRetention = 1<<20, 100
 	update := params.ToProto()
 	return &update
 }
@@ -458,11 +460,15 @@ func TestConsensusVersion3ActivationRequiresCompleteUpdate(t *testing.T) {
 				zero := time.Duration(0)
 				u.Timeout.ProposerHeartbeat = &zero
 			}, "missing: timeout.proposer_heartbeat", ""},
+			{"no witness limits", 2, nil, func(u *tmproto.ConsensusParams) {
+				u.Block.MaxWitnessBytes, u.Block.WitnessRetention = 0, 0
+			}, "missing: block.max_witness_bytes, block.witness_retention", ""},
 			{"missing threshold", 2, nil, func(u *tmproto.ConsensusParams) { u.Validator.XVotingPowerThreshold = nil },
 				"missing: validator.voting_power_threshold", ""},
 			{"missing threshold with positive previous", 2, ptr(200), func(u *tmproto.ConsensusParams) {
 				u.Validator.XVotingPowerThreshold = nil
 			}, "missing: validator.voting_power_threshold", ""},
+			// At 3 a block group replaces all four fields: zero limits forbid witnesses.
 			{"partial update at 3", 3, ptr(0), func(u *tmproto.ConsensusParams) {
 				*u = tmproto.ConsensusParams{Block: &tmproto.BlockParams{MaxBytes: 4 << 20, MaxGas: -1}}
 			}, "", "validator.threshold"},

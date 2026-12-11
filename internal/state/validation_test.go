@@ -560,6 +560,7 @@ func TestValidateBlockConsensusHashesAcrossVersion3(t *testing.T) {
 		activation.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
 		activation.Validator.VotingPowerThreshold = &zero
 		activation.Timeout.ProposerHeartbeat, activation.Timeout.ProposerSilence = time.Second, 5*time.Second
+		activation.Block.MaxWitnessBytes, activation.Block.WitnessRetention = 1<<20, 100
 		update := activation.ToProto()
 		state, changes, block, blockExec := setup(t, 2, &update)
 		next := changes.NextConsensusParams

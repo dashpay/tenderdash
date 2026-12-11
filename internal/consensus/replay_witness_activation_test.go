@@ -38,6 +38,7 @@ func TestReplayAcrossVersion3ActivationWithSidecars(t *testing.T) {
 	full.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
 	full.Validator.VotingPowerThreshold = &zeroThreshold
 	full.Timeout.ProposerHeartbeat, full.Timeout.ProposerSilence = 2e9, 9e9
+	full.Block.MaxWitnessBytes, full.Block.WitnessRetention = 1<<20, 100
 	updates := map[int64]tmproto.ConsensusParams{
 		raiseHeight:    {Version: &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_CONSENSUS_VERSION_2}},
 		activation - 1: full.ToProto(),
