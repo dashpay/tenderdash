@@ -1,7 +1,6 @@
 package consensus
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -276,16 +275,14 @@ func (r *BlockReplayer) replayBlock(
 	height int64,
 ) (sm.CurrentRoundState, error) {
 	r.logger.Info("Replay: applying block", "height", height)
-	// The persisted state can be ahead of this block by a quorum rotation.
-	if !bytes.Equal(state.Validators.QuorumHash, commit.QuorumHash) {
-		validators, err := r.stateStore.LoadValidators(height, r.store)
-		if err != nil {
-			return sm.CurrentRoundState{}, fmt.Errorf("blockReplayer load validators at height %d: %w", height, err)
-		}
-		state.Validators = validators
+	// Restore the validator set and consensus params in force at this height:
+	// the persisted state can be ahead by a quorum rotation, a same-quorum
+	// membership change, or a parameter update.
+	validators, err := r.stateStore.LoadValidators(height, r.store)
+	if err != nil {
+		return sm.CurrentRoundState{}, fmt.Errorf("blockReplayer load validators at height %d: %w", height, err)
 	}
-	// The application's parameter update at this height applies to the params
-	// in force at it; the persisted state's may be past a version raise.
+	state.Validators = validators
 	params, err := r.stateStore.LoadConsensusParams(height)
 	if err != nil {
 		return sm.CurrentRoundState{}, fmt.Errorf("blockReplayer load consensus params at height %d: %w", height, err)

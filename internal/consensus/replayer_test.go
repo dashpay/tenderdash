@@ -392,3 +392,113 @@ func TestBlockReplayerReplayAcrossConsensusVersionRaise(t *testing.T) {
 		assert.Equal(t, final.LastBlockID, restarted.LastBlockID)
 	})
 }
+
+// Replay restores the validator set in force at each replayed height alongside
+// its consensus parameters, even when the quorum hash did not change: a chain
+// that shrank the validator set and lowered VotingPowerThreshold on the same
+// quorum hash still replays from before the shrink.
+func TestBlockReplayerReplayAcrossSameQuorumValsetShrink(t *testing.T) {
+	ctx := t.Context()
+	const (
+		nVals        = 4
+		chainSize    = 5
+		shrinkHeight = 3
+	)
+	initialThreshold := uint64(350)
+	loweredThreshold := uint64(250)
+
+	params := factory.ConsensusParams()
+	params.Validator.VotingPowerThreshold = &initialThreshold
+
+	genDoc, privVals := factory.RandGenesisDoc(nVals, params)
+	genesis, err := sm.MakeGenesisState(genDoc)
+	require.NoError(t, err)
+	genesis.Version.Consensus.App = kvstore.ProtocolVersion
+
+	removed := genesis.Validators.Validators[nVals-1]
+	tpkProto := tmtypes.TM2PB.ValidatorUpdates(genesis.Validators).ThresholdPublicKey
+	withUpdates := func(app *kvstore.Application) error {
+		app.AddValidatorSetUpdate(abci.ValidatorSetUpdate{
+			ValidatorUpdates: []abci.ValidatorUpdate{
+				{
+					ProTxHash: removed.ProTxHash,
+					Power:     0,
+				},
+			},
+			ThresholdPublicKey: tpkProto,
+			QuorumHash:         genesis.Validators.QuorumHash,
+		}, shrinkHeight)
+		app.AddConsensusParamsUpdate(tmproto.ConsensusParams{
+			Validator: &tmproto.ValidatorParams{
+				PubKeyTypes: params.Validator.PubKeyTypes,
+				XVotingPowerThreshold: &tmproto.ValidatorParams_VotingPowerThreshold{
+					VotingPowerThreshold: loweredThreshold,
+				},
+			},
+		}, shrinkHeight)
+		return nil
+	}
+
+	proposer, validator := newChainNode(t, genesis, withUpdates), newChainNode(t, genesis, withUpdates)
+
+	privByHash := make(map[string]tmtypes.PrivValidator, len(privVals))
+	for _, pv := range privVals {
+		hash, err := pv.GetProTxHash(ctx)
+		require.NoError(t, err)
+		privByHash[string(hash)] = pv
+	}
+
+	states := make([]sm.State, 0, chainSize)
+	lastCommit := tmtypes.NewCommit(0, 0, tmtypes.BlockID{}, nil, nil)
+	for height := int64(1); height <= chainSize; height++ {
+		proTxHash := proposer.state.GetProposerFromState(height, 0).ProTxHash
+		block, proposed, err := proposer.exec.CreateProposalBlock(ctx, height, 0, proposer.state, lastCommit,
+			proTxHash, kvstore.ProtocolVersion)
+		require.NoError(t, err, "height %d", height)
+		parts, err := block.MakePartSet(tmtypes.BlockPartSizeBytes)
+		require.NoError(t, err)
+		blockID := block.BlockID(parts)
+		processed, err := validator.exec.ProcessProposal(ctx, block, 0, validator.state, true, tmtypes.VerifiedCommit{})
+		require.NoError(t, err, "height %d", height)
+		require.Equal(t, proposed.NextConsensusParams, processed.NextConsensusParams, "height %d", height)
+
+		vals := proposer.state.Validators
+		activePrivVals := make([]tmtypes.PrivValidator, 0, len(vals.Validators))
+		for _, v := range vals.Validators {
+			activePrivVals = append(activePrivVals, privByHash[string(v.ProTxHash)])
+		}
+		commit, err := factory.MakeCommit(ctx, blockID, height, 0,
+			tmtypes.NewVoteSet(genDoc.ChainID, height, 0, tmproto.PrecommitType, vals), vals, activePrivVals)
+		require.NoError(t, err, "height %d", height)
+		for _, step := range []struct {
+			node    *chainNode
+			changes sm.CurrentRoundState
+		}{{proposer, proposed}, {validator, processed}} {
+			step.node.blockStore.SaveBlock(block, parts, commit)
+			step.node.state, _, err = step.node.exec.FinalizeBlock(ctx, step.node.state, step.changes, blockID, block,
+				commit, tmtypes.VerifiedCommit{})
+			require.NoError(t, err, "height %d", height)
+		}
+		states = append(states, validator.state)
+		lastCommit = commit
+	}
+
+	final := states[chainSize-1]
+	require.Equal(t, nVals-1, final.Validators.Size())
+	require.Equal(t, genesis.Validators.QuorumHash, final.Validators.QuorumHash)
+	require.NotNil(t, final.ConsensusParams.Validator.VotingPowerThreshold)
+	require.Equal(t, loweredThreshold, *final.ConsensusParams.Validator.VotingPowerThreshold)
+
+	app, err := kvstore.NewMemoryApp(withUpdates)
+	require.NoError(t, err)
+	proxyApp := proxy.New(abciclient.NewLocalClient(log.NewNopLogger(), app), log.NewNopLogger(), proxy.NopMetrics())
+	eventBus := eventbus.NewDefault(log.NewNopLogger())
+	require.NoError(t, eventBus.Start(ctx))
+	replayer := newBlockReplayer(validator.stateStore, validator.blockStore, genDoc, eventBus, proxyApp,
+		genesis.Validators.GetByIndex(0).ProTxHash)
+
+	got, err := replayer.Replay(ctx, final, make([]byte, crypto.DefaultAppHashSize), 0)
+	require.NoError(t, err)
+	assert.Equal(t, final.LastAppHash, tmbytes.HexBytes(got))
+	assert.Equal(t, chainSize, replayer.nBlocks)
+}
