@@ -290,7 +290,9 @@ interface, `types/priv_validator.go`).
 
 `TimeoutParams.ProposerHeartbeat` (field 7) and `ProposerSilence` (field 8)
 come from the committed state's consensus parameters, like the other timeouts.
-`TimeoutParamsOrDefaults` derives the values in effect from what is stored:
+`TimeoutParamsOrDefaults` derives the values in effect from what is stored. From
+`CONSENSUS_VERSION_3` both are explicit and positive, so nothing is derived
+there; below it, a stored `0` means unset:
 
 | Stored heartbeat | Stored silence | Heartbeat in effect | Silence in effect |
 | --- | --- | --- | --- |
@@ -301,9 +303,12 @@ come from the committed state's consensus parameters, like the other timeouts.
 
 - **Validation** (`ConsensusParams.ValidateConsensusParams`): neither negative;
   the derived heartbeat is positive and shorter than the derived silence.
-- **Updates** (`ConsensusParams.UpdateConsensusParams`): an update that names
-  either field, or that raises `ConsensusVersion` from below 2 to 2 or more,
-  clears both and sets only those it names; the other is derived again.
+- **Updates** (`ConsensusParams.UpdateConsensusParams`): from
+  `CONSENSUS_VERSION_3` an update merges each field on its own, an absent one is
+  kept and a present one sets it, and a present `0` is rejected; the update that
+  raises `ConsensusVersion` to 3 names both, each positive. Below it, an update
+  that names either field, or that raises `ConsensusVersion` from below 2 to 2 or
+  more, clears both and sets only those it names; the other is derived again.
 - **Encoding** (`ConsensusParams.ToProto`): unset fields are omitted.
 - **Hashing** (`ConsensusParams.HashConsensusParams`): from version 2,
   `HashedParams.proposer_heartbeat_ns` (field 4) and `proposer_silence_ns`

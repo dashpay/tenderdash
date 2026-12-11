@@ -194,9 +194,12 @@ commitment DIP states when the schema is frozen.
 
 Tags 16 and 17 commit the proposer liveness pair in effect, as
 `TimeoutParams.TimeoutParamsOrDefaults`
-([`types/params.go:219`](../../types/params.go)) derives it. An update naming
-only one of the two clears the other, which is then derived from the named one
-rather than retained ([`types/params.go:542`](../../types/params.go)).
+([`types/params.go:219`](../../types/params.go)) derives it. At version 3 or
+later both values are explicit and positive, and an update merges each of the two
+on its own: an absent one is kept, a present value sets it and a present `0` is
+rejected. Below version 3 an update naming only one of the two clears the other,
+which is then derived from the named one rather than retained
+([`types/params.go:542`](../../types/params.go)).
 The commitment DIP requires conformance vectors for snapshots whose pair is named in one field, in both and in neither; node tests cover how an update sets the pair.
 
 Tags 18 and 19 commit `BlockParams` fields 4 and 5, which segregated witness
@@ -204,9 +207,9 @@ Tags 18 and 19 commit `BlockParams` fields 4 and 5, which segregated witness
 specification sets their validation rules, including that a non-zero value
 requires consensus version 3. Until segregated witness is implemented, both
 are zero, which forbids witnesses, and the snapshot omits them as zero scalars.
-`types.BlockParams` does not carry them yet, so Tenderdash ignores non-zero
-`max_witness_bytes` and `witness_retention` values instead of rejecting them, a
-known gap of this draft that the implementation closes (see
+`types.BlockParams` carries them and Tenderdash rejects a non-zero
+`max_witness_bytes` or `witness_retention` until segregated witness is
+implemented (see
 [Integration and implementation sequence](#integration-and-implementation-sequence)).
 
 ## Canonical bytes and domain
@@ -235,14 +238,30 @@ threshold, the genesis requirements and the rule for
   derive identical next commitments before acceptance.
 * **Genesis.** Genesis validation rejects a genesis at consensus version 3 or
   later that leaves `timeout.proposer_heartbeat` or `timeout.proposer_silence`
-  unset, and Tenderdash fills in no values. Every other duration is either required or, when its whole group is omitted,
+  unset or `0`, and Tenderdash fills in no values. Every other duration is either required or, when its whole group is omitted,
   filled with defaults when the genesis loads, so
   `RequestInitChain.consensus_params` then carries every duration. A genesis
   below version 3 may still leave the pair unset.
 * **`ResponseInitChain.consensus_params`.** Tenderdash checks a response that
-  raises the version from below 3 to 3 or later for completeness before merging,
+  raises the version from below 3 to 3 or later for completeness before merging
+  (a proposer liveness duration counts as named only when positive),
   because the merged result always holds the genesis values, then validates the
   genesis parameters merged with the response before it stores them.
+* **Merge rule.** An update merges as follows, and a value that is illegal as a
+  parameter is rejected after the merge.
+  * An absent group keeps its value, at every version.
+  * A present group whose fields carry no presence on the wire (`block`,
+    `evidence`, `validator.pub_key_types`, `version`, `abci`) replaces the whole
+    group: a field it leaves out is `0`, which sets `0` where that is valid and is
+    rejected otherwise.
+  * For a field that carries presence (the synchrony and timeout durations, the
+    voting-power threshold and, from version 3, the proposer liveness pair) an
+    absent field keeps its value and a present one sets it, `0` included.
+  * A field that must be positive is therefore rejected when an update sets it
+    to `0`. The exceptions are the versions below 3, where an
+    absent threshold in a present validator group clears the override and the
+    proposer liveness pair is set as a pair (see
+    [proposer liveness](./consensus-proposer-liveness.md#parameters)).
 * **Voting-power threshold.** `UpdateConsensusParams` merges the threshold by
   presence only for a merged result at version 3 or later, as the commitment DIP
   specifies, and keeps the whole-group replacement below it. At version 3 or
@@ -392,7 +411,7 @@ vectors file of this repository. The tests below concern node behavior.
 
 | Area | Required tests |
 | --- | --- |
-| Updates | Different patches reaching the same state hash equally; omitted groups/durations retain values only after activation; invalid values, unknown consensus versions, unsupported fields and any consensus-version decrease, including a present version group with 0, fail closed. |
+| Updates | Different patches reaching the same state hash equally; omitted groups and fields retain their values in every ordinary update (the activating update names every group and duration, the voting-power threshold apart); invalid values, unknown consensus versions, unsupported fields and any consensus-version decrease, including a present version group with 0, fail closed. |
 | Transition | Complete H-1 proposal accepted, incomplete transition rejected; current/next hashes at H-2/H-1/H agree across proposer, validators, stored state and RPC. With unchanged members, an update (activating or later) with an absent threshold keeps a positive override, `0` clears it and resets the derived threshold, and a positive value replaces it; an update without a validator group keeps it. Below version 3, a present validator group with an absent threshold still clears the override. Complete genesis at consensus version 3 works. An InitChain response raising the version from below 3 is checked for completeness on its own: complete accepted (an absent threshold keeps the genesis value), missing group or duration rejected; a response lowering the genesis consensus version rejected, whatever the genesis version. |
 | Authentication | Substitute each previously unhashed field in RPC responses that a light client verifies; correlate response height and signed header. State sync is not tested: it is unsupported. |
 | Application version | Proposal with zero `app_version` rejected; legacy hashes unchanged; field 1 from an old application and in genesis JSON ignored. |
