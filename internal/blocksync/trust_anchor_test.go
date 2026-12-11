@@ -300,7 +300,7 @@ func newAnchoredWitnessChain(ctx context.Context, t *testing.T) anchoredWitnessC
 	t.Helper()
 	genDoc, privVals := factory.RandGenesisDoc(1, factory.ConsensusParams())
 	app := &processProposalRecorder{}
-	applier, _ := newRealApplier(ctx, t, genDoc, app, enableWitnesses(t))
+	applier, _ := newRealApplier(ctx, t, genDoc, app, enableWitnesses())
 	lastCommit := types.NewCommit(0, 0, types.BlockID{}, nil, nil)
 	return anchoredWitnessChain{
 		applier: applier,
