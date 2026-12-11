@@ -6,12 +6,15 @@ import (
 	"math"
 	"os"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+
+	"github.com/dashpay/tenderdash/types"
 )
 
 func TestDefaultConfig(t *testing.T) {
@@ -171,6 +174,89 @@ func TestMempoolConfigValidateBasic(t *testing.T) {
 func TestStateSyncConfigValidateBasic(t *testing.T) {
 	cfg := TestStateSyncConfig()
 	require.NoError(t, cfg.ValidateBasic())
+}
+
+func TestWitnessTrustAnchorConfigValidateBasic(t *testing.T) {
+	validHash := "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+	validPartsHash := "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40"
+	validStateID := "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60"
+
+	// Default has no anchor.
+	def := DefaultWitnessTrustAnchorConfig()
+	require.NoError(t, def.ValidateBasic())
+	_, _, ok, err := def.Parse()
+	require.NoError(t, err)
+	require.False(t, ok)
+
+	// Nil receiver is treated as unset.
+	var nilCfg *WitnessTrustAnchorConfig
+	require.NoError(t, nilCfg.ValidateBasic())
+	_, _, ok, err = nilCfg.Parse()
+	require.NoError(t, err)
+	require.False(t, ok)
+
+	valid := func() *WitnessTrustAnchorConfig {
+		return &WitnessTrustAnchorConfig{
+			Height:     42,
+			Hash:       validHash,
+			PartsTotal: 2,
+			PartsHash:  validPartsHash,
+			StateID:    validStateID,
+		}
+	}
+
+	// Valid complete anchor parses to exact height and BlockID.
+	cfg := valid()
+	require.NoError(t, cfg.ValidateBasic())
+	h, blockID, ok, err := cfg.Parse()
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, int64(42), h)
+	require.True(t, blockID.IsComplete())
+	require.Equal(t, uint32(2), blockID.PartSetHeader.Total)
+	require.Equal(t, strings.ToUpper(validHash), blockID.Hash.String())
+	require.Equal(t, strings.ToUpper(validPartsHash), blockID.PartSetHeader.Hash.String())
+	require.Equal(t, strings.ToUpper(validStateID), blockID.StateID.String())
+
+	// Uppercase hex is accepted.
+	upper := valid()
+	upper.Hash = strings.ToUpper(validHash)
+	upper.PartsHash = strings.ToUpper(validPartsHash)
+	upper.StateID = strings.ToUpper(validStateID)
+	require.NoError(t, upper.ValidateBasic())
+
+	testcases := map[string]func(*WitnessTrustAnchorConfig){
+		"negative height":      func(c *WitnessTrustAnchorConfig) { c.Height = -1 },
+		"zero height":          func(c *WitnessTrustAnchorConfig) { c.Height = 0 },
+		"height only":          func(c *WitnessTrustAnchorConfig) { *c = WitnessTrustAnchorConfig{Height: 10} },
+		"missing hash":         func(c *WitnessTrustAnchorConfig) { c.Hash = "" },
+		"invalid hex hash":     func(c *WitnessTrustAnchorConfig) { c.Hash = "zzzz" },
+		"short hash":           func(c *WitnessTrustAnchorConfig) { c.Hash = validHash[:62] },
+		"long hash":            func(c *WitnessTrustAnchorConfig) { c.Hash = validHash + "00" },
+		"zero parts-total":     func(c *WitnessTrustAnchorConfig) { c.PartsTotal = 0 },
+		"too many parts":       func(c *WitnessTrustAnchorConfig) { c.PartsTotal = types.MaxBlockPartsCount + 1 },
+		"missing parts-hash":   func(c *WitnessTrustAnchorConfig) { c.PartsHash = "" },
+		"invalid parts-hash":   func(c *WitnessTrustAnchorConfig) { c.PartsHash = "not-hex" },
+		"short parts-hash":     func(c *WitnessTrustAnchorConfig) { c.PartsHash = validPartsHash[:62] },
+		"missing state-id":     func(c *WitnessTrustAnchorConfig) { c.StateID = "" },
+		"invalid state-id":     func(c *WitnessTrustAnchorConfig) { c.StateID = "not-hex" },
+		"short state-id":       func(c *WitnessTrustAnchorConfig) { c.StateID = validStateID[:62] },
+		"only parts-total set": func(c *WitnessTrustAnchorConfig) { *c = WitnessTrustAnchorConfig{PartsTotal: 1} },
+	}
+	for name, mutate := range testcases {
+		t.Run(name, func(t *testing.T) {
+			c := valid()
+			mutate(c)
+			require.Error(t, c.ValidateBasic())
+			_, _, _, err := c.Parse()
+			require.Error(t, err)
+		})
+	}
+
+	// Config.ValidateBasic surfaces [witness-trust-anchor] errors.
+	rootCfg := TestConfig()
+	rootCfg.WitnessTrustAnchor.Height = 10
+	require.ErrorContains(t, rootCfg.ValidateBasic(), "witness-trust-anchor")
 }
 
 func TestConsensusConfig_ValidateBasic(t *testing.T) {
