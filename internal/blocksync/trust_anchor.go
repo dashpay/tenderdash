@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/jonboulle/clockwork"
@@ -210,7 +211,9 @@ func (w *anchorWalker) walk(ctx context.Context, anchor TrustAnchor, state sm.St
 	if anchor.Height < low {
 		return 0, nil, errAnchorPassed
 	}
-	ids := make([]anchoredID, anchor.Height-low+1)
+	// Grown as headers are proven, highest first: an anchor height no peer has
+	// reached costs nothing.
+	var ids []anchoredID
 	fetched := map[int64]servedHeader{}
 	refused := map[int64]map[types.NodeID]bool{}
 	want := anchor.BlockID
@@ -228,14 +231,14 @@ func (w *anchorWalker) walk(ctx context.Context, anchor TrustAnchor, state sm.St
 		}
 		delete(fetched, height)
 		if !bytes.Equal(served.header.Hash(), want.Hash) {
-			refuse(refused, height, served.peer)
+			refuse(refused, height, served.peer, true)
 			continue
 		}
 		if !bytes.Equal(served.header.StateID().Hash(), want.StateID) {
 			return 0, nil, fmt.Errorf("%w: the header at height %d has state ID %X, the block ID established for it %v",
 				errAnchorNotConnected, height, served.header.StateID().Hash(), want)
 		}
-		ids[height-low] = packBlockID(want)
+		ids = append(ids, packBlockID(want))
 		delete(refused, height)
 		want = served.header.LastBlockID
 		height--
@@ -248,14 +251,17 @@ func (w *anchorWalker) walk(ctx context.Context, anchor TrustAnchor, state sm.St
 		return 0, nil, fmt.Errorf("%w: the header at height %d names the previous block %v, this node's block %d is %v",
 			errAnchorNotConnected, low, want, state.LastBlockHeight, state.LastBlockID)
 	}
+	slices.Reverse(ids)
 	return low, ids, nil
 }
 
-func refuse(refused map[int64]map[types.NodeID]bool, height int64, peer types.NodeID) {
+// refuse records that peer served no usable header for height; mismatched says
+// it served one with another hash than the one established.
+func refuse(refused map[int64]map[types.NodeID]bool, height int64, peer types.NodeID, mismatched bool) {
 	if refused[height] == nil {
 		refused[height] = map[types.NodeID]bool{}
 	}
-	refused[height][peer] = true
+	refused[height][peer] = mismatched
 }
 
 // fetch requests the header at top, and those below it down to low, each from
@@ -285,7 +291,8 @@ func (w *anchorWalker) fetch(
 			continue
 		}
 		for _, peer := range peers {
-			if busy[peer.peerID] || refused[height][peer.peerID] || height < peer.base || height >= peer.height {
+			_, isRefused := refused[height][peer.peerID]
+			if busy[peer.peerID] || isRefused || height < peer.base || height >= peer.height {
 				continue
 			}
 			busy[peer.peerID] = true
@@ -314,7 +321,7 @@ func (w *anchorWalker) fetch(
 	for i, req := range requests {
 		lb := served[i]
 		if lb == nil || lb.SignedHeader == nil || lb.Header == nil || lb.Height != req.height {
-			refuse(refused, req.height, req.peer)
+			refuse(refused, req.height, req.peer, false)
 			continue
 		}
 		fetched[req.height] = servedHeader{header: lb.Header, peer: req.peer}
@@ -322,19 +329,58 @@ func (w *anchorWalker) fetch(
 	if _, ok := fetched[top]; ok || (len(requests) > 0 && requests[0].height == top) {
 		return nil
 	}
-	if len(peers) > 0 {
-		w.logger.Error("no peer serves a header below the witness trust anchor, asking again; witnesses are validated meanwhile",
-			"height", top,
-			"anchor_height", anchorHeight,
-			"peers", len(peers),
-			"retry_in", w.retry)
-	}
+	w.reportUnserved(anchorHeight, top, peers, refused[top])
 	delete(refused, top)
 	select {
 	case <-ctx.Done():
 		return ctx.Err()
 	case <-w.clock.After(w.retry):
 		return nil
+	}
+}
+
+// reportUnserved reports, unless no peer is known yet, why no peer is left to
+// ask for the header at top.
+func (w *anchorWalker) reportUnserved(anchorHeight, top int64, peers []PeerData, refused map[types.NodeID]bool) {
+	if len(peers) == 0 {
+		return
+	}
+	var maxPeerHeight int64
+	for _, peer := range peers {
+		maxPeerHeight = max(maxPeerHeight, peer.height)
+	}
+	mismatched := false
+	for _, m := range refused {
+		mismatched = mismatched || m
+	}
+	switch {
+	case maxPeerHeight <= top && top == anchorHeight:
+		w.logger.Error("no peer has reached the witness trust anchor height, asking again; "+
+			"block sync does not hand over to consensus below it",
+			"height", top,
+			"anchor_height", anchorHeight,
+			"max_peer_height", maxPeerHeight,
+			"setting", "witness-trust-anchor",
+			"retry_in", w.retry)
+	case mismatched && top == anchorHeight:
+		w.logger.Error("peers serve a header at the witness trust anchor height whose hash is not the anchor's, "+
+			"asking again; check the anchor hash",
+			"anchor_height", anchorHeight,
+			"setting", "witness-trust-anchor",
+			"retry_in", w.retry)
+	case mismatched:
+		w.logger.Error("peers serve a header below the witness trust anchor whose hash is not the one established, "+
+			"asking again",
+			"height", top,
+			"anchor_height", anchorHeight,
+			"retry_in", w.retry)
+	default:
+		w.logger.Error("no peer serves a header below the witness trust anchor, asking again; "+
+			"witnesses are validated meanwhile",
+			"height", top,
+			"anchor_height", anchorHeight,
+			"peers", len(peers),
+			"retry_in", w.retry)
 	}
 }
 
