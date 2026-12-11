@@ -66,8 +66,8 @@ processed as `spec/core/segregated-witness.md` ("ABCI handshake") requires
 | no | none | either | replay stops |
 | no | `validated` | no | replay stops |
 
-From `CONSENSUS_VERSION_3`, `replayBlock` also loads the validator set of
-each height and compares the `ProcessProposal` result with the stored header
+`replayBlock` loads the validator set of each height at every consensus
+version. From `CONSENSUS_VERSION_3` it also compares the `ProcessProposal` result with the stored header
 (app hash, results hash, `NextValidatorsHash`, `NextConsensusHash`,
 `ValidateHeaderWithRoundState`) before `FinalizeBlock`; for the last block,
 `FinalizeBlock` does that comparison itself before it calls the application.
