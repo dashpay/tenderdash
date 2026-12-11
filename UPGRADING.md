@@ -4,6 +4,25 @@ This guide provides instructions for upgrading to specific versions of Tenderdas
 
 ## Unreleased
 
+### BREAKING: consensus parameters no longer carry an application version
+
+`ConsensusParams.version.app_version` (protobuf field 1 of `VersionParams`) is
+removed and reserved; `types.VersionParams.AppVersion` is gone.
+
+- Applications must stop setting it. Older applications that still send it are
+  not rejected: protobuf decoding drops the field.
+- The application version in node state follows the committed block header,
+  which `ResponsePrepareProposal.app_version` sets.
+- `RequestInitChain` carries no application version. The application must
+  determine its initial protocol version itself, for example per network or
+  from the genesis `app_state`. Dash Platform must do so before upgrading.
+- Genesis files containing `consensus_params.version.app_version` still load;
+  the value is ignored.
+- `/consensus_params`, `/genesis` and `/block_results` no longer report it.
+
+A genesis at consensus version 3 or later must set `timeout.proposer_heartbeat`
+and `timeout.proposer_silence`. This release still rejects consensus version 3.
+
 ### Service lifecycle
 
 `WSRPCConnection` implementations must provide `Go(func(context.Context)) bool`
