@@ -10,7 +10,9 @@
 > No released
 > version implements them. Until they are implemented, the other pages of
 > this specification describe the protocol in force and do not mention
-> witnesses, except the two draft rows of `BlockParams`. The rationale, the rejected
+> witnesses; the [`BlockParams` protobuf schema](../../proto/tendermint/types/params.proto)
+> already declares the two draft fields `max_witness_bytes` and
+> `witness_retention`. The rationale, the rejected
 > alternatives and the open questions are in
 > [ADR D002](../../docs/architecture/adr-d002-segregated-witness.md).
 
@@ -192,9 +194,12 @@ In the JSON of the genesis document the two `BlockParams` fields are
   default, and no parameter update replaces a zero or an absent value by one.
 - Activating segregated witness requires both parameters, stated explicitly and
   positive: the update that raises the consensus version to 3 and a genesis at
-  consensus version 3 name `max_witness_bytes > 0` and `witness_retention > 0`,
-  and Tenderdash rejects any other. A later update may set `max_witness_bytes`
-  back to `0`, as below.
+  consensus version 3 or higher name `max_witness_bytes > 0` and
+  `witness_retention > 0`, and after merging the genesis with
+  `ResponseInitChain` both parameters MUST remain positive in the effective
+  initial parameters when the chain starts at consensus version 3 or higher;
+  Tenderdash rejects any other. A later ordinary update may set
+  `max_witness_bytes` back to `0`, as below.
 - Under `CONSENSUS_VERSION_3`, `ConsensusHash` is the hash of the complete
   `HashedParamsV2` snapshot of the full parameter commitment
   ([#1593](https://github.com/dashpay/tenderdash/pull/1593)). The two
@@ -289,7 +294,7 @@ and `H`; the Tenderdash side of the commitment calls them `H-1` and `H`.
      completion happens in memory; the genesis file is not rewritten.
      Tenderdash sends these genesis parameters in `RequestInitChain`, as
      before; it does not fill the proposer liveness pair. A genesis at
-     consensus version 3 states `proposer_heartbeat` and `proposer_silence`, as the DIP [dashpay/dips#207](https://github.com/dashpay/dips/pull/207)
+     consensus version 3 or higher states `proposer_heartbeat` and `proposer_silence`, as the DIP [dashpay/dips#207](https://github.com/dashpay/dips/pull/207)
      ("Activation and ordinary updates") requires of such a genesis, and
      `max_witness_bytes` and `witness_retention`, each positive, as this page
      requires, so its
@@ -312,7 +317,13 @@ and `H`; the Tenderdash side of the commitment calls them `H-1` and `H`.
   Presence of single fields of the other groups is out of scope. The merged
   result MUST be the complete, validated snapshot that the DIP [dashpay/dips#207](https://github.com/dashpay/dips/pull/207)
   ("Activation and ordinary updates") requires of such a chain; there is no
-  activating update to check completeness later.
+  activating update to check completeness later. After merging the genesis
+  parameters with `ResponseInitChain`, if the chain starts at consensus
+  version 3 or higher, both `max_witness_bytes` and `witness_retention` MUST
+  remain positive; Tenderdash rejects the effective initial parameters if
+  either is zero (for example, when `ResponseInitChain` returns a block group
+  without them). Later ordinary updates may disable witnesses by setting
+  `max_witness_bytes` to `0`.
 - Proposer selection and proposer liveness under version 3 are those of
   version 2.
 - Replay and sync apply to each height the parameters that were in force at
@@ -1302,7 +1313,9 @@ without `witness_part_set_header`; `HashedParamsV2` with a zero and a
 positive `max_witness_bytes` and `witness_retention`; a block-group update that
 changes only `max_bytes` and resends both witness parameters, and one that
 leaves them out and so sets both to zero; an activation update and a version 3
-genesis that leave either of them out or state it as zero, both rejected; the retention window after a decrease
+genesis that leave either of them out or state it as zero, and a
+`ResponseInitChain` that clears or sets either to zero in the merged initial
+parameters at consensus version 3 or higher, all rejected; the retention window after a decrease
 of `witness_retention`, to zero included, with the last block that carries a
 sidecar; a
 `RequestProcessProposal` and a `ResponsePrepareProposal` at the size limits; a
