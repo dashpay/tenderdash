@@ -2,6 +2,7 @@ package blocksync
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -11,6 +12,15 @@ import (
 	sm "github.com/dashpay/tenderdash/internal/state"
 	"github.com/dashpay/tenderdash/libs/log"
 	"github.com/dashpay/tenderdash/types"
+)
+
+var (
+	// errSidecarNeeded is returned for a verified block with a witness commitment,
+	// under CONSENSUS_VERSION_3, when no sidecar is given.
+	errSidecarNeeded = errors.New("the witness sidecar of the block is needed")
+	// errWrongSidecar is returned for a sidecar that is not the one the verified
+	// block commits to: whoever served it is faulty.
+	errWrongSidecar = errors.New("served sidecar does not match the block's witness commitment")
 )
 
 type (
@@ -84,26 +94,27 @@ func (e *blockApplier) Apply(
 	defer e.mtx.Unlock()
 	e.observeWait()
 	defer func() { e.lastDone = time.Now() }()
-	return e.apply(ctx, block, blockBytes, commit, 0)
+	return e.apply(ctx, block, blockBytes, commit, nil, 0)
 }
 
 // ApplyBytes is Apply for a block held only as the bytes it was committed with:
 // it decodes the block from them first. Block sync keeps pending blocks in that
 // form, so that a response waiting for a lower height does not hold a decoded
-// copy beside its bytes.
-func (e *blockApplier) ApplyBytes(ctx context.Context, blockBytes []byte, commit *types.Commit) error {
+// copy beside its bytes. sidecar is the served witness sidecar of the block, or
+// nil.
+func (e *blockApplier) ApplyBytes(ctx context.Context, blockBytes []byte, commit *types.Commit, sidecar []byte) error {
 	e.mtx.Lock()
 	defer e.mtx.Unlock()
 	e.observeWait()
 	defer func() { e.lastDone = time.Now() }()
 
 	start := time.Now()
-	block, err := decodeBlock(blockBytes)
+	block, err := decodeBlockAt(blockBytes, e.state.ConsensusParams.Version.SegregatedWitnessEnabled())
 	decodeTime := e.observeSince("decode", start)
 	if err != nil {
 		return err
 	}
-	return e.apply(ctx, block, blockBytes, commit, decodeTime)
+	return e.apply(ctx, block, blockBytes, commit, sidecar, decodeTime)
 }
 
 // observeWait records the time between the end of the previous apply and the
@@ -117,13 +128,26 @@ func (e *blockApplier) observeWait() {
 
 // apply is Apply with the lock held. decodeTime is how long decoding block
 // took, counted with building its part set in the per-block timings.
+//
+// Under CONSENSUS_VERSION_3 a block with a witness commitment is processed with
+// sidecar, after the block and its commit are verified; errSidecarNeeded asks
+// for it, and errWrongSidecar refuses one that is not the committed one. Below
+// it the commitment is skipped, as earlier releases skip it.
 func (e *blockApplier) apply(
 	ctx context.Context,
 	block *types.Block,
 	blockBytes []byte,
 	commit *types.Commit,
+	sidecar []byte,
 	decodeTime time.Duration,
 ) error {
+	params := e.state.ConsensusParams
+	if !params.Version.SegregatedWitnessEnabled() {
+		block.WitnessPartSetHeader = nil
+	} else if size := int64(len(blockBytes)); size > params.Block.MaxBytes {
+		return fmt.Errorf("block of %d bytes exceeds the maximum of %d bytes", size, params.Block.MaxBytes)
+	}
+
 	// The part set is needed twice: to derive the block ID and to persist the
 	// block. Building it builds a Merkle tree over the parts, so build it once
 	// and pass it to both. It is cut from the bytes the block was committed
@@ -143,6 +167,10 @@ func (e *blockApplier) apply(
 		return err
 	}
 	verifyTime := time.Since(start)
+	witnesses, err := blockWitnesses(block, sidecar, params.Block.MaxWitnessBytes)
+	if err != nil {
+		return err
+	}
 
 	// Validate the app response before persisting; save before FinalizeBlock so
 	// crash recovery never finds the block store behind the application.
@@ -153,7 +181,7 @@ func (e *blockApplier) apply(
 		e.processedState.WitnessesOmitted || !e.processedBlockID.Equals(blockID) ||
 		!e.processedState.MatchesBlock(block.Header, commit.Round) {
 		e.processedState = nil
-		processed, err := e.blockExec.ProcessProposal(ctx, block, sm.BlockWitnesses{}, commit.Round, e.state, true,
+		processed, err := e.blockExec.ProcessProposal(ctx, block, witnesses, commit.Round, e.state, true,
 			e.lastCommit)
 		if err != nil {
 			panic(fmt.Sprintf("failed to process committed block (%d:%X): %v", block.Height, block.Hash(), err))
@@ -168,7 +196,14 @@ func (e *blockApplier) apply(
 	processTime := time.Since(start)
 
 	start = time.Now()
-	e.store.SaveBlock(block, blockParts, commit)
+	if witnesses.Parts != nil {
+		err := e.store.SaveBlockWithWitness(block, blockParts, commit, witnesses.Parts, types.WitnessStatusValidated)
+		if err != nil {
+			panic(fmt.Sprintf("failed to save committed block (%d:%X) with its sidecar: %v", block.Height, block.Hash(), err))
+		}
+	} else {
+		e.store.SaveBlock(block, blockParts, commit)
+	}
 	saveTime := e.observeSince("save", start)
 
 	start = time.Now()
@@ -188,6 +223,29 @@ func (e *blockApplier) apply(
 	// metric costs nothing extra here
 	e.metrics.RecordConsMetrics(block, blockParts.ByteSize())
 	return nil
+}
+
+// blockWitnesses returns the sidecar block is processed with: none for a block
+// without a witness commitment, otherwise sidecar cut into parts, which must give
+// the committed witness part set header.
+func blockWitnesses(block *types.Block, sidecar []byte, maxWitnessBytes int64) (sm.BlockWitnesses, error) {
+	header := block.WitnessPartSetHeader
+	switch {
+	case header == nil:
+		return sm.BlockWitnesses{}, nil
+	case sidecar == nil:
+		return sm.BlockWitnesses{}, errSidecarNeeded
+	case int64(len(sidecar)) > maxWitnessBytes:
+		return sm.BlockWitnesses{}, fmt.Errorf("%w: %d bytes, max %d", errWrongSidecar, len(sidecar), maxWitnessBytes)
+	}
+	parts, err := types.MakeWitnessPartSet(sidecar)
+	if err != nil {
+		return sm.BlockWitnesses{}, fmt.Errorf("%w: %w", errWrongSidecar, err)
+	}
+	if !parts.Header().Equals(*header) {
+		return sm.BlockWitnesses{}, fmt.Errorf("%w: part set header %v, committed %v", errWrongSidecar, parts.Header(), *header)
+	}
+	return sm.BlockWitnesses{Parts: parts}, nil
 }
 
 // Timings returns the average per-block cost of each stage of the apply

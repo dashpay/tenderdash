@@ -269,7 +269,8 @@ func (b *Block) ValidateWitnessCommitment(params ConsensusParams) error {
 
 // ReceivedBlockFromProto decodes a block received from a peer as releases
 // without segregated witness see it: Block.WitnessPartSetHeader is skipped.
-// BlockFromProto keeps it, for blocks the node stored itself.
+// BlockFromProto keeps it; block sync uses it and skips the field below
+// CONSENSUS_VERSION_3.
 func ReceivedBlockFromProto(bp *tmproto.Block) (*Block, error) {
 	if bp == nil {
 		return nil, errors.New("nil block")

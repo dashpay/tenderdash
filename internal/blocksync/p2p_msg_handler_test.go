@@ -625,18 +625,19 @@ func TestBlockResponseWireCompatible(t *testing.T) {
 	require.Equal(t, block.Hash(), decodedBlock.Hash())
 }
 
-// A block received from a peer is seen as earlier releases see it: its witness
-// part set header is skipped.
-func TestDecodeBlockSkipsWitnessPartSetHeader(t *testing.T) {
+// A block received from a peer keeps its witness commitment: the applier skips
+// it below CONSENSUS_VERSION_3.
+func TestDecodeBlockKeepsWitnessPartSetHeader(t *testing.T) {
 	ctx := context.Background()
 	valSet, privVals := factory.MockValidatorSet()
 	state := fakeInitialState(valSet)
 	block := statefactory.MakeBlocks(ctx, t, 1, &state, privVals, 1)[0]
-	block.WitnessPartSetHeader = &types.PartSetHeader{Total: 1, Hash: bytes.Repeat([]byte{1}, 32)}
+	header := types.PartSetHeader{Total: 1, Hash: bytes.Repeat([]byte{1}, 32)}
+	block.WitnessPartSetHeader = &header
 
 	decoded, err := decodeBlock(blockBytes(t, block))
 	require.NoError(t, err)
-	require.Nil(t, decoded.WitnessPartSetHeader)
+	require.Equal(t, &header, decoded.WitnessPartSetHeader)
 	require.Equal(t, block.Hash(), decoded.Hash())
 }
 
@@ -722,4 +723,125 @@ func TestBlockResponseRetainsOnlyItsBytes(t *testing.T) {
 	t.Logf("charged %d bytes, retained %d more", charged, retained)
 	require.Less(t, retained, int64(charged)/2,
 		"a pending response must not keep a decoded copy of its block")
+}
+
+func (suite *BlockP2PMessageHandlerTestSuite) TestHandleWitnessRequest() {
+	ctx := context.Background()
+	peerID := types.NodeID("peer")
+	const height = int64(1001)
+	testCases := []struct {
+		name     string
+		sidecar  []byte
+		wantResp proto.Message
+	}{
+		{name: "not held", wantResp: &bcproto.NoWitnessResponse{Height: height}},
+		{
+			name:     "held",
+			sidecar:  []byte{0x0a, 1, 9},
+			wantResp: &bcproto.WitnessResponse{Height: height, Witness: []byte{0x0a, 1, 9}},
+		},
+	}
+	suite.handler.witnessesActive = func() bool { return true }
+	for _, tc := range testCases {
+		suite.Run(tc.name, func() {
+			suite.fakeStore.On("LoadWitnessData", height).Once().Return(tc.sidecar)
+			sent := make(chan struct{})
+			suite.fakeP2PChannel.
+				On("Send", mock.Anything, mock.MatchedBy(suite.envelopeArg(peerID, tc.wantResp))).
+				Once().
+				Run(func(args mock.Arguments) {
+					notifyDelivery(args)
+					close(sent)
+				}).
+				Return(nil)
+			suite.Require().NoError(suite.handleMessage(ctx, &bcproto.WitnessRequest{Height: height}, peerID))
+			select {
+			case <-sent:
+			case <-time.After(5 * time.Second):
+				suite.FailNow("no witness response sent")
+			}
+		})
+	}
+}
+
+// Witness requests are served from the same bounded per-peer queue as block
+// requests.
+func (suite *BlockP2PMessageHandlerTestSuite) TestWitnessRequestsShareThePerPeerQueue() {
+	handler := &blockP2PMessageHandler{
+		logger:          suite.logger,
+		responseQueues:  make(map[types.NodeID][]blockResponseJob),
+		activePeers:     make(map[types.NodeID]bool),
+		responseWake:    make(chan struct{}, 1),
+		peerConnections: map[types.NodeID]peerConnectionState{"peer": {connID: 1, live: true}},
+		lastConnID:      1,
+		witnessesActive: func() bool { return true },
+	}
+	for i := 0; i < maxPendingRequestsPerPeer; i++ {
+		handler.enqueueBlockResponse(blockResponseJob{
+			envelope: p2p.Envelope{From: "peer", ConnID: 1, Message: &bcproto.BlockRequest{Height: int64(i)}},
+		})
+	}
+	suite.Require().NoError(handler.Handle(context.Background(), suite.fakeClient, &p2p.Envelope{
+		From:    "peer",
+		ConnID:  1,
+		Message: &bcproto.WitnessRequest{Height: 1},
+	}))
+	suite.Len(handler.responseQueues["peer"], maxPendingRequestsPerPeer)
+}
+
+func (suite *BlockP2PMessageHandlerTestSuite) TestHandleStatusResponseWitnessBase() {
+	ctx := context.Background()
+	testCases := []struct {
+		name        string
+		witnessBase int64
+		want        int64
+	}{
+		{name: "at base", witnessBase: 1000, want: 1000},
+		{name: "one above height", witnessBase: 1002, want: 1002},
+		{name: "below base is ignored", witnessBase: 999, want: 0},
+		{name: "above height plus one is ignored", witnessBase: 1003, want: 0},
+		{name: "not reported", witnessBase: 0, want: 0},
+	}
+	for _, tc := range testCases {
+		suite.Run(tc.name, func() {
+			suite.fakePeerAdder.
+				On("AddPeer", mock.MatchedBy(func(peer PeerData) bool {
+					return peer.height == 1001 && peer.base == 1000 && peer.witnessBase == tc.want
+				})).
+				Once()
+			suite.Require().NoError(suite.handleMessage(ctx,
+				&bcproto.StatusResponse{Height: 1001, Base: 1000, WitnessBase: tc.witnessBase}, "peer"))
+		})
+	}
+}
+
+func (suite *BlockP2PMessageHandlerTestSuite) TestStatusRequestReportsTheWitnessBase() {
+	ctx := context.Background()
+	suite.handler.witnessBase = func() int64 { return 1000 }
+	suite.fakeStore.On("Height").Once().Return(int64(1001))
+	suite.fakeStore.On("Base").Once().Return(int64(990))
+	want := &bcproto.StatusResponse{Height: 1001, Base: 990, WitnessBase: 1000}
+	suite.fakeP2PChannel.
+		On("Send", ctx, mock.MatchedBy(suite.envelopeArg("peer", want))).
+		Once().
+		Run(notifyDelivery).
+		Return(nil)
+	suite.Require().NoError(suite.handleMessage(ctx, &bcproto.StatusRequest{}, "peer"))
+}
+
+// Before activation a WitnessRequest is dropped without an answer and without
+// an error, so the requesting peer is not penalized (earlier releases refuse it
+// as an unrecognized message and mark the peer bad): no Send expectation.
+func (suite *BlockP2PMessageHandlerTestSuite) TestWitnessRequestBeforeActivationIsRefused() {
+	for name, active := range map[string]func() bool{
+		"not wired":         nil,
+		"before activation": func() bool { return false },
+	} {
+		suite.Run(name, func() {
+			suite.handler.witnessesActive = active
+			err := suite.handleMessage(context.Background(), &bcproto.WitnessRequest{Height: 1}, "peer")
+			suite.Require().NoError(err)
+			suite.Zero(suite.handler.queuedResponses)
+		})
+	}
 }

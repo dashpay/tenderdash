@@ -55,6 +55,15 @@ func (e *ErrBlockNotFound) Error() string {
 	return fmt.Sprintf("peer does not have block at height %d", e.Height)
 }
 
+// ErrWitnessNotFound reports that a peer does not hold the requested sidecar.
+type ErrWitnessNotFound struct {
+	Height int64
+}
+
+func (e *ErrWitnessNotFound) Error() string {
+	return fmt.Sprintf("peer does not hold the witness sidecar at height %d", e.Height)
+}
+
 type (
 	// Sender is the interface that wraps Send method
 	Sender interface {
@@ -67,6 +76,9 @@ type (
 		// Since the request is asynchronous, then the method returns a promise that will be resolved
 		// as a response will be received or rejected by timeout, otherwise returns an error
 		GetBlock(ctx context.Context, height int64, peerID types.NodeID) (*promise.Promise[*bcproto.BlockResponse], error)
+		// GetWitness requests the witness sidecar of the block at a height from a peer. The
+		// promise is rejected with ErrWitnessNotFound when the peer does not hold it.
+		GetWitness(ctx context.Context, height int64, peerID types.NodeID) (*promise.Promise[*bcproto.WitnessResponse], error)
 		// GetSyncStatus requests a block synchronization status from all connected peers
 		GetSyncStatus(ctx context.Context) error
 	}
@@ -214,6 +226,23 @@ func (c *Client) GetBlock(ctx context.Context, height int64, peerID types.NodeID
 		return nil, err
 	}
 	return newPromise[*bcproto.BlockResponse](ctx, reqID, respCh, c), nil
+}
+
+// GetWitness requests the witness sidecar of the block at height from a peer and
+// returns promise.Promise which resolves the result if a response is received
+// in time, otherwise rejects
+func (c *Client) GetWitness(
+	ctx context.Context,
+	height int64,
+	peerID types.NodeID,
+) (*promise.Promise[*bcproto.WitnessResponse], error) {
+	reqID := uuid.NewString()
+	observer, _ := ctx.Value(blockObserverKey{}).(BlockRequestObserver)
+	respCh, err := c.sendWithResponse(ctx, reqID, peerID, &bcproto.WitnessRequest{Height: height}, observer)
+	if err != nil {
+		return nil, err
+	}
+	return newPromise[*bcproto.WitnessResponse](ctx, reqID, respCh, c), nil
 }
 
 // GetChunk requests a chunk from a peer and returns promise.Promise which resolve the result
@@ -451,8 +480,11 @@ func (c *Client) resolve(ctx context.Context, envelope *p2p.Envelope) error {
 		}
 	}
 	res := result{Value: envelope.Message, ConnID: envelope.ConnID}
-	if msg, ok := envelope.Message.(*bcproto.NoBlockResponse); ok {
+	switch msg := envelope.Message.(type) {
+	case *bcproto.NoBlockResponse:
 		res.Err = &ErrBlockNotFound{Height: msg.Height}
+	case *bcproto.NoWitnessResponse:
+		res.Err = &ErrWitnessNotFound{Height: msg.Height}
 	}
 	return c.resolveMessage(ctx, respID, res)
 }
@@ -627,7 +659,8 @@ func newPromise[T proto.Message](
 func isMessageResolvable(msg proto.Message) bool {
 	// This list should be expanded using other response messages
 	switch msg.(type) {
-	case *bcproto.BlockResponse, *bcproto.NoBlockResponse:
+	case *bcproto.BlockResponse, *bcproto.NoBlockResponse,
+		*bcproto.WitnessResponse, *bcproto.NoWitnessResponse:
 		return true
 	}
 	return false

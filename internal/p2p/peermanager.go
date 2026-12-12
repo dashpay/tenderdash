@@ -374,6 +374,7 @@ type PeerManager struct {
 	evict          map[types.NodeID]bool                    // peers scheduled for eviction (Connected → EvictNext)
 	evicting       map[types.NodeID]bool                    // peers being evicted (EvictNext → Disconnected)
 	connIDs        map[types.NodeID]uint64                  // live connection generation (Ready → Disconnected)
+	rotated        map[types.NodeID]peerRotation            // peers rotated out (RotatePeer → delay elapses)
 	// connIDCounter mints a monotonic generation for each connection as it is
 	// readied, so a reconnect under the same NodeID is told apart from the
 	// connection it replaced (see PeerUpdate.ConnID / Envelope.ConnID).
@@ -415,6 +416,7 @@ func NewPeerManager(_ctx context.Context, selfID types.NodeID, peerDB dbm.DB, op
 		evict:         map[types.NodeID]bool{},
 		evicting:      map[types.NodeID]bool{},
 		connIDs:       map[types.NodeID]uint64{},
+		rotated:       map[types.NodeID]peerRotation{},
 		subscriptions: map[*PeerUpdates]*PeerUpdates{},
 	}
 
@@ -865,6 +867,11 @@ func (m *PeerManager) tryDialNext() (NodeAddress, time.Duration) {
 			}
 		}
 
+		if delay := m.rotationDelay(peer.ID); delay > 0 {
+			nextRetry = min(nextRetry, delay)
+			continue
+		}
+
 		if delay := time.Until(peer.LastDisconnected.Add(m.options.DisconnectCooldownPeriod)); delay > 0 {
 			nextRetry = min(nextRetry, delay)
 			m.logger.Trace("peer within disconnect cooldown period, skipping", "peer", peer, "cooldown_period", m.options.DisconnectCooldownPeriod)
@@ -1045,6 +1052,9 @@ func (m *PeerManager) Accepted(peerID types.NodeID, peerOpts ...func(*peerInfo))
 	}
 	if m.options.MaxConnected > 0 && len(m.connected) >= int(m.options.MaxConnected)+int(m.options.MaxConnectedUpgrade) {
 		return fmt.Errorf("already connected to maximum number of peers")
+	}
+	if delay := m.rotationDelay(peerID); delay > 0 {
+		return fmt.Errorf("peer %q was rotated out, accepted again in %v", peerID, delay)
 	}
 
 	peer, ok := m.store.Get(peerID)
@@ -2179,6 +2189,56 @@ func keyPeerInfoRange() ([]byte, []byte) {
 		panic(err)
 	}
 	return start, end
+}
+
+// peerRotation is how often a peer was rotated out, and until when it is
+// neither dialed nor accepted.
+type peerRotation struct {
+	count uint32
+	until time.Time
+}
+
+const (
+	// rotationBaseDelay is how long a peer rotated out for the first time is
+	// neither dialed nor accepted; each further rotation doubles it.
+	rotationBaseDelay = time.Minute
+	// maxRotationDoublings bounds the doubling of rotationBaseDelay.
+	maxRotationDoublings = 16
+)
+
+// RotatePeer disconnects a connected peer to make room for one not tried yet,
+// without lowering its score. A peer with a reserved slot, persistent or
+// protected, is kept. The peer is neither dialed nor accepted for a delay that
+// doubles with each rotation, up to MaxRetryTime, so that peers never rotated
+// out are tried first and the others again with increasing delays. It reports
+// whether the peer is rotated out.
+func (m *PeerManager) RotatePeer(peerID types.NodeID) bool {
+	m.mtx.Lock()
+	defer m.mtx.Unlock()
+	if !m.isConnected(peerID) || m.evict[peerID] || m.evicting[peerID] ||
+		m.options.isPersistent(peerID) || m.protectedPeers[peerID] {
+		return false
+	}
+	rotation := m.rotated[peerID]
+	delay := rotationBaseDelay << min(rotation.count, maxRotationDoublings)
+	if m.options.MaxRetryTime > 0 {
+		delay = min(delay, m.options.MaxRetryTime)
+	}
+	m.rotated[peerID] = peerRotation{count: rotation.count + 1, until: time.Now().Add(delay)}
+	m.evict[peerID] = true
+	m.evictWaker.Wake()
+	return true
+}
+
+// rotationDelay returns how long a rotated-out peer is still neither dialed nor
+// accepted. A peer that holds a reserved slot now has none. The caller must hold
+// the mutex lock.
+func (m *PeerManager) rotationDelay(peerID types.NodeID) time.Duration {
+	rotation, ok := m.rotated[peerID]
+	if !ok || m.options.isPersistent(peerID) || m.protectedPeers[peerID] {
+		return 0
+	}
+	return time.Until(rotation.until)
 }
 
 // EvictPeer evicts a peer by a node id

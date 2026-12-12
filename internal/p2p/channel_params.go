@@ -183,7 +183,10 @@ func ResolveChannelID(msg proto.Message) ChannelID {
 		*blocksync.BlockResponse,
 		*blocksync.NoBlockResponse,
 		*blocksync.StatusRequest,
-		*blocksync.StatusResponse:
+		*blocksync.StatusResponse,
+		*blocksync.WitnessRequest,
+		*blocksync.WitnessResponse,
+		*blocksync.NoWitnessResponse:
 		return BlockSyncChannel
 	// State sync
 	case *statesync.ChunkRequest,

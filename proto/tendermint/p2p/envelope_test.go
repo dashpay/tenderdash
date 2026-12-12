@@ -41,28 +41,30 @@ func TestEnvelopeCarriesEveryConsensusMessage(t *testing.T) {
 	}
 }
 
-// Block sync witness messages are not routed yet: a received one is refused as
-// unrecognized, as earlier releases refuse it, and none can be wrapped to send.
-func TestEnvelopeRefusesBlockSyncWitnessMessages(t *testing.T) {
+// Block sync witness messages travel inside a p2p Envelope with tags 35 to 37.
+func TestEnvelopeCarriesBlockSyncWitnessMessages(t *testing.T) {
 	testCases := []struct {
 		msg proto.Message
-		sum isEnvelope_Sum
+		tag int32
 	}{
-		{&blocksync.WitnessRequest{Height: 1}, &Envelope_WitnessRequest{WitnessRequest: &blocksync.WitnessRequest{Height: 1}}},
-		{&blocksync.WitnessResponse{Height: 1, Witness: []byte{1}},
-			&Envelope_WitnessResponse{WitnessResponse: &blocksync.WitnessResponse{Height: 1, Witness: []byte{1}}}},
-		{&blocksync.NoWitnessResponse{Height: 1}, &Envelope_NoWitnessResponse{NoWitnessResponse: &blocksync.NoWitnessResponse{Height: 1}}},
+		{&blocksync.WitnessRequest{Height: 1}, 35},
+		{&blocksync.WitnessResponse{Height: 1, Witness: []byte{1}}, 36},
+		{&blocksync.NoWitnessResponse{Height: 1}, 37},
 	}
 	for _, tc := range testCases {
 		t.Run(reflect.TypeOf(tc.msg).Elem().Name(), func(t *testing.T) {
-			require.Error(t, (&Envelope{}).Wrap(tc.msg))
-
-			bz, err := proto.Marshal(&Envelope{Sum: tc.sum})
+			var envelope Envelope
+			require.NoError(t, envelope.Wrap(tc.msg))
+			bz, err := proto.Marshal(&envelope)
 			require.NoError(t, err)
+			// field tag, wire type 2: a two-byte varint key
+			require.Equal(t, []byte{byte(tc.tag<<3|2) | 0x80, byte(tc.tag >> 4)}, bz[:2])
+
 			var decoded Envelope
 			require.NoError(t, proto.Unmarshal(bz, &decoded))
-			_, err = decoded.Unwrap()
-			require.Error(t, err)
+			unwrapped, err := decoded.Unwrap()
+			require.NoError(t, err)
+			assert.Equal(t, tc.msg, unwrapped)
 		})
 	}
 }

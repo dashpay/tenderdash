@@ -266,6 +266,18 @@ func makeNextBlockWithBytes(ctx context.Context,
 		partSet, err = block.MakePartSet(types.BlockPartSizeBytes)
 		require.NoError(t, err)
 	}
+	blockID, seenCommit := commitBlock(ctx, t, state, signer, block, partSet)
+	return block, blockID, partSet, seenCommit
+}
+
+// commitBlock returns the block ID of block committed as partSet and a commit
+// for it signed by signer.
+func commitBlock(ctx context.Context,
+	t *testing.T,
+	state sm.State,
+	signer types.PrivValidator,
+	block *types.Block,
+	partSet *types.PartSet) (types.BlockID, *types.Commit) {
 	blockID := block.BlockID(partSet)
 
 	// Simulate a commit for the current height
@@ -294,7 +306,7 @@ func makeNextBlockWithBytes(ctx context.Context,
 			QuorumHash: state.Validators.QuorumHash,
 		},
 	)
-	return block, blockID, partSet, seenCommit
+	return blockID, seenCommit
 }
 
 func (rts *reactorTestSuite) start(ctx context.Context, t *testing.T) {

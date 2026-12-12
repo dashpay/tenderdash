@@ -47,6 +47,11 @@ type (
 		cancel     context.CancelFunc
 		workers    sync.WaitGroup
 		deliveries sync.WaitGroup
+		// witnessBase returns the witness base to report in a status; nil reports none.
+		witnessBase func() int64
+		// witnessesActive says CONSENSUS_VERSION_3 is in force at the latest
+		// stored height; until it is, witness requests are dropped unanswered.
+		witnessesActive func() bool
 
 		responseMtx     sync.Mutex
 		responseQueues  map[types.NodeID][]blockResponseJob
@@ -71,8 +76,12 @@ func consumerHandler(
 	logger log.Logger,
 	store sm.BlockStore,
 	peerAdder PeerAdder,
+	witnessBase func() int64,
+	witnessesActive func() bool,
 ) (client.ConsumerParams, *blockP2PMessageHandler) {
 	handler := newBlockP2PMessageHandler(ctx, logger, store, peerAdder)
+	handler.witnessBase = witnessBase
+	handler.witnessesActive = witnessesActive
 	return client.ConsumerParams{
 		ReadChannels: []p2p.ChannelID{p2p.BlockSyncChannel},
 		Handler: client.HandlerWithMiddlewares(
@@ -121,8 +130,12 @@ func (h *blockP2PMessageHandler) stop() {
 // Handle handles a message from a block-sync message set
 func (h *blockP2PMessageHandler) Handle(ctx context.Context, p2pClient *client.Client, envelope *p2p.Envelope) error {
 	resp := client.ResponseFuncFromEnvelope(p2pClient, envelope)
+	if _, ok := envelope.Message.(*bcproto.WitnessRequest); ok && (h.witnessesActive == nil || !h.witnessesActive()) {
+		h.logger.Debug("dropping witness request received before activation", "peer", envelope.From)
+		return nil
+	}
 	switch msg := envelope.Message.(type) {
-	case *bcproto.BlockRequest:
+	case *bcproto.BlockRequest, *bcproto.WitnessRequest:
 		h.enqueueBlockResponse(blockResponseJob{
 			ctx:          h.ctx,
 			envelope:     *envelope,
@@ -131,10 +144,7 @@ func (h *blockP2PMessageHandler) Handle(ctx context.Context, p2pClient *client.C
 		})
 		return nil
 	case *bcproto.StatusRequest:
-		return resp(ctx, &bcproto.StatusResponse{
-			Height: h.store.Height(),
-			Base:   h.store.Base(),
-		})
+		return resp(ctx, h.statusResponse())
 	case *bcproto.StatusResponse:
 		if msg.Base < 0 || msg.Height < msg.Base || msg.Height > maxPlausiblePeerHeight {
 			h.logger.Debug("ignoring implausible peer status",
@@ -145,6 +155,10 @@ func (h *blockP2PMessageHandler) Handle(ctx context.Context, p2pClient *client.C
 		}
 		peer := newPeerData(envelope.From, msg.Base, msg.Height)
 		peer.connID = envelope.ConnID
+		// A witness base outside the blocks the peer holds is ignored.
+		if msg.WitnessBase >= msg.Base && msg.WitnessBase <= msg.Height+1 {
+			peer.witnessBase = msg.WitnessBase
+		}
 		h.peerAdder.AddPeer(peer)
 	default:
 		return fmt.Errorf("received unknown message: %T", msg)
@@ -152,8 +166,33 @@ func (h *blockP2PMessageHandler) Handle(ctx context.Context, p2pClient *client.C
 	return nil
 }
 
+// statusResponse returns this node's status: its block range and, once it has
+// one to report, its witness base.
+func (h *blockP2PMessageHandler) statusResponse() *bcproto.StatusResponse {
+	status := &bcproto.StatusResponse{
+		Height: h.store.Height(),
+		Base:   h.store.Base(),
+	}
+	if h.witnessBase != nil {
+		status.WitnessBase = h.witnessBase()
+	}
+	return status
+}
+
+// prepareBlockResponse loads what a block or witness request asks for.
 func (h *blockP2PMessageHandler) prepareBlockResponse(job blockResponseJob) (proto.Message, bool, error) {
 	envelope := &job.envelope
+	if msg, ok := envelope.Message.(*bcproto.WitnessRequest); ok {
+		sidecar := h.store.LoadWitnessData(msg.Height)
+		if !h.connectionIsCurrent(envelope.From, envelope.ConnID) {
+			return nil, false, nil
+		}
+		if sidecar == nil {
+			h.logger.Debug("peer requesting a sidecar we do not hold", "peer", envelope.From, "height", msg.Height)
+			return &bcproto.NoWitnessResponse{Height: msg.Height}, false, nil
+		}
+		return &bcproto.WitnessResponse{Height: msg.Height, Witness: sidecar}, true, nil
+	}
 	msg := envelope.Message.(*bcproto.BlockRequest)
 	blockBytes := loadBlockBytes(h.store, msg.Height)
 	if !h.connectionIsCurrent(envelope.From, envelope.ConnID) {

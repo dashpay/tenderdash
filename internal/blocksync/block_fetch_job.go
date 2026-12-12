@@ -69,8 +69,11 @@ func blockFetchJobHandler(blockClient client.BlockClient, peer PeerData, height 
 // A timeout can race a late delivery, so only an answer may read the delivered one;
 // that keeps a report's generation independent of how the race fell.
 func attributedConn(reserved uint64, request *serviceRequest, awaitErr error) uint64 {
-	var missing *client.ErrBlockNotFound
-	if awaitErr != nil && !errors.As(awaitErr, &missing) {
+	var (
+		missing        *client.ErrBlockNotFound
+		missingWitness *client.ErrWitnessNotFound
+	)
+	if awaitErr != nil && !errors.As(awaitErr, &missing) && !errors.As(awaitErr, &missingWitness) {
 		return reserved
 	}
 	if delivered := request.deliveredConnID(); delivered != 0 {
