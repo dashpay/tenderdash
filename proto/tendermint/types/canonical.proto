@@ -29,6 +29,8 @@ message CanonicalProposal {
   CanonicalBlockID          block_id  = 5 [(gogoproto.customname) = "BlockID"];
   google.protobuf.Timestamp timestamp = 6 [(gogoproto.nullable) = false, (gogoproto.stdtime) = true];
   string                    chain_id  = 7 [(gogoproto.customname) = "ChainID"];
+  // Absent, and not encoded, when the proposed block has no witness sidecar.
+  CanonicalPartSetHeader witness_part_set_header = 8;
 }
 
 message CanonicalVote {

@@ -699,7 +699,7 @@ func MsgFromProto(msg proto.Message) (Message, error) {
 			IsCommit:           msg.IsCommit,
 		}
 	case *tmcons.Proposal:
-		pbP, err := types.ProposalFromProto(&msg.Proposal)
+		pbP, err := types.ReceivedProposalFromProto(&msg.Proposal)
 		if err != nil {
 			return nil, fmt.Errorf("proposal msg to proto error: %w", err)
 		}

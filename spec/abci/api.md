@@ -307,6 +307,7 @@ Check if transaction is valid.
 | ----- | ---- | ----- | ----------- |
 | tx | [bytes](#bytes) |  | The request transaction bytes. |
 | type | [CheckTxType](#tendermint-abci-CheckTxType) |  | Type or transaction check to execute. |
+| witness | [bytes](#bytes) |  | Witness of the transaction. Not empty exactly when the transaction is a witness envelope; Tenderdash sends only pairs whose witness matches the hash in the envelope. |
 
 
 
@@ -523,6 +524,8 @@ constraints, response validation and the exact conditions for preparing a fresh 
 | proposed_app_version | [uint64](#uint64) |  | Proposer&#39;s latest available app protocol version. |
 | version | [tendermint.version.Consensus](../../proto/tendermint/version/) |  | Block version used to generate the block. The app version is not set: the application sets the block&#39;s app version in ResponsePrepareProposal.app_version. |
 | quorum_hash | [bytes](#bytes) |  | quorum_hash contains hash of validator quorum that will sign the block |
+| witnesses | [bytes](#bytes) | repeated | Witnesses of txs: either empty, when no transaction has a witness, or one entry per transaction. |
+| max_witness_bytes | [int64](#int64) |  | Maximum length of the witness sidecar built from the UNMODIFIED and ADDED records of the response. |
 
 
 
@@ -556,6 +559,9 @@ See the [ProcessProposal contract](methods.md#processproposal) and
 | proposed_app_version | [uint64](#uint64) |  | Proposer&#39;s latest available app protocol version. |
 | version | [tendermint.version.Consensus](../../proto/tendermint/version/) |  | App and block version used to generate the block. App version MUST be verified by the app. |
 | quorum_hash | [bytes](#bytes) |  | quorum_hash contains hash of validator quorum that will sign the block |
+| witnesses | [bytes](#bytes) | repeated | Witnesses of txs: either empty or one entry per transaction. |
+| witnesses_omitted | [bool](#bool) |  | True when the block has a witness sidecar and Tenderdash does not supply it; witnesses is then empty. The application MUST NOT validate witnesses and executes the block as if every transaction were authorized. |
+| witness_part_set_header | [tendermint.types.PartSetHeader](../../proto/tendermint/types/) |  | Witness part set header of the block. Absent when the block has no witness sidecar. |
 
 
 
@@ -1016,6 +1022,7 @@ nondeterministic
 | ----- | ---- | ----- | ----------- |
 | action | [TxRecord.TxAction](#tendermint-abci-TxRecord-TxAction) |  | What should Tenderdash do with this transaction? |
 | tx | [bytes](#bytes) |  | Transaction contents. |
+| witness | [bytes](#bytes) |  | Witness to include at this transaction&#39;s position; ignored in REMOVED and DELAYED records. |
 
 
 

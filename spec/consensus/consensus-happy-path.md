@@ -141,9 +141,10 @@ tock to `EnterNewRoundEvent{Height}`. `EnterNewRoundAction.Execute`
    (`internal/state/execution.go`):
     - `commit = LastCommit` (an empty commit at `InitialHeight`);
     - `evidence = evpool.PendingEvidence(ConsensusParams.Evidence.MaxBytes)`;
-    - `maxDataBytes = types.MaxDataBytes(Block.MaxBytes, commit, evidenceSize)`
+    - `maxDataBytes = types.MaxDataBytes(Block.MaxBytes, commit, evidenceSize, Block.MaxWitnessBytes)`
       (block overhead, max header, max core chain lock, the last commit's
-      actual size and evidence are subtracted; `types/block.go`);
+      actual size and evidence are subtracted, and 42 bytes for the witness
+      part-set header while `Block.MaxWitnessBytes > 0`; `types/block.go`);
     - `txs = mempool.ReapMaxBytesMaxGas(maxDataBytes, Block.MaxGas)`;
     - `state.MakeBlock(...)` with `Time = now` (genesis time at
       `InitialHeight`), `ProposerProTxHash = own`, `ProposedAppVersion`;

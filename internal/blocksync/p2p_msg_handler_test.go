@@ -1,6 +1,7 @@
 package blocksync
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"fmt"
@@ -622,6 +623,21 @@ func TestBlockResponseWireCompatible(t *testing.T) {
 	decodedBlock, err := decodeBlock(resp.BlockBytes)
 	require.NoError(t, err)
 	require.Equal(t, block.Hash(), decodedBlock.Hash())
+}
+
+// A block received from a peer is seen as earlier releases see it: its witness
+// part set header is skipped.
+func TestDecodeBlockSkipsWitnessPartSetHeader(t *testing.T) {
+	ctx := context.Background()
+	valSet, privVals := factory.MockValidatorSet()
+	state := fakeInitialState(valSet)
+	block := statefactory.MakeBlocks(ctx, t, 1, &state, privVals, 1)[0]
+	block.WitnessPartSetHeader = &types.PartSetHeader{Total: 1, Hash: bytes.Repeat([]byte{1}, 32)}
+
+	decoded, err := decodeBlock(blockBytes(t, block))
+	require.NoError(t, err)
+	require.Nil(t, decoded.WitnessPartSetHeader)
+	require.Equal(t, block.Hash(), decoded.Hash())
 }
 
 // appendBytesField appends a length-delimited field to serialized protobuf.

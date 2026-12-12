@@ -73,6 +73,40 @@ func TestHandleMessage_UnrecognizedPayload_IsNotInvalidData(t *testing.T) {
 		"an unknown payload type must not be punished as invalid data: that is what version skew looks like")
 }
 
+// A witness part arrives on the data channel, but this build handles none yet:
+// it is refused as unrecognized, as earlier releases refuse it.
+func TestHandleMessage_WitnessPart_IsUnrecognized(t *testing.T) {
+	r := &Reactor{logger: log.NewNopLogger()}
+	envelope := &p2p.Envelope{
+		ChannelID: p2p.ConsensusDataChannel,
+		Message:   &tmcons.WitnessPart{Height: 1},
+	}
+
+	err := r.handleMessage(context.Background(), envelope, channelBundle{})
+	require.ErrorIs(t, err, p2p.ErrUnrecognizedMessage)
+	require.NotErrorIs(t, err, p2p.ErrInvalidData)
+}
+
+// A proposal received from a peer is seen as earlier releases see it: its
+// witness part set header is skipped, so the sign bytes are the legacy ones.
+func TestMsgFromProto_ProposalSkipsWitnessPartSetHeader(t *testing.T) {
+	proposal := types.NewProposal(1, 1, 0, -1, types.BlockID{
+		Hash:          bytes.Repeat([]byte{1}, 32),
+		PartSetHeader: types.PartSetHeader{Total: 1, Hash: bytes.Repeat([]byte{2}, 32)},
+		StateID:       bytes.Repeat([]byte{3}, 32),
+	}, time.Now())
+	proposal.Signature = []byte{1}
+	legacy := proposal.ToProto()
+	withWitness := proposal.ToProto()
+	withWitness.WitnessPartSetHeader = &tmproto.PartSetHeader{Total: 1, Hash: bytes.Repeat([]byte{4}, 32)}
+
+	msg, err := MsgFromProto(&tmcons.Proposal{Proposal: *withWitness})
+	require.NoError(t, err)
+	received := msg.(*ProposalMessage).Proposal
+	require.Nil(t, received.WitnessPartSetHeader)
+	require.Equal(t, types.ProposalBlockSignBytes("chain", legacy), types.ProposalBlockSignBytes("chain", received.ToProto()))
+}
+
 func TestMissingVoteWire_ClassifiedAndEvicted(t *testing.T) {
 	var wire p2pproto.Envelope
 	require.NoError(t, proto.Unmarshal([]byte{0xca, 0x01, 0x00}, &wire))

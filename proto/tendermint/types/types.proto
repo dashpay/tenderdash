@@ -183,6 +183,9 @@ message Proposal {
   uint32 core_chain_locked_height = 8;
   // core chain lock to be used to sign/verify next block
   tendermint.types.CoreChainLock core_chain_lock_update = 9;
+  // witness_part_set_header equals Block.witness_part_set_header of the
+  // proposed block. Absent when the block has no witness sidecar.
+  PartSetHeader witness_part_set_header = 10;
 }
 
 // ProposerHeartbeat is broadcast by the proposer of a round while it waits for

@@ -42,6 +42,9 @@ func (m *Message) Wrap(pb proto.Message) error {
 	case *RoundSkipCertificate:
 		m.Sum = &Message_RoundSkipCertificate{RoundSkipCertificate: msg}
 
+	case *WitnessPart:
+		m.Sum = &Message_WitnessPart{WitnessPart: msg}
+
 	case *VoteSetMaj23:
 		m.Sum = &Message_VoteSetMaj23{VoteSetMaj23: msg}
 
@@ -100,6 +103,9 @@ func (m *Message) Unwrap() (proto.Message, error) {
 
 	case *Message_RoundSkipCertificate:
 		return m.GetRoundSkipCertificate(), nil
+
+	case *Message_WitnessPart:
+		return m.GetWitnessPart(), nil
 
 	case *Message_Commit:
 		return m.GetCommit(), nil

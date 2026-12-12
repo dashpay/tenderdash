@@ -103,7 +103,7 @@ func peerMessageCost(msg proto.Message) (int, error) {
 		// One verification of the quorum signature.
 		return baseMessageCost, nil
 	case *tmcons.NewRoundStep, *tmcons.NewValidBlock, *tmcons.ProposalPOL,
-		*tmcons.BlockPart, *tmcons.HasVote, *tmcons.HasCommit,
+		*tmcons.BlockPart, *tmcons.WitnessPart, *tmcons.HasVote, *tmcons.HasCommit,
 		*tmcons.VoteSetMaj23, *tmcons.VoteSetBits:
 		// None of these verifies a signature, but each still costs a turn on
 		// the single consensus goroutine, so none is processed uncharged.
