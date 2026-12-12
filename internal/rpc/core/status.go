@@ -92,7 +92,9 @@ func (env *Environment) Status(ctx context.Context) (*coretypes.ResultStatus, er
 	}
 
 	if latestHeight != 0 && env.witnessesInForce(latestHeight) {
-		if ws, ok := env.BlockStore.(witnessStore); ok {
+		if ws, ok := env.BlockStore.(witnessBasesAtStore); ok {
+			result.SyncInfo.WitnessBase, result.SyncInfo.ValidatedBase, _ = ws.WitnessBasesAt(latestHeight)
+		} else if ws, ok := env.BlockStore.(witnessStore); ok {
 			result.SyncInfo.WitnessBase, _ = ws.WitnessBase()
 			result.SyncInfo.ValidatedBase, _ = ws.ValidatedBase()
 		}
