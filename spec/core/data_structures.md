@@ -52,7 +52,7 @@ and a list of evidence of malfeasance (ie. signing conflicting votes).
 
 | Name | Type | Description | Validation |
 | --- | --- | --- | --- |
-| Header | [Header](#header) | Header corresponding to the block. This field contains information used throughout consensus and other areas of the protocol. To find out what it contains, visit [header] (#header) | Must adhere to the validation rules of [header](#header) |
+| Header | [Header](#header) | Header corresponding to the block. This field contains information used throughout consensus and other areas of the protocol. To find out what it contains, visit [header](#header) | Must adhere to the validation rules of [header](#header) |
 | Data | [Data](#data) | Data contains a list of transactions. The contents of the transaction is unknown to Tenderdash. | This field can be empty or populated, but no validation is performed. Applications can perform validation on individual transactions prior to block creation using [checkTx](../abci/methods.md#checktx). |
 | Evidence | [EvidenceList](#evidencelist) | Evidence contains a list of infractions committed by validators. | Can be empty, but when populated the validations rules from [evidenceList](#evidencelist) apply |
 | LastCommit | [Commit](#commit) | The threshold-signed commit of the previous block. | Must not be nil, must carry no threshold block signature at the initial height, and must adhere to the validation rules of [commit](#commit). |
@@ -344,7 +344,7 @@ Address is a type alias of a slice of bytes, calculated by hashing the public ke
 | block     | [BlockParams](#blockparams)         | Parameters limiting the size and gas of a block.                             | 1            |
 | evidence  | [EvidenceParams](#evidenceparams)   | Parameters limiting the validity of evidence of byzantine behaviour.         | 2            |
 | validator | [ValidatorParams](#validatorparams) | Parameters limiting the types of public keys validators can use.             | 3            |
-| version   | [VersionParams](#versionparams)     | The ABCI application and consensus versions.                                 | 4            |
+| version   | [VersionParams](#versionparams)     | The consensus protocol version.                                              | 4            |
 | synchrony | [SynchronyParams](#synchronyparams) | Bounds under which a proposal timestamp is considered timely.                | 5            |
 | timeout   | [TimeoutParams](#timeoutparams)     | Timeouts of the consensus steps.                                             | 6            |
 | abci      | [ABCIParams](#abciparams)           | Application Blockchain Interface options.                                    | 7            |
@@ -355,6 +355,8 @@ Address is a type alias of a slice of bytes, calculated by hashing the public ke
 | --- | --- | --- | --- |
 | max_bytes | int64 | Max size of a block, in bytes. | 1 |
 | max_gas | int64 | Max sum of `GasWanted` in a proposed block. NOTE: blocks that violate this may be committed if there are Byzantine proposers. It's the application's responsibility to handle this when processing a block! | 2 |
+| max_witness_bytes | int64 | Draft, for [segregated witness](https://github.com/dashpay/tenderdash/pull/1673): maximum length of the witness sidecar of one block; `0` forbids witnesses. Not implemented yet, so witnesses stay forbidden. | 4 |
+| witness_retention | int64 | Draft, for segregated witness: minimum number of the latest blocks whose witness sidecars a node keeps. A node may keep more; by default it keeps all of them. Not implemented yet. | 5 |
 
 ### EvidenceParams
 
@@ -395,8 +397,11 @@ parameter is absent from a particular header-hash subset.
 
 | Name        | Type   | Description                   | Field Number |
 |-------------|--------|-------------------------------|--------------|
-| app_version | uint64 | The ABCI application version. | 1            |
-| consensus_version | `ConsensusVersion` | Version of the consensus protocol, selecting the [proposer strategy](../consensus/proposer-selection.md). `CONSENSUS_VERSION_2` also enables [proposer liveness](../consensus/consensus-proposer-liveness.md). | 2 |
+| consensus_version | `ConsensusVersion` | Version of the consensus protocol, selecting the [proposer strategy](../consensus/proposer-selection.md). `CONSENSUS_VERSION_2` also enables [proposer liveness](../consensus/consensus-proposer-liveness.md), and `CONSENSUS_VERSION_3` selects the [full consensus parameter commitment](../consensus/consensus-params-commitment.md) and [segregated witness](https://github.com/dashpay/tenderdash/pull/1673) (both draft). An update MUST NOT lower it ([never decrease](../consensus/consensus-params-commitment.md#consensus-version-selects-the-hash-rule)). | 2 |
+
+Field 1 (`app_version`) is reserved. The application version is not a consensus
+parameter; see
+[application version](../consensus/consensus-params-commitment.md#application-version-is-not-a-consensus-parameter).
 
 ### SynchronyParams
 
@@ -413,8 +418,8 @@ parameter is absent from a particular header-hash subset.
 | propose_delta | [google.protobuf.Duration](https://developers.google.com/protocol-buffers/docs/reference/google.protobuf#google.protobuf.Duration) | Parameter that, along with propose, configures the timeout for the propose step of the consensus algorithm. | 2 |
 | vote | [google.protobuf.Duration](https://developers.google.com/protocol-buffers/docs/reference/google.protobuf#google.protobuf.Duration) | Parameter that, along with vote_delta, configures the timeout for the prevote and precommit step of the consensus algorithm. | 3 |
 | vote_delta | [google.protobuf.Duration](https://developers.google.com/protocol-buffers/docs/reference/google.protobuf#google.protobuf.Duration) | Parameter that, along with vote, configures the timeout for the prevote and precommit step of the consensus algorithm. | 4 |
-| proposer_heartbeat | [google.protobuf.Duration](https://developers.google.com/protocol-buffers/docs/reference/google.protobuf#google.protobuf.Duration) | How often the proposer of a round that waits for transactions sends a heartbeat. Used from `CONSENSUS_VERSION_2`; unset means derived (see [Parameters](../consensus/consensus-proposer-liveness.md#parameters)). | 7 |
-| proposer_silence | [google.protobuf.Duration](https://developers.google.com/protocol-buffers/docs/reference/google.protobuf#google.protobuf.Duration) | How long a validator waits without a heartbeat before it votes to skip the round; grows by `proposer_heartbeat` per round. Used from `CONSENSUS_VERSION_2`; unset means derived. | 8 |
+| proposer_heartbeat | [google.protobuf.Duration](https://developers.google.com/protocol-buffers/docs/reference/google.protobuf#google.protobuf.Duration) | How often the proposer of a round that waits for transactions sends a heartbeat. Used from `CONSENSUS_VERSION_2`; below `CONSENSUS_VERSION_3` unset or `0` means derived (see [Parameters](../consensus/consensus-proposer-liveness.md#parameters)), from it the value is explicit and positive. | 7 |
+| proposer_silence | [google.protobuf.Duration](https://developers.google.com/protocol-buffers/docs/reference/google.protobuf#google.protobuf.Duration) | How long a validator waits without a heartbeat before it votes to skip the round; grows by `proposer_heartbeat` per round. Used from `CONSENSUS_VERSION_2`; below `CONSENSUS_VERSION_3` unset or `0` means derived, from it the value is explicit and positive. | 8 |
 
 ### ABCIParams
 

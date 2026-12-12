@@ -98,6 +98,13 @@ that happens on startup.
 
 * **Usage**:
 * Called once upon genesis.
+* `consensus_params` carries no application version. The application determines
+  its initial protocol version itself, for example per network, from its own
+  configuration or from the genesis `app_state` in `app_state_bytes`.
+* (draft) A `ResponseInitChain.consensus_params` that raises the consensus version from
+  below 3 to 3 or later is an activation update and must name every group and
+  duration; see
+  [activation](../consensus/consensus-params-commitment.md#activation-and-ordinary-updates).
 * If `ResponseInitChain.validator_set_update.validator_updates` is empty,
   genesis validator membership is retained; quorum-key and quorum-hash updates
   can still be supplied in `validator_set_update`.
@@ -649,7 +656,10 @@ See the generated [Misbehavior schema](api.md#tendermint-abci-Misbehavior).
     | block     | [BlockParams](../core/data_structures.md#blockparams)         | Parameters limiting the size of a block and time between consecutive blocks. | 1            |
     | evidence  | [EvidenceParams](../core/data_structures.md#evidenceparams)   | Parameters limiting the validity of evidence of byzantine behaviour.         | 2            |
     | validator | [ValidatorParams](../core/data_structures.md#validatorparams) | Parameters limiting the types of public keys validators can use.             | 3            |
-    | version   | [VersionsParams](../core/data_structures.md#versionparams)    | The ABCI application version.                                                | 4            |
+    | version   | [VersionParams](../core/data_structures.md#versionparams)     | The consensus protocol version.                                              | 4            |
+    | synchrony | [SynchronyParams](../core/data_structures.md#synchronyparams) | Bounds under which a proposal timestamp is considered timely.                | 5            |
+    | timeout   | [TimeoutParams](../core/data_structures.md#timeoutparams)     | Timeouts of the consensus steps.                                             | 6            |
+    | abci      | [ABCIParams](../core/data_structures.md#abciparams)           | Application Blockchain Interface options.                                    | 7            |
 
 ### ProofOps
 
