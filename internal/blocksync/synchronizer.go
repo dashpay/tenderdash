@@ -645,6 +645,7 @@ func (s *Synchronizer) WaitForSync(ctx context.Context) (caughtUp bool, targetHe
 			// Rotation can leave only lagging peers. Hand a missing sidecar
 			// over to consensus only when the last applied block is recent.
 			if st.hasPeers && st.height >= st.maxPeerHeight && (!st.awaitingSidecar || recent) {
+				s.checkHeldAnchorOnHandover(ctx)
 				return true, target
 			}
 			// Only far back in the chain's history does the distance to what peers
@@ -668,6 +669,7 @@ func (s *Synchronizer) WaitForSync(ctx context.Context) (caughtUp bool, targetHe
 					"max_peer_height", st.maxPeerHeight,
 					"last_block_time", st.lastBlockTime,
 				)
+				s.checkHeldAnchorOnHandover(ctx)
 				return false, target
 			case stopNothingToFetch:
 				if st.maxPeerHeight > st.height {
@@ -681,6 +683,7 @@ func (s *Synchronizer) WaitForSync(ctx context.Context) (caughtUp bool, targetHe
 						"stalled_for", st.stalledFor,
 					)
 				}
+				s.checkHeldAnchorOnHandover(ctx)
 				return false, target
 			case stopStalledTooLong:
 				s.logger.Error(
@@ -691,6 +694,7 @@ func (s *Synchronizer) WaitForSync(ctx context.Context) (caughtUp bool, targetHe
 					"last_block_time", st.lastBlockTime,
 					"stalled_for", st.stalledFor,
 				)
+				s.checkHeldAnchorOnHandover(ctx)
 				return false, target
 			}
 			if st.stalledFor > syncTimeout {
