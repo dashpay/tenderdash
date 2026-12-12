@@ -90,11 +90,10 @@ curl -X POST https://localhost:26657 -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\
 
 Get Tenderdash status including node info, pubkey, latest block hash, app hash, block height and time.
 
-Once segregated witness (`spec/core/segregated-witness.md`) is in force at the
+Once [segregated witness](https://github.com/dashpay/tenderdash/blob/2a7f462e51780a4a37c3d1e7f996d946d78c280a/spec/core/segregated-witness.md) is in force at the
 latest block, `sync_info` also reports `witness_base` and `validated_base`,
-the witness base and validated base of the node
-(`spec/core/segregated-witness.md`, "Storage and pruning"). Both are absent
-before, and when the node stores no full block.
+the [witness base and validated base](https://github.com/dashpay/tenderdash/blob/2a7f462e51780a4a37c3d1e7f996d946d78c280a/spec/core/segregated-witness.md#storage-and-pruning)
+of the node. Both are absent before, and when the node stores no full block.
 
 #### Parameters
 
