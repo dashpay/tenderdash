@@ -573,21 +573,8 @@ func (blockExec *BlockExecutor) ValidateBlockWithRoundState(
 		return err
 	}
 
-	// Validate app info
-	if uncommittedState.AppHash != nil && !bytes.Equal(block.AppHash, uncommittedState.AppHash) {
-		return fmt.Errorf(
-			"wrong Block.Header.AppHash at state height %d, block %d. Expected %X, got %X",
-			uncommittedState.GetHeight(),
-			block.Height,
-			uncommittedState.AppHash,
-			block.AppHash,
-		)
-	}
-	if uncommittedState.ResultsHash != nil && !bytes.Equal(block.ResultsHash, uncommittedState.ResultsHash) {
-		return fmt.Errorf("wrong Block.Header.ResultsHash.  Expected %X, got %X",
-			uncommittedState.ResultsHash,
-			block.ResultsHash,
-		)
+	if err := validateResultHashes(uncommittedState, block); err != nil {
+		return err
 	}
 
 	// ValidateBlock above normally verifies block.LastCommit, but a hit on its
@@ -600,6 +587,40 @@ func (blockExec *BlockExecutor) ValidateBlockWithRoundState(
 			return err
 		}
 	}
+	return validateNextHashes(uncommittedState, block)
+}
+
+// ValidateHeaderWithRoundState checks the fields of block's header that
+// uncommittedState, the result of its ProcessProposal, determines: the app
+// hash, the results hash, the next validators hash and the next consensus
+// params hash.
+func ValidateHeaderWithRoundState(uncommittedState CurrentRoundState, block *types.Block) error {
+	if err := validateResultHashes(uncommittedState, block); err != nil {
+		return err
+	}
+	return validateNextHashes(uncommittedState, block)
+}
+
+func validateResultHashes(uncommittedState CurrentRoundState, block *types.Block) error {
+	if uncommittedState.AppHash != nil && !bytes.Equal(block.AppHash, uncommittedState.AppHash) {
+		return fmt.Errorf(
+			"wrong Block.Header.AppHash of the block at height %d, checked against the round state for height %d. Expected %X, got %X",
+			block.Height,
+			uncommittedState.GetHeight(),
+			uncommittedState.AppHash,
+			block.AppHash,
+		)
+	}
+	if uncommittedState.ResultsHash != nil && !bytes.Equal(block.ResultsHash, uncommittedState.ResultsHash) {
+		return fmt.Errorf("wrong Block.Header.ResultsHash.  Expected %X, got %X",
+			uncommittedState.ResultsHash,
+			block.ResultsHash,
+		)
+	}
+	return nil
+}
+
+func validateNextHashes(uncommittedState CurrentRoundState, block *types.Block) error {
 	if !bytes.Equal(block.NextValidatorsHash, uncommittedState.NextValidators.Hash()) {
 		return fmt.Errorf("wrong Block.Header.NextValidatorsHash. Expected %X, got %v",
 			uncommittedState.NextValidators.Hash(),
@@ -728,11 +749,25 @@ func (blockExec *BlockExecutor) ApplyBlock(
 	commit *types.Commit,
 	lastCommit types.VerifiedCommit,
 ) (State, error) {
+	return blockExec.ApplyBlockWithWitnesses(ctx, state, blockID, block, BlockWitnesses{}, commit, lastCommit)
+}
+
+// ApplyBlockWithWitnesses is ApplyBlock for a block whose ProcessProposal
+// takes witnesses, the block's sidecar (see BlockWitnesses).
+func (blockExec *BlockExecutor) ApplyBlockWithWitnesses(
+	ctx context.Context,
+	state State,
+	blockID types.BlockID,
+	block *types.Block,
+	witnesses BlockWitnesses,
+	commit *types.Commit,
+	lastCommit types.VerifiedCommit,
+) (State, error) {
 	// verify is false because FinalizeBlock below runs ValidateBlockWithRoundState
 	// with the same arguments and wraps failures in the same ErrInvalidBlock.
 	// Verifying here as well would validate every block twice, and each pass costs
 	// a threshold signature verification of block.LastCommit.
-	uncommittedState, err := blockExec.ProcessProposal(ctx, block, BlockWitnesses{}, commit.Round, state, false, lastCommit)
+	uncommittedState, err := blockExec.ProcessProposal(ctx, block, witnesses, commit.Round, state, false, lastCommit)
 	if err != nil {
 		return state, err
 	}

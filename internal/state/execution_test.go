@@ -2029,3 +2029,55 @@ func TestProcessProposalRevalidatesUncoveredPartsOfCachedBlock(t *testing.T) {
 		})
 	}
 }
+
+// TestValidateBlockWithRoundStateErrorPrecedence pins which error
+// ValidateBlockWithRoundState reports for a block that fails a header check
+// and the verification of its LastCommit: the app and results hashes come
+// before LastCommit, the next validators and consensus hashes after it.
+func TestValidateBlockWithRoundStateErrorPrecedence(t *testing.T) {
+	const lastCommitFails = "error validating block"
+	wrong := crypto.Checksum([]byte("wrong"))
+	for _, tc := range []struct {
+		name       string
+		mutate     func(*sm.CurrentRoundState)
+		badCommit  bool
+		wantErrMsg string
+	}{
+		{"valid", func(*sm.CurrentRoundState) {}, false, ""},
+		{"last commit", func(*sm.CurrentRoundState) {}, true, lastCommitFails},
+		{"app hash", func(c *sm.CurrentRoundState) { c.AppHash = wrong }, true, "wrong Block.Header.AppHash"},
+		{"results hash", func(c *sm.CurrentRoundState) { c.ResultsHash = wrong }, true, "wrong Block.Header.ResultsHash"},
+		{"next validators", func(c *sm.CurrentRoundState) { c.NextValidators = types.NewEmptyValidatorSet() },
+			true, lastCommitFails},
+		{"next validators alone", func(c *sm.CurrentRoundState) { c.NextValidators = types.NewEmptyValidatorSet() },
+			false, "wrong Block.Header.NextValidatorsHash"},
+		{"next consensus params", func(c *sm.CurrentRoundState) { c.NextConsensusParams.Block.MaxBytes++ },
+			true, lastCommitFails},
+		{"next consensus params alone", func(c *sm.CurrentRoundState) { c.NextConsensusParams.Block.MaxBytes++ },
+			false, "wrong Block.Header.NextConsensusHash"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newVerifiedCommitFixture(t)
+			// A cached block re-checks LastCommit only in ValidateBlockWithRoundState.
+			require.NoError(t, f.blockExec.ValidateBlock(f.ctx, f.state, f.block, types.VerifiedCommit{}))
+			state := f.state
+			if tc.badCommit {
+				state.LastValidators = f.state.LastValidators.Copy()
+				state.LastValidators.QuorumHash = crypto.RandQuorumHash()
+			}
+			changes := sm.CurrentRoundState{
+				AppHash:             f.block.AppHash,
+				ResultsHash:         f.block.ResultsHash,
+				NextValidators:      f.state.Validators,
+				NextConsensusParams: f.state.ConsensusParams,
+			}
+			tc.mutate(&changes)
+			err := f.blockExec.ValidateBlockWithRoundState(f.ctx, state, changes, f.block, types.VerifiedCommit{})
+			if tc.wantErrMsg == "" {
+				require.NoError(t, err)
+				return
+			}
+			assert.ErrorContains(t, err, tc.wantErrMsg)
+		})
+	}
+}

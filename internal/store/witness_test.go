@@ -6,9 +6,12 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/cosmos/gogoproto/proto"
 	"github.com/stretchr/testify/require"
 
 	dbm "github.com/dashpay/tenderdash/libs/db"
+	tmcrypto "github.com/dashpay/tenderdash/proto/tendermint/crypto"
+	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	"github.com/dashpay/tenderdash/types"
 )
 
@@ -429,5 +432,132 @@ func TestWitnessBasesWhilePrunedPastTheSearch(t *testing.T) {
 		require.Nil(t, db.onProbe, "the search read no block meta")
 		require.True(t, ok, "base reported no full block while one is stored")
 		require.Equal(t, bs.Base(), base)
+	}
+}
+
+// getFailingDB fails every Get of a key in fail with errGetFailed.
+type getFailingDB struct {
+	dbm.DB
+	fail map[string]bool
+}
+
+var errGetFailed = errors.New("disk read failed")
+
+func (db getFailingDB) Get(key []byte) ([]byte, error) {
+	if db.fail[string(key)] {
+		return nil, errGetFailed
+	}
+	return db.DB.Get(key)
+}
+
+// The error-returning witness loaders report a record that does not decode as
+// ErrCorruptRecord and a failed database read as the read error; the Load
+// methods panic on both, with the messages they always had.
+func TestReadWitnessRecords(t *testing.T) {
+	block, parts, seen, witnessParts, sidecar := witnessBlock(t, 2)
+	newStore := func(t *testing.T) (*BlockStore, dbm.DB) {
+		t.Helper()
+		db := dbm.NewMemDB()
+		bs := NewBlockStore(db)
+		require.NoError(t, bs.SaveBlockWithWitness(block, parts, seen, witnessParts, WitnessStatusValidated))
+		return bs, db
+	}
+
+	t.Run("intact", func(t *testing.T) {
+		bs, _ := newStore(t)
+		status, err := bs.ReadWitnessStatus(2)
+		require.NoError(t, err)
+		require.Equal(t, WitnessStatusValidated, status)
+		data, err := bs.ReadWitnessData(2)
+		require.NoError(t, err)
+		require.Equal(t, sidecar, data)
+		part, err := bs.ReadWitnessPart(2, 1)
+		require.NoError(t, err)
+		require.Equal(t, witnessParts.GetPart(1).Bytes, part.Bytes)
+		status, err = bs.ReadWitnessStatus(3)
+		require.NoError(t, err)
+		require.Equal(t, WitnessStatusNone, status)
+		data, err = bs.ReadWitnessData(3)
+		require.NoError(t, err)
+		require.Nil(t, data)
+	})
+	t.Run("corrupt status", func(t *testing.T) {
+		bs, db := newStore(t)
+		require.NoError(t, db.Set(witnessStatusKey(2), []byte{9}))
+		_, err := bs.ReadWitnessStatus(2)
+		require.ErrorIs(t, err, ErrCorruptRecord)
+		require.PanicsWithError(t, "invalid witness status 09 stored for height 2", func() { bs.LoadWitnessStatus(2) })
+	})
+	t.Run("corrupt part", func(t *testing.T) {
+		bs, db := newStore(t)
+		require.NoError(t, db.Set(witnessPartKey(2, 1), []byte("Tendermint")))
+		_, err := bs.ReadWitnessData(2)
+		require.ErrorIs(t, err, ErrCorruptRecord)
+		require.ErrorContains(t, err, "unmarshal to tmproto.Part failed")
+		_, err = bs.ReadWitnessPart(2, 1)
+		require.ErrorIs(t, err, ErrCorruptRecord)
+		require.Panics(t, func() { bs.LoadWitnessData(2) })
+	})
+	t.Run("read error", func(t *testing.T) {
+		_, db := newStore(t)
+		bs := NewBlockStore(getFailingDB{DB: db, fail: map[string]bool{
+			string(witnessStatusKey(2)):  true,
+			string(witnessPartKey(2, 1)): true,
+		}})
+		_, err := bs.ReadWitnessStatus(2)
+		require.ErrorIs(t, err, errGetFailed)
+		require.NotErrorIs(t, err, ErrCorruptRecord)
+		_, err = bs.ReadWitnessData(2)
+		require.ErrorIs(t, err, errGetFailed)
+		require.NotErrorIs(t, err, ErrCorruptRecord)
+		require.PanicsWithError(t, errGetFailed.Error(), func() { bs.LoadWitnessStatus(2) })
+	})
+}
+
+// The Load methods that read parts panic with the messages they always had: on
+// a record that does not unmarshal, on one that is not a valid part, and on a
+// failed database read.
+func TestLoadPartPanicMessages(t *testing.T) {
+	block, parts, seen, witnessParts, _ := witnessBlock(t, 2)
+	notProto := []byte("Tendermint")
+	unmarshalErr := proto.Unmarshal(notProto, new(tmproto.Part))
+	require.Error(t, unmarshalErr)
+	invalid := &tmproto.Part{Bytes: []byte("x"), Proof: tmcrypto.Proof{Total: -1}}
+	_, partErr := types.PartFromProto(invalid)
+	require.Error(t, partErr)
+	notPart, err := proto.Marshal(invalid)
+	require.NoError(t, err)
+
+	for _, load := range []struct {
+		name string
+		key  []byte
+		call func(*BlockStore)
+	}{
+		{"LoadWitnessData", witnessPartKey(2, 1), func(bs *BlockStore) { bs.LoadWitnessData(2) }},
+		{"LoadWitnessPart", witnessPartKey(2, 1), func(bs *BlockStore) { bs.LoadWitnessPart(2, 1) }},
+		{"LoadBlockPart", blockPartKey(2, 0), func(bs *BlockStore) { bs.LoadBlockPart(2, 0) }},
+	} {
+		newStore := func(t *testing.T) (*BlockStore, dbm.DB) {
+			t.Helper()
+			db := dbm.NewMemDB()
+			bs := NewBlockStore(db)
+			require.NoError(t, bs.SaveBlockWithWitness(block, parts, seen, witnessParts, WitnessStatusValidated))
+			return bs, db
+		}
+		t.Run(load.name+", not a proto part", func(t *testing.T) {
+			bs, db := newStore(t)
+			require.NoError(t, db.Set(load.key, notProto))
+			require.PanicsWithError(t, "unmarshal to tmproto.Part failed: "+unmarshalErr.Error(), func() { load.call(bs) })
+		})
+		t.Run(load.name+", not a valid part", func(t *testing.T) {
+			bs, db := newStore(t)
+			require.NoError(t, db.Set(load.key, notPart))
+			require.PanicsWithError(t, "error reading block part: "+partErr.Error(), func() { load.call(bs) })
+		})
+		t.Run(load.name+", read error", func(t *testing.T) {
+			_, db := newStore(t)
+			bs := NewBlockStore(getFailingDB{DB: db, fail: map[string]bool{string(load.key): true}})
+			require.PanicsWithError(t, errGetFailed.Error(), func() { load.call(bs) })
+		})
 	}
 }

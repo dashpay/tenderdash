@@ -272,26 +272,36 @@ func (bs *BlockStore) LoadBlockPart(height int64, index int) *types.Part {
 }
 
 func (bs *BlockStore) loadPart(key []byte) *types.Part {
+	part, err := bs.readPart(key)
+	if err != nil {
+		panic(err)
+	}
+	return part
+}
+
+// readPart returns the part stored at key, or nil. A database read error is
+// returned as is; a part that does not decode is an ErrCorruptRecord.
+func (bs *BlockStore) readPart(key []byte) (*types.Part, error) {
 	var pbpart = new(tmproto.Part)
 
 	bz, err := bs.db.Get(key)
 	if err != nil {
-		panic(err)
+		return nil, err
 	}
 	if len(bz) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	err = proto.Unmarshal(bz, pbpart)
 	if err != nil {
-		panic(fmt.Errorf("unmarshal to tmproto.Part failed: %w", err))
+		return nil, corruptRecordError{fmt.Errorf("unmarshal to tmproto.Part failed: %w", err)}
 	}
 	part, err := types.PartFromProto(pbpart)
 	if err != nil {
-		panic(fmt.Errorf("error reading block part: %w", err))
+		return nil, corruptRecordError{fmt.Errorf("error reading block part: %w", err)}
 	}
 
-	return part
+	return part, nil
 }
 
 // LoadBlockMeta returns the BlockMeta for the given height.

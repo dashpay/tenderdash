@@ -58,6 +58,13 @@ type BlockStore interface {
 	// WitnessBase returns the lowest height from which the store holds the
 	// sidecar of every block that has one; ok is false when it holds no full block.
 	WitnessBase() (base int64, ok bool)
+	// ReadWitnessData is LoadWitnessData returning, instead of panicking, a
+	// database read error as is and a record that does not decode as a
+	// store.ErrCorruptRecord.
+	ReadWitnessData(height int64) ([]byte, error)
+	// ReadWitnessStatus returns the witness status recorded for the block at
+	// height, or WitnessStatusNone, with the errors of ReadWitnessData.
+	ReadWitnessStatus(height int64) (types.WitnessStatus, error)
 }
 
 //-----------------------------------------------------------------------------

@@ -11,6 +11,7 @@ import (
 	"github.com/dashpay/tenderdash/crypto/merkle"
 	"github.com/dashpay/tenderdash/internal/eventbus"
 	sm "github.com/dashpay/tenderdash/internal/state"
+	"github.com/dashpay/tenderdash/internal/store"
 	"github.com/dashpay/tenderdash/libs/log"
 	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	"github.com/dashpay/tenderdash/types"
@@ -280,20 +281,31 @@ func (r *BlockReplayer) replayBlock(
 	// membership change, or a parameter update.
 	validators, err := r.stateStore.LoadValidators(height, r.store)
 	if err != nil {
-		return sm.CurrentRoundState{}, fmt.Errorf("blockReplayer load validators at height %d: %w", height, err)
+		return sm.CurrentRoundState{}, replayStopError(height, "load validators", err)
 	}
 	state.Validators = validators
 	params, err := r.stateStore.LoadConsensusParams(height)
 	if err != nil {
-		return sm.CurrentRoundState{}, fmt.Errorf("blockReplayer load consensus params at height %d: %w", height, err)
+		return sm.CurrentRoundState{}, replayStopError(height, "load consensus params", err)
 	}
 	state.ConsensusParams = params
+	witnessRules := params.Version.SegregatedWitnessEnabled()
+	filterWitnessFields(block, params)
+	witnesses, err := r.replayWitnesses(block, height, params, true)
+	if err != nil {
+		return sm.CurrentRoundState{}, err
+	}
 	// Extra check to ensure the app was not changed in a way it shouldn't have.
 	// The replayer holds no proof for block.LastCommit.
-	ucState, err := r.blockExec.ProcessProposal(ctx, block, sm.BlockWitnesses{}, commit.Round, state, false,
+	ucState, err := r.blockExec.ProcessProposal(ctx, block, witnesses, commit.Round, state, false,
 		types.VerifiedCommit{})
 	if err != nil {
-		return sm.CurrentRoundState{}, fmt.Errorf("blockReplayer process proposal: %w", err)
+		return sm.CurrentRoundState{}, replayStopError(height, "process proposal", err)
+	}
+	if witnessRules {
+		if err := sm.ValidateHeaderWithRoundState(ucState, block); err != nil {
+			return sm.CurrentRoundState{}, replayStopError(height, "compare the ProcessProposal result with the stored header", err)
+		}
 	}
 	// Pre-upgrade stores may contain unchecked extensions. Rejecting them must stop
 	// replay before FinalizeBlock, even though the commit is already persisted.
@@ -315,8 +327,10 @@ func (r *BlockReplayer) replayBlock(
 	return ucState, nil
 }
 
-// syncStateAt loads block's data for a height H to sync it with the application.
-// In order to sync block is used BlockExecutor.ApplyBlock method
+// syncStateAt applies the stored block at height, saved and not yet applied,
+// with BlockExecutor.ApplyBlockWithWitnesses and the witnesses replayWitnesses
+// selects; FinalizeBlock compares the ProcessProposal result with the header
+// before it calls the application.
 func (r *BlockReplayer) syncStateAt(
 	ctx context.Context,
 	state sm.State,
@@ -326,19 +340,106 @@ func (r *BlockReplayer) syncStateAt(
 	block := r.store.LoadBlock(height)
 	meta := r.store.LoadBlockMeta(height)
 	seenCommit := r.store.LoadSeenCommitAt(height)
+	// The block is saved and not applied; state holds the params of its height.
+	filterWitnessFields(block, state.ConsensusParams)
+	witnesses, err := r.replayWitnesses(block, height, state.ConsensusParams, false)
+	if err != nil {
+		return sm.State{}, err
+	}
 	// Use stubs for both mempool and evidence pool since no transactions nor
 	// evidence are needed here - block already exists. The replayer holds no
 	// proof for block.LastCommit, so it verifies every block in full.
-	state, err := blockExec.ApplyBlock(ctx, state, meta.BlockID, block, seenCommit,
+	state, err = blockExec.ApplyBlockWithWitnesses(ctx, state, meta.BlockID, block, witnesses, seenCommit,
 		types.VerifiedCommit{})
 	if errors.Is(err, sm.ErrCommitExtensionsRejected) {
 		return sm.State{}, commitExtensionsReplayError(block, seenCommit, err)
 	}
 	if err != nil {
-		return sm.State{}, err
+		return sm.State{}, replayStopError(height, "apply block", err)
 	}
 	r.nBlocks++
 	return state, nil
+}
+
+// errReplaySidecarMissing stops replay of a block whose witness sidecar the node
+// needs and does not hold.
+var errReplaySidecarMissing = errors.New("the block store does not hold the witness sidecar of the block")
+
+// replayWitnesses returns the witnesses with which to replay block, stored at
+// height, under params, the consensus parameters in force at height. applied
+// tells whether the node's state already includes the block. The sidecar is
+// supplied when held, except for a block not applied whose witness status is
+// omitted; otherwise the witnesses are omitted when the status is omitted, or
+// validated for an applied block (S "ABCI handshake").
+func (r *BlockReplayer) replayWitnesses(
+	block *types.Block,
+	height int64,
+	params types.ConsensusParams,
+	applied bool,
+) (sm.BlockWitnesses, error) {
+	if !params.Version.SegregatedWitnessEnabled() || block.WitnessPartSetHeader == nil {
+		return sm.BlockWitnesses{}, nil
+	}
+	status, sidecar, err := r.loadWitness(height)
+	if err != nil {
+		return sm.BlockWitnesses{}, err
+	}
+	switch {
+	case sidecar != nil && (applied || status != types.WitnessStatusOmitted):
+		parts, err := types.MakeWitnessPartSet(sidecar)
+		if err != nil {
+			return sm.BlockWitnesses{}, replayStopError(height, "cut the stored witness sidecar", err)
+		}
+		return sm.BlockWitnesses{Parts: parts}, nil
+	case status == types.WitnessStatusOmitted, status == types.WitnessStatusValidated && applied:
+		return sm.BlockWitnesses{Omitted: true}, nil
+	default:
+		return sm.BlockWitnesses{}, replayStopError(height,
+			fmt.Sprintf("load the witness sidecar (witness status %s)", status), errReplaySidecarMissing)
+	}
+}
+
+// loadWitness reads the witness status and the sidecar stored for height.
+func (r *BlockReplayer) loadWitness(height int64) (types.WitnessStatus, []byte, error) {
+	status, err := r.store.ReadWitnessStatus(height)
+	if err != nil {
+		return types.WitnessStatusNone, nil, witnessReadError(height, "witness status", err)
+	}
+	sidecar, err := r.store.ReadWitnessData(height)
+	if err != nil {
+		return types.WitnessStatusNone, nil, witnessReadError(height, "witness sidecar", err)
+	}
+	return status, sidecar, nil
+}
+
+// witnessReadError stops replay on a failed read of the stored record at
+// height: a record that does not decode, or a database read error.
+func witnessReadError(height int64, record string, err error) error {
+	if errors.Is(err, store.ErrCorruptRecord) {
+		return replayStopError(height, "decode the stored "+record, err)
+	}
+	return fmt.Errorf(
+		"blockReplayer read the stored %s at height %d; check the node's database and disk, then restart the node: %w",
+		record, height, err,
+	)
+}
+
+// filterWitnessFields clears the witness part set header of block, a stored
+// block read with the full view, when params, the consensus parameters in force
+// at its height, are below CONSENSUS_VERSION_3.
+func filterWitnessFields(block *types.Block, params types.ConsensusParams) {
+	if !params.Version.SegregatedWitnessEnabled() {
+		block.WitnessPartSetHeader = nil
+	}
+}
+
+// replayStopError is the error that stops handshake replay at height, where
+// step failed with err, with the operator's remedy.
+func replayStopError(height int64, step string, err error) error {
+	return fmt.Errorf(
+		"blockReplayer %s at height %d; check the application and the node's stores, or roll back and re-sync the node: %w",
+		step, height, err,
+	)
 }
 
 // commitExtensionsReplayError gives a refusal of commit's extensions during
