@@ -3,6 +3,8 @@ package store
 import (
 	"errors"
 	"fmt"
+	"math"
+	"runtime"
 	"sort"
 
 	"github.com/cosmos/gogoproto/proto"
@@ -324,16 +326,56 @@ func (bs *BlockStore) ValidatedBase() (base int64, ok bool) {
 	return bs.witnessBase(prefixWitnessNotValidated)
 }
 
+// WitnessBasesAt returns the witness base and validated base as of maxHeight
+// from one consistent view of the store. ok is false when the store holds no
+// full block at or below maxHeight.
+func (bs *BlockStore) WitnessBasesAt(maxHeight int64) (witnessBase, validatedBase int64, ok bool) {
+	bs.mu.RLock()
+	defer bs.mu.RUnlock()
+
+	lowest := bs.lowestFullBlockHeightIn(bs.Base(), maxHeight)
+	if lowest == 0 {
+		return 0, 0, false
+	}
+	return bs.witnessBaseIn(prefixWitnessNotHeld, lowest, maxHeight),
+		bs.witnessBaseIn(prefixWitnessNotValidated, lowest, maxHeight),
+		true
+}
+
 // witnessBase returns one above the highest gap of gapPrefix at or above the
 // lowest full block, or that block's height. Heights that hold only a signed
 // header count as gaps; SaveSignedHeader saves them only below the lowest full
 // block.
 func (bs *BlockStore) witnessBase(gapPrefix int64) (int64, bool) {
-	lowest := bs.lowestFullBlockHeight()
-	if lowest == 0 {
-		return 0, false
+	for range maxLowestFullBlockSearches {
+		seq := bs.writeSeq.Load()
+		if seq&1 != 0 {
+			runtime.Gosched()
+			continue
+		}
+		lowest := bs.lowestFullBlockHeight()
+		if lowest == 0 {
+			if bs.writeSeq.Load() == seq {
+				return 0, false
+			}
+			continue
+		}
+		if base := bs.witnessBaseIn(gapPrefix, lowest, math.MaxInt64); bs.writeSeq.Load() == seq {
+			return base, true
+		}
 	}
-	iter, err := bs.db.ReverseIterator(witnessGapKey(gapPrefix, lowest), witnessGapKey(gapPrefix, 1<<63-1))
+	if lowest := bs.lowestFullBlockHeight(); lowest != 0 {
+		return bs.witnessBaseIn(gapPrefix, lowest, math.MaxInt64), true
+	}
+	return 0, false
+}
+
+func (bs *BlockStore) witnessBaseIn(gapPrefix, lowest, maxHeight int64) int64 {
+	end := witnessGapKey(gapPrefix, math.MaxInt64)
+	if maxHeight < math.MaxInt64 {
+		end = witnessGapKey(gapPrefix, maxHeight+1)
+	}
+	iter, err := bs.db.ReverseIterator(witnessGapKey(gapPrefix, lowest), end)
 	if err != nil {
 		panic(err)
 	}
@@ -343,12 +385,12 @@ func (bs *BlockStore) witnessBase(gapPrefix int64) (int64, bool) {
 		if _, err := orderedcode.Parse(string(iter.Key()), &prefix, &height); err != nil {
 			panic(fmt.Errorf("decode witness gap key %X: %w", iter.Key(), err))
 		}
-		return height + 1, true
+		return height + 1
 	}
 	if err := iter.Error(); err != nil {
 		panic(err)
 	}
-	return lowest, true
+	return lowest
 }
 
 // lowestFullBlockHeight returns the height of the lowest stored full block, or 0
@@ -363,16 +405,23 @@ func (bs *BlockStore) witnessBase(gapPrefix int64) (int64, bool) {
 func (bs *BlockStore) lowestFullBlockHeight() int64 {
 	for range maxLowestFullBlockSearches {
 		base, height := bs.Base(), bs.Height()
-		if base == 0 || height < base {
+		if lowest := bs.lowestFullBlockHeightIn(base, height); lowest != 0 {
+			return lowest
+		}
+		if base == 0 || height < base || bs.Height() == height {
 			return 0
 		}
-		n := height - base + 1
-		if i := sort.Search(int(n), func(i int) bool { return bs.isFullBlock(base + int64(i)) }); int64(i) < n {
-			return base + int64(i)
-		}
-		if bs.Height() == height {
-			return 0
-		}
+	}
+	return 0
+}
+
+func (bs *BlockStore) lowestFullBlockHeightIn(base, height int64) int64 {
+	if base == 0 || height < base {
+		return 0
+	}
+	n := height - base + 1
+	if i := sort.Search(int(n), func(i int) bool { return bs.isFullBlock(base + int64(i)) }); int64(i) < n {
+		return base + int64(i)
 	}
 	return 0
 }

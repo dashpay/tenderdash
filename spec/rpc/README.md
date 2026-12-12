@@ -1109,6 +1109,10 @@ cannot tell whether segregated witness was in force: once it is in force at the
 node's earliest block, a transaction that starts with the envelope marker is
 answered as not held. The witness is not authenticated by the node, and `prove` covers only
 the transaction: check the witness against the witness hash of the envelope.
+When the transaction's block has been pruned while the index entry survives,
+`prove=false` still returns the indexed transaction (with `"witness_not_held": true`
+if applicable), while `prove=true` returns an error because the block is no
+longer stored to construct an inclusion proof.
 
 #### Parameters
 
@@ -1167,7 +1171,7 @@ not hold the block, below its earliest block, answers with the error -32009,
 
 #### Parameters
 
-- `height (integer)`: height of the block. If no height is specified the latest height will be used.
+- `height (integer)`: height of the block (must be >= 1; explicit `0` or negative values return error `-32600`). If omitted, the latest height is used.
 
 #### Request
 

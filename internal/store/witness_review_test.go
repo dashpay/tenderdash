@@ -202,3 +202,126 @@ func TestLowestFullBlockShapes(t *testing.T) {
 		}
 	}
 }
+
+// revIterHookDB runs onReverseIter once before ReverseIterator on a matching
+// key prefix, to deterministically interleave a prune between
+// lowestFullBlockHeight and the witness gap scan.
+type revIterHookDB struct {
+	dbm.DB
+	prefix        []byte
+	onReverseIter func()
+}
+
+func (db *revIterHookDB) ReverseIterator(start, end []byte) (dbm.Iterator, error) {
+	if hook := db.onReverseIter; hook != nil && len(start) >= len(db.prefix) && string(start[:len(db.prefix)]) == string(db.prefix) {
+		db.onReverseIter = nil
+		hook()
+	}
+	return db.DB.ReverseIterator(start, end)
+}
+
+// TestWitnessBaseRetryWhenPrunedBeforeGapScan verifies that WitnessBase and
+// ValidatedBase do not regress to a stale pre-prune lowest full block when
+// PruneBlocks deletes blocks and their gap keys between lowestFullBlockHeight
+// and the gap ReverseIterator.
+func TestWitnessBaseRetryWhenPrunedBeforeGapScan(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		prefix int64
+		query  func(*BlockStore) (int64, bool)
+	}{
+		{name: "WitnessBase", prefix: prefixWitnessNotHeld, query: (*BlockStore).WitnessBase},
+		{name: "ValidatedBase", prefix: prefixWitnessNotValidated, query: (*BlockStore).ValidatedBase},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := &revIterHookDB{
+				DB:     dbm.NewMemDB(),
+				prefix: witnessGapKey(tc.prefix, 0)[:1],
+			}
+			bs := NewBlockStore(db)
+			for h := int64(1); h <= 6; h++ {
+				block, parts, seen, witnessParts, _ := witnessBlock(t, h)
+				status := WitnessStatusValidated
+				if h == 3 {
+					witnessParts, status = nil, WitnessStatusOmitted
+				}
+				require.NoError(t, bs.SaveBlockWithWitness(block, parts, seen, witnessParts, status))
+			}
+
+			db.onReverseIter = func() {
+				_, err := bs.PruneBlocks(5)
+				require.NoError(t, err)
+			}
+			base, ok := tc.query(bs)
+			require.Nil(t, db.onReverseIter, "gap scan hook did not run")
+			require.True(t, ok)
+			require.Equal(t, int64(5), base)
+		})
+	}
+}
+
+// TestWitnessBasesAtCoherentAcrossConcurrentSaveAndPrune verifies that
+// WitnessBasesAt always observes both witness bases from one consistent store
+// snapshot bounded to maxHeight under concurrent commits, sidecar pruning, and
+// block pruning.
+func TestWitnessBasesAtCoherentAcrossConcurrentSaveAndPrune(t *testing.T) {
+	bs := NewBlockStore(dbm.NewMemDB())
+	const top = int64(60)
+	blocks := make([]func(), 0, top)
+	for h := int64(1); h <= top; h++ {
+		block, parts, seen, witnessParts, _ := witnessBlock(t, h)
+		status := WitnessStatusValidated
+		if h%7 == 0 {
+			witnessParts, status = nil, WitnessStatusOmitted
+		}
+		blocks = append(blocks, func() {
+			require.NoError(t, bs.SaveBlockWithWitness(block, parts, seen, witnessParts, status))
+		})
+	}
+	blocks[0]()
+	blocks[1]()
+
+	var done atomic.Bool
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for !done.Load() {
+				maxH := bs.Height()
+				wb, vb, ok := bs.WitnessBasesAt(maxH)
+				if !ok {
+					// Only possible if PruneBlocks pruned past maxH.
+					if bs.Base() <= maxH {
+						panic(fmt.Sprintf("WitnessBasesAt(%d) returned !ok while Base()=%d", maxH, bs.Base()))
+					}
+					continue
+				}
+				if wb < 1 || wb > maxH+1 {
+					panic(fmt.Sprintf("WitnessBase %d outside [1, %d]", wb, maxH+1))
+				}
+				if vb < 1 || vb > maxH+1 {
+					panic(fmt.Sprintf("ValidatedBase %d outside [1, %d]", vb, maxH+1))
+				}
+				// Sidecars are only pruned on validated blocks, and omitted blocks
+				// here are never held, so WitnessBase can never trail ValidatedBase.
+				if wb < vb {
+					panic(fmt.Sprintf("WitnessBase %d < ValidatedBase %d at maxHeight %d", wb, vb, maxH))
+				}
+			}
+		}()
+	}
+	for h := int64(3); h <= top; h++ {
+		blocks[h-1]()
+		if h%5 == 0 && h > 5 {
+			_, err := bs.PruneSidecars(h - 2)
+			require.NoError(t, err)
+		}
+		if h%10 == 0 {
+			_, err := bs.PruneBlocks(h - 5)
+			require.NoError(t, err)
+		}
+	}
+	done.Store(true)
+	wg.Wait()
+}

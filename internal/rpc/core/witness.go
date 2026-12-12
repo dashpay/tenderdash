@@ -18,7 +18,16 @@ type witnessStore interface {
 	ValidatedBase() (int64, bool)
 }
 
-var _ witnessStore = (*store.BlockStore)(nil)
+// witnessBasesAtStore is an optional block store interface that computes both
+// witness bases as of a given height from a single consistent snapshot.
+type witnessBasesAtStore interface {
+	WitnessBasesAt(maxHeight int64) (witnessBase, validatedBase int64, ok bool)
+}
+
+var (
+	_ witnessStore        = (*store.BlockStore)(nil)
+	_ witnessBasesAtStore = (*store.BlockStore)(nil)
+)
 
 // RPCWitness defines the routes that serve witnesses from the block store.
 type RPCWitness interface {

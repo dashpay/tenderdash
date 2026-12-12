@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"sync"
+	"sync/atomic"
 
 	"github.com/cosmos/gogoproto/proto"
 	"github.com/google/orderedcode"
@@ -40,6 +42,12 @@ type BlockStore struct {
 
 	// unsafeNoFsync drops the fsync from every write. See WithUnsafeNoFsync.
 	unsafeNoFsync bool
+
+	// mu serializes batch commits with multi-key WitnessBasesAt reads; writeSeq
+	// increments before and after each commit so lock-free base queries retry
+	// across concurrent prunes.
+	mu       sync.RWMutex
+	writeSeq atomic.Uint64
 }
 
 // Option configures a BlockStore at construction.
@@ -78,10 +86,20 @@ func (bs *BlockStore) UnsafeNoFsync() bool { return bs.unsafeNoFsync }
 // writeBatch commits a batch durably, unless the store was built with
 // WithUnsafeNoFsync.
 func (bs *BlockStore) writeBatch(batch dbm.Batch) error {
-	if bs.unsafeNoFsync {
-		return batch.Write()
+	return bs.commitBatch(batch, true)
+}
+
+func (bs *BlockStore) commitBatch(batch dbm.Batch, syncWrite bool) error {
+	bs.mu.Lock()
+	bs.writeSeq.Add(1)
+	defer func() {
+		bs.writeSeq.Add(1)
+		bs.mu.Unlock()
+	}()
+	if syncWrite && !bs.unsafeNoFsync {
+		return batch.WriteSync()
 	}
-	return batch.WriteSync()
+	return batch.Write()
 }
 
 // Base returns the first known contiguous block height, or 0 for empty block stores.
@@ -513,7 +531,7 @@ func (bs *BlockStore) pruneRange(
 	// loop until we have finished iterating over all the keys by writing, opening a new batch
 	// and incrementing through the next range of keys.
 	for !bytes.Equal(start, end) {
-		if err := batch.Write(); err != nil {
+		if err := bs.commitBatch(batch, false); err != nil {
 			return totalPruned, err
 		}
 
