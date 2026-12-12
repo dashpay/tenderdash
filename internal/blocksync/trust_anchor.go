@@ -109,6 +109,8 @@ type anchorChain struct {
 	ids []anchoredID
 	// rejected says the anchor turned out not to name this node's chain.
 	rejected bool
+	// heldChecked says the anchor has been compared with the block this node holds.
+	heldChecked bool
 }
 
 // blockID returns the block ID established for height, if any.
@@ -156,11 +158,31 @@ func (c *anchorChain) establish(low int64, ids []anchoredID) {
 	c.low, c.ids = low, ids
 }
 
-func (c *anchorChain) reject() {
+// reject marks the anchor unusable and drops any established block IDs. It
+// reports whether the anchor was neither rejected nor checked against a held
+// block already.
+func (c *anchorChain) reject() bool {
 	c.mtx.Lock()
 	defer c.mtx.Unlock()
+	fresh := !c.rejected && !c.heldChecked
 	c.rejected = true
 	c.ids = nil
+	return fresh
+}
+
+// claimHeldCheck claims the one-time comparison against the locally held block,
+// returning false if the anchor is unset, already rejected, or already checked.
+func (c *anchorChain) claimHeldCheck() bool {
+	if c == nil {
+		return false
+	}
+	c.mtx.Lock()
+	defer c.mtx.Unlock()
+	if c.rejected || c.heldChecked {
+		return false
+	}
+	c.heldChecked = true
+	return true
 }
 
 // heldAnchorMismatch compares the anchor of a node whose last applied height is
@@ -171,8 +193,10 @@ func heldAnchorMismatch(state sm.State, blockStore sm.BlockStore, anchor TrustAn
 	var held types.BlockID
 	if anchor.Height == state.LastBlockHeight {
 		held = state.LastBlockID
-	} else if meta := blockStore.LoadBlockMeta(anchor.Height); meta != nil {
-		held = meta.BlockID
+	} else if blockStore != nil {
+		if meta := blockStore.LoadBlockMeta(anchor.Height); meta != nil {
+			held = meta.BlockID
+		}
 	}
 	if held.IsNil() || held.Equals(anchor.BlockID) {
 		return nil
@@ -401,11 +425,26 @@ func (s *Synchronizer) startAnchor(ctx context.Context, state sm.State) {
 }
 
 func (s *Synchronizer) checkHeldAnchor(state sm.State) {
+	if s.anchor == nil || s.applier == nil || state.LastBlockHeight < s.anchor.anchor.Height {
+		return
+	}
+	if !s.anchor.claimHeldCheck() {
+		return
+	}
 	if err := heldAnchorMismatch(state, s.applier.store, s.anchor.anchor); err != nil {
 		s.logger.Error("witness trust anchor differs from the block this node holds at its height",
 			"error", err,
 			"setting", "witness-trust-anchor")
 	}
+}
+
+// checkHeldAnchorOnHandover compares a still-pending anchor with the committed
+// state before normal handover stops the synchronizer and cancels the walker.
+func (s *Synchronizer) checkHeldAnchorOnHandover(ctx context.Context) {
+	if ctx.Err() != nil || s.anchor == nil || s.applier == nil {
+		return
+	}
+	s.checkHeldAnchor(s.applier.State())
 }
 
 // connectAnchor walks the headers below the anchor down to state's last block
@@ -437,11 +476,12 @@ func (s *Synchronizer) connectAnchor(ctx context.Context, state sm.State) {
 		s.checkHeldAnchor(s.applier.State())
 	case ctx.Err() != nil:
 	default:
-		s.anchor.reject()
-		s.logger.Error("witness trust anchor rejected, validating every witness",
-			"anchor_height", anchor.Height,
-			"error", err,
-			"setting", "witness-trust-anchor")
+		if s.anchor.reject() {
+			s.logger.Error("witness trust anchor rejected, validating every witness",
+				"anchor_height", anchor.Height,
+				"error", err,
+				"setting", "witness-trust-anchor")
+		}
 	}
 }
 

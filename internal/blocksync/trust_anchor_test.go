@@ -758,3 +758,211 @@ func TestSynchronizerRejectsAnAnchorWithAnotherPartSetHeaderAtItsHeight(t *testi
 	require.Equal(t, types.WitnessStatusValidated, bs.LoadWitnessStatus(anchorHeight))
 	require.False(t, r.app.requests[len(r.app.requests)-1].WitnessesOmitted)
 }
+
+type syncBuffer struct {
+	mtx sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mtx.Lock()
+	defer b.mtx.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mtx.Lock()
+	defer b.mtx.Unlock()
+	return b.buf.String()
+}
+
+// applyRangeWithWitnesses applies every block of r through pool with its
+// normal witness sidecar, advancing the synchronizer past the anchor height.
+func (r anchoredRange) applyAllWithWitnesses(ctx context.Context, t *testing.T, pool *Synchronizer) {
+	t.Helper()
+	for _, wb := range r.blocks {
+		resp, err := BlockResponseFromProto(&bcproto.BlockResponse{Block: wb.served, Commit: wb.commit.ToProto()},
+			"block peer")
+		require.NoError(t, err)
+		require.NoError(t, pool.addBlock(*resp))
+		pool.addWitness(WitnessResponse{PeerID: "witness peer", Height: wb.block.Height, Witness: wb.sidecar})
+	}
+	require.NoError(t, pool.applyPending(ctx, ctx))
+}
+
+// newMismatchedAnchorSync builds a synchronizer over an anchoredRange with a
+// mismatched anchor ID and a peer advertising its tip at anchorHeight.
+func newMismatchedAnchorSync(
+	ctx context.Context,
+	t *testing.T,
+	anchorHeight int64,
+	mutate func(*types.BlockID),
+) (anchoredRange, *Synchronizer, *clockwork.FakeClock, *syncBuffer) {
+	t.Helper()
+	r := newAnchoredRange(ctx, t, anchorHeight)
+	badID := r.blocks[anchorHeight-1].blockID().Copy()
+	mutate(&badID)
+	clock := clockwork.NewFakeClock()
+	logs := &syncBuffer{}
+	logger, err := log.NewLogger(log.LogLevelError, logs)
+	require.NoError(t, err)
+	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), r.applier,
+		WithClock(clock),
+		WithLogger(logger),
+		WithTrustAnchor(TrustAnchor{Height: anchorHeight, BlockID: badID}, &fakeLightBlockFetcher{}))
+	pool.lastAdvance = clock.Now()
+	pool.lastBlockTime = clock.Now()
+	pool.setWitnessParams(r.applier.State().ConsensusParams)
+	// Peer advertises its tip at the anchor height, so the walker cannot fetch
+	// the anchor light block and enters its retry wait.
+	pool.AddPeer(newPeerData("peer", 1, anchorHeight))
+	return r, pool, clock, logs
+}
+
+// When block sync reaches a mismatched anchor with normal witnesses while the
+// walker is parked in its retry wait, normal handover compares the locally held
+// block before sync is canceled and logs the mismatch once.
+func TestWaitForSyncReportsHeldAnchorMismatchOnHandoverWhileWalkerWaits(t *testing.T) {
+	const anchorHeight = 3
+	const mismatchMsg = "witness trust anchor differs from the block this node holds at its height"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	r, pool, clock, logs := newMismatchedAnchorSync(ctx, t, anchorHeight, func(id *types.BlockID) {
+		id.Hash[0] ^= 0xff
+	})
+
+	walkCtx, cancelWalk := context.WithCancel(ctx)
+	walkDone := make(chan struct{})
+	go func() {
+		defer close(walkDone)
+		pool.connectAnchor(walkCtx, r.applier.State())
+	}()
+	require.NoError(t, clock.BlockUntilContext(ctx, 1))
+
+	r.applyAllWithWitnesses(ctx, t, pool)
+
+	handoverDone := make(chan bool, 1)
+	go func() {
+		caughtUp, _ := pool.WaitForSync(ctx)
+		handoverDone <- caughtUp
+	}()
+	require.NoError(t, clock.BlockUntilContext(ctx, 2))
+
+	clock.Advance(switchToConsensusIntervalSeconds * time.Second)
+	select {
+	case caughtUp := <-handoverDone:
+		require.True(t, caughtUp)
+	case <-ctx.Done():
+		t.Fatal("timed out waiting for handover")
+	}
+
+	// Cancel the walker after WaitForSync returns, as poolRoutine does via Stop.
+	cancelWalk()
+	<-walkDone
+
+	require.Equal(t, 1, strings.Count(logs.String(), mismatchMsg))
+	require.Contains(t, logs.String(), "witness-trust-anchor")
+}
+
+// Normal shutdown (context cancellation) does not trigger the handover anchor
+// mismatch diagnostic while the walker is waiting to retry.
+func TestWaitForSyncShutdownDoesNotEmitHandoverAnchorMismatch(t *testing.T) {
+	const anchorHeight = 3
+	const mismatchMsg = "witness trust anchor differs from the block this node holds at its height"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	r, pool, clock, logs := newMismatchedAnchorSync(ctx, t, anchorHeight, func(id *types.BlockID) {
+		id.Hash[0] ^= 0xff
+	})
+
+	syncCtx, cancelSync := context.WithCancel(ctx)
+	walkDone := make(chan struct{})
+	go func() {
+		defer close(walkDone)
+		pool.connectAnchor(syncCtx, r.applier.State())
+	}()
+	require.NoError(t, clock.BlockUntilContext(ctx, 1))
+
+	r.applyAllWithWitnesses(ctx, t, pool)
+
+	handoverDone := make(chan struct{})
+	go func() {
+		defer close(handoverDone)
+		pool.WaitForSync(syncCtx)
+	}()
+	require.NoError(t, clock.BlockUntilContext(ctx, 2))
+
+	cancelSync()
+	<-handoverDone
+	<-walkDone
+
+	require.Zero(t, strings.Count(logs.String(), mismatchMsg))
+}
+
+// The held-anchor mismatch diagnostic is emitted once across startup, walker
+// completion, and handover, and is not emitted after the anchor was rejected.
+func TestHeldAnchorMismatchDiagnosticEmittedOnce(t *testing.T) {
+	const anchorHeight = 3
+	const mismatchMsg = "witness trust anchor differs from the block this node holds at its height"
+
+	cases := []struct {
+		name      string
+		mutate    func(*types.BlockID)
+		before    func(context.Context, *Synchronizer, sm.State)
+		wantCount int
+	}{
+		{
+			name:   "startup check followed by handover",
+			mutate: func(id *types.BlockID) { id.Hash[0] ^= 0xff },
+			before: func(ctx context.Context, pool *Synchronizer, state sm.State) {
+				pool.startAnchor(ctx, state)
+			},
+			wantCount: 1,
+		},
+		{
+			name:   "walker errAnchorPassed followed by handover",
+			mutate: func(id *types.BlockID) { id.Hash[0] ^= 0xff },
+			before: func(ctx context.Context, pool *Synchronizer, state sm.State) {
+				pool.connectAnchor(ctx, state)
+			},
+			wantCount: 1,
+		},
+		{
+			name:   "rejected anchor does not emit held mismatch on handover",
+			mutate: func(id *types.BlockID) { id.PartSetHeader.Total++ },
+			before: func(_ context.Context, pool *Synchronizer, _ sm.State) {
+				pool.anchor.reject()
+			},
+			wantCount: 0,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			r, pool, clock, logs := newMismatchedAnchorSync(ctx, t, anchorHeight, tc.mutate)
+			r.applyAllWithWitnesses(ctx, t, pool)
+
+			tc.before(ctx, pool, r.applier.State())
+
+			done := make(chan bool, 1)
+			go func() {
+				caughtUp, _ := pool.WaitForSync(ctx)
+				done <- caughtUp
+			}()
+			require.NoError(t, clock.BlockUntilContext(ctx, 1))
+			clock.Advance(switchToConsensusIntervalSeconds * time.Second)
+			select {
+			case caughtUp := <-done:
+				require.True(t, caughtUp)
+			case <-ctx.Done():
+				t.Fatal("timed out waiting for handover")
+			}
+
+			require.Equal(t, tc.wantCount, strings.Count(logs.String(), mismatchMsg))
+		})
+	}
+}
