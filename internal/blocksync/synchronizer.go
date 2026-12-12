@@ -322,8 +322,16 @@ func (s *Synchronizer) OnStart(ctx context.Context) error {
 	return nil
 }
 
+var _ service.Finalizer = (*Synchronizer)(nil)
+
 func (s *Synchronizer) OnStop() {
 	s.workerPool.Stop(context.Background())
+}
+
+// OnDrain releases established trust-anchor IDs after OnStop and all managed
+// workers have exited.
+func (s *Synchronizer) OnDrain() {
+	s.anchor.release()
 }
 
 func (s *Synchronizer) produceJob(ctx context.Context) error {
@@ -923,6 +931,7 @@ func (s *Synchronizer) applyBlock(ctx context.Context) (BlockResponse, error) {
 		}
 		state := s.applier.State()
 		s.advance(state.LastBlockTime, state.ConsensusParams.Synchrony.SynchronyParamsOrDefaults().Precision)
+		s.anchor.releaseThrough(state.LastBlockHeight)
 		s.setWitnessParams(state.ConsensusParams)
 		s.updateMonitor()
 	}

@@ -166,8 +166,35 @@ func (c *anchorChain) reject() bool {
 	defer c.mtx.Unlock()
 	fresh := !c.rejected && !c.heldChecked
 	c.rejected = true
+	c.low = 0
 	c.ids = nil
 	return fresh
+}
+
+// release drops any established block IDs without changing the anchor's
+// rejection or held-check state.
+func (c *anchorChain) release() {
+	if c == nil {
+		return
+	}
+	c.mtx.Lock()
+	defer c.mtx.Unlock()
+	c.low = 0
+	c.ids = nil
+}
+
+// releaseThrough drops the established block IDs once height has reached the
+// last covered height.
+func (c *anchorChain) releaseThrough(height int64) {
+	if c == nil {
+		return
+	}
+	c.mtx.Lock()
+	defer c.mtx.Unlock()
+	if len(c.ids) > 0 && height >= c.low+int64(len(c.ids))-1 {
+		c.low = 0
+		c.ids = nil
+	}
 }
 
 // claimHeldCheck claims the one-time comparison against the locally held block,

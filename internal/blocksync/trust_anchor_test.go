@@ -17,12 +17,14 @@ import (
 	abci "github.com/dashpay/tenderdash/abci/types"
 	"github.com/dashpay/tenderdash/crypto"
 	"github.com/dashpay/tenderdash/internal/p2p"
+	"github.com/dashpay/tenderdash/internal/p2p/client"
 	clientmocks "github.com/dashpay/tenderdash/internal/p2p/client/mocks"
 	sm "github.com/dashpay/tenderdash/internal/state"
 	"github.com/dashpay/tenderdash/internal/store"
 	"github.com/dashpay/tenderdash/internal/test/factory"
 	dbm "github.com/dashpay/tenderdash/libs/db"
 	"github.com/dashpay/tenderdash/libs/log"
+	"github.com/dashpay/tenderdash/libs/promise"
 	"github.com/dashpay/tenderdash/libs/workerpool"
 	bcproto "github.com/dashpay/tenderdash/proto/tendermint/blocksync"
 	"github.com/dashpay/tenderdash/types"
@@ -749,6 +751,10 @@ func TestSynchronizerRejectsAnAnchorWithAnotherPartSetHeaderAtItsHeight(t *testi
 	require.Contains(t, logs.String(), "witness-trust-anchor")
 	require.False(t, pool.anchor.covers(anchorHeight))
 	require.False(t, pool.anchor.holdsHandover(anchorHeight))
+	idsLen, idsCap, rejected, _ := pool.anchor.snapshotState()
+	require.Zero(t, idsLen)
+	require.Zero(t, idsCap)
+	require.True(t, rejected)
 	require.Equal(t, []int64{anchorHeight}, pool.witnessHeights(), "the anchor block's sidecar is requested")
 
 	wb := r.blocks[anchorHeight-1]
@@ -965,4 +971,317 @@ func TestHeldAnchorMismatchDiagnosticEmittedOnce(t *testing.T) {
 			require.Equal(t, tc.wantCount, strings.Count(logs.String(), mismatchMsg))
 		})
 	}
+}
+
+func (c *anchorChain) snapshotState() (idsLen, idsCap int, rejected, heldChecked bool) {
+	c.mtx.RLock()
+	defer c.mtx.RUnlock()
+	return len(c.ids), cap(c.ids), c.rejected, c.heldChecked
+}
+
+// Applying through the anchor height and handing over releases the established
+// anchor-ID backing array without marking the anchor rejected, while subsequent
+// blocks above the anchor validate witnesses normally.
+func TestSynchronizerReleasesAnchorIDsAfterSyncAndHandover(t *testing.T) {
+	const anchorHeight = 3
+	const tipHeight = 5
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	r := newAnchoredRange(ctx, t, tipHeight)
+	clock := clockwork.NewFakeClock()
+	logs := &syncBuffer{}
+	logger, err := log.NewLogger(log.LogLevelError, logs)
+	require.NoError(t, err)
+
+	releaseBlocks := make(chan struct{})
+	releaseWitnesses := make(chan struct{})
+	anchor := TrustAnchor{Height: anchorHeight, BlockID: r.blocks[anchorHeight-1].blockID()}
+	fetcher := &fakeLightBlockFetcher{byPeer: map[types.NodeID]map[int64]*types.LightBlock{
+		"header peer": r.lightBlocks,
+	}}
+	blockClient := clientmocks.NewBlockClient(t)
+	blockClient.On("GetBlock", mock.Anything, mock.Anything, mock.Anything).
+		Maybe().Return(func(reqCtx context.Context, height int64, _ types.NodeID) *promise.Promise[*bcproto.BlockResponse] {
+		return promise.New(func(resolve func(*bcproto.BlockResponse), reject func(error)) {
+			select {
+			case <-releaseBlocks:
+			case <-reqCtx.Done():
+				reject(reqCtx.Err())
+				return
+			}
+			if height < 1 || height > tipHeight {
+				reject(&client.ErrBlockNotFound{Height: height})
+				return
+			}
+			wb := r.blocks[height-1]
+			resolve(&bcproto.BlockResponse{Block: wb.served, Commit: wb.commit.ToProto()})
+		})
+	}, nil)
+	blockClient.On("GetWitness", mock.Anything, mock.Anything, mock.Anything).
+		Maybe().Return(func(reqCtx context.Context, height int64, _ types.NodeID) *promise.Promise[*bcproto.WitnessResponse] {
+		return promise.New(func(resolve func(*bcproto.WitnessResponse), reject func(error)) {
+			select {
+			case <-releaseWitnesses:
+			case <-reqCtx.Done():
+				reject(reqCtx.Err())
+				return
+			}
+			if height < 1 || height > tipHeight {
+				reject(&client.ErrWitnessNotFound{Height: height})
+				return
+			}
+			wb := r.blocks[height-1]
+			resolve(&bcproto.WitnessResponse{Height: height, Witness: wb.sidecar})
+		})
+	}, nil)
+
+	pool := NewSynchronizer(1, blockClient, r.applier,
+		WithClock(clock),
+		WithLogger(logger),
+		WithWorkerPool(workerpool.New(4)),
+		WithTrustAnchor(anchor, fetcher))
+	pool.AddPeer(peerWithWitnessBase("header peer", 1, tipHeight+1, 1))
+
+	require.NoError(t, pool.Start(ctx))
+	defer func() {
+		pool.Stop()
+		pool.Wait()
+	}()
+
+	// Wait until the background anchor walker establishes the table before any block is served.
+	require.Eventually(t, func() bool {
+		return pool.anchor.covers(anchorHeight)
+	}, 5*time.Second, time.Millisecond)
+
+	idsLen, idsCap, rejected, _ := pool.anchor.snapshotState()
+	require.Equal(t, anchorHeight, idsLen)
+	require.GreaterOrEqual(t, idsCap, anchorHeight)
+	require.False(t, rejected)
+
+	// Serve blocks: heights 1..anchorHeight apply without witnesses; higher blocks wait for sidecars.
+	close(releaseBlocks)
+	bs := r.applier.store.(*store.BlockStore)
+	require.Eventually(t, func() bool {
+		return bs.Height() == anchorHeight
+	}, 5*time.Second, time.Millisecond)
+	for h := int64(1); h <= anchorHeight; h++ {
+		require.Equal(t, types.WitnessStatusOmitted, bs.LoadWitnessStatus(h), "height %d", h)
+	}
+
+	// Once the anchor height is committed, the established table is released while sync continues.
+	require.Eventually(t, func() bool {
+		n, c, _, _ := pool.anchor.snapshotState()
+		return n == 0 && c == 0
+	}, 5*time.Second, time.Millisecond)
+	idsLen, idsCap, rejected, _ = pool.anchor.snapshotState()
+	require.Zero(t, idsLen)
+	require.Zero(t, idsCap)
+	require.False(t, rejected)
+
+	// Subsequent blocks above the anchor wait for witnesses and validate them once served.
+	require.Equal(t, int64(anchorHeight), bs.Height())
+	close(releaseWitnesses)
+	require.Eventually(t, func() bool {
+		return bs.Height() == tipHeight
+	}, 5*time.Second, time.Millisecond)
+	for h := int64(anchorHeight + 1); h <= tipHeight; h++ {
+		require.Equal(t, types.WitnessStatusValidated, bs.LoadWitnessStatus(h), "height %d", h)
+	}
+
+	// Hand over via poolRoutine sequence: WaitForSync -> Stop -> Wait.
+	pool.AddPeer(peerWithWitnessBase("header peer", 1, tipHeight, 1))
+	handoverDone := make(chan bool, 1)
+	go func() {
+		caughtUp, _ := pool.WaitForSync(ctx)
+		handoverDone <- caughtUp
+	}()
+	require.Eventually(t, func() bool {
+		clock.Advance(switchToConsensusIntervalSeconds * time.Second)
+		select {
+		case caughtUp := <-handoverDone:
+			require.True(t, caughtUp)
+			return true
+		default:
+			return false
+		}
+	}, 5*time.Second, time.Millisecond)
+
+	pool.Stop()
+	pool.Wait()
+
+	idsLen, idsCap, rejected, heldChecked := pool.anchor.snapshotState()
+	require.Zero(t, idsLen)
+	require.Zero(t, idsCap)
+	require.False(t, rejected)
+	require.True(t, heldChecked)
+	applierLen, applierCap, _, _ := r.applier.anchor.snapshotState()
+	require.Zero(t, applierLen)
+	require.Zero(t, applierCap)
+	require.Empty(t, logs.String())
+}
+
+// Stopping a synchronizer before the anchor height (e.g. shutdown) releases the
+// established anchor-ID backing array once workers drain, without marking the
+// anchor rejected or emitting a held-anchor mismatch diagnostic.
+func TestSynchronizerDrainReleasesAnchorIDsOnShutdownBeforeAnchor(t *testing.T) {
+	const anchorHeight = 3
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	r := newAnchoredRange(ctx, t, anchorHeight)
+	clock := clockwork.NewFakeClock()
+	logs := &syncBuffer{}
+	logger, err := log.NewLogger(log.LogLevelError, logs)
+	require.NoError(t, err)
+
+	anchor := TrustAnchor{Height: anchorHeight, BlockID: r.blocks[anchorHeight-1].blockID()}
+	fetcher := &fakeLightBlockFetcher{byPeer: map[types.NodeID]map[int64]*types.LightBlock{
+		"header peer": r.lightBlocks,
+	}}
+	blockClient := clientmocks.NewBlockClient(t)
+	blockClient.On("GetBlock", mock.Anything, mock.Anything, mock.Anything).
+		Maybe().Return(func(reqCtx context.Context, _ int64, _ types.NodeID) *promise.Promise[*bcproto.BlockResponse] {
+		return promise.New(func(_ func(*bcproto.BlockResponse), reject func(error)) {
+			<-reqCtx.Done()
+			reject(reqCtx.Err())
+		})
+	}, nil)
+
+	pool := NewSynchronizer(1, blockClient, r.applier,
+		WithClock(clock),
+		WithLogger(logger),
+		WithWorkerPool(workerpool.New(2)),
+		WithTrustAnchor(anchor, fetcher))
+	pool.AddPeer(newPeerData("header peer", 1, anchorHeight+1))
+
+	syncCtx, cancelSync := context.WithCancel(ctx)
+	require.NoError(t, pool.Start(syncCtx))
+
+	require.Eventually(t, func() bool {
+		return pool.anchor.covers(anchorHeight)
+	}, 5*time.Second, time.Millisecond)
+
+	idsLen, idsCap, rejected, heldChecked := pool.anchor.snapshotState()
+	require.Equal(t, anchorHeight, idsLen)
+	require.GreaterOrEqual(t, idsCap, anchorHeight)
+	require.False(t, rejected)
+	require.False(t, heldChecked)
+
+	cancelSync()
+	pool.Wait()
+
+	idsLen, idsCap, rejected, heldChecked = pool.anchor.snapshotState()
+	require.Zero(t, idsLen)
+	require.Zero(t, idsCap)
+	require.False(t, rejected)
+	require.False(t, heldChecked)
+	require.Empty(t, logs.String())
+}
+
+// Handover with a still-running walker emits the final held-anchor mismatch
+// diagnostic once, joins the walker, and leaves no anchor-ID table retained.
+func TestSynchronizerHandoverJoinsWalkerAndPreservesMismatchDiagnostic(t *testing.T) {
+	const anchorHeight = 3
+	const mismatchMsg = "witness trust anchor differs from the block this node holds at its height"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	r := newAnchoredRange(ctx, t, anchorHeight)
+	badID := r.blocks[anchorHeight-1].blockID().Copy()
+	badID.Hash[0] ^= 0xff
+	clock := clockwork.NewFakeClock()
+	logs := &syncBuffer{}
+	logger, err := log.NewLogger(log.LogLevelError, logs)
+	require.NoError(t, err)
+
+	releaseBlocks := make(chan struct{})
+	blockClient := clientmocks.NewBlockClient(t)
+	blockClient.On("GetBlock", mock.Anything, mock.Anything, mock.Anything).
+		Maybe().Return(func(reqCtx context.Context, height int64, _ types.NodeID) *promise.Promise[*bcproto.BlockResponse] {
+		return promise.New(func(resolve func(*bcproto.BlockResponse), reject func(error)) {
+			select {
+			case <-releaseBlocks:
+			case <-reqCtx.Done():
+				reject(reqCtx.Err())
+				return
+			}
+			if height < 1 || height > anchorHeight {
+				reject(&client.ErrBlockNotFound{Height: height})
+				return
+			}
+			wb := r.blocks[height-1]
+			resolve(&bcproto.BlockResponse{Block: wb.served, Commit: wb.commit.ToProto()})
+		})
+	}, nil)
+	blockClient.On("GetWitness", mock.Anything, mock.Anything, mock.Anything).
+		Maybe().Return(func(reqCtx context.Context, height int64, _ types.NodeID) *promise.Promise[*bcproto.WitnessResponse] {
+		return promise.New(func(resolve func(*bcproto.WitnessResponse), reject func(error)) {
+			select {
+			case <-releaseBlocks:
+			case <-reqCtx.Done():
+				reject(reqCtx.Err())
+				return
+			}
+			if height < 1 || height > anchorHeight {
+				reject(&client.ErrWitnessNotFound{Height: height})
+				return
+			}
+			wb := r.blocks[height-1]
+			resolve(&bcproto.WitnessResponse{Height: height, Witness: wb.sidecar})
+		})
+	}, nil)
+
+	pool := NewSynchronizer(1, blockClient, r.applier,
+		WithClock(clock),
+		WithLogger(logger),
+		WithWorkerPool(workerpool.New(4)),
+		WithTrustAnchor(TrustAnchor{Height: anchorHeight, BlockID: badID}, &fakeLightBlockFetcher{}))
+	pool.AddPeer(peerWithWitnessBase("peer", 1, anchorHeight, 1))
+
+	require.NoError(t, pool.Start(ctx))
+	defer func() {
+		pool.Stop()
+		pool.Wait()
+	}()
+
+	// Wait until the walker enters its retry sleep alongside the synchronizer loops.
+	require.Eventually(t, func() bool {
+		return strings.Contains(logs.String(), "no peer has reached the witness trust anchor height")
+	}, 5*time.Second, time.Millisecond)
+
+	close(releaseBlocks)
+	bs := r.applier.store.(*store.BlockStore)
+	require.Eventually(t, func() bool {
+		return bs.Height() == anchorHeight
+	}, 5*time.Second, time.Millisecond)
+
+	handoverDone := make(chan bool, 1)
+	go func() {
+		caughtUp, _ := pool.WaitForSync(ctx)
+		handoverDone <- caughtUp
+	}()
+	require.Eventually(t, func() bool {
+		clock.Advance(switchToConsensusIntervalSeconds * time.Second)
+		select {
+		case caughtUp := <-handoverDone:
+			require.True(t, caughtUp)
+			return true
+		default:
+			return false
+		}
+	}, 5*time.Second, time.Millisecond)
+
+	pool.Stop()
+	pool.Wait()
+
+	idsLen, idsCap, rejected, heldChecked := pool.anchor.snapshotState()
+	require.Zero(t, idsLen)
+	require.Zero(t, idsCap)
+	require.False(t, rejected)
+	require.True(t, heldChecked)
+	require.Equal(t, 1, strings.Count(logs.String(), mismatchMsg))
 }
