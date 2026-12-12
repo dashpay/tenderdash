@@ -385,14 +385,18 @@ func TestConsensusVersion3ActivationRequiresCompleteUpdate(t *testing.T) {
 			{"no witness limits", 2, func(u *tmproto.ConsensusParams) {
 				u.Block.MaxWitnessBytes, u.Block.WitnessRetention = 0, 0
 			}, "missing: block.max_witness_bytes, block.witness_retention"},
-			// At 3 a block group replaces all four fields: zero limits forbid witnesses.
 			{"partial update at 3", 3, func(u *tmproto.ConsensusParams) {
-				*u = tmproto.ConsensusParams{Block: &tmproto.BlockParams{MaxBytes: 4 << 20, MaxGas: -1}}
+				*u = tmproto.ConsensusParams{Block: &tmproto.BlockParams{
+					MaxBytes: 4 << 20, MaxGas: -1, MaxWitnessBytes: 2 << 20, WitnessRetention: 200,
+				}}
 			}, ""},
 		} {
 			t.Run(source+"/"+tc.name, func(t *testing.T) {
 				params := *types.DefaultConsensusParams()
 				params.Version.ConsensusVersion = tc.current
+				if params.Version.SegregatedWitnessEnabled() {
+					params.Block.MaxWitnessBytes, params.Block.WitnessRetention = 1<<20, 100
+				}
 				vals, _ := factory.MockValidatorSet()
 				base := State{InitialHeight: 1, LastBlockHeight: 10, ConsensusParams: params, Validators: vals}
 				if source == InitChainSource {
@@ -417,4 +421,203 @@ func TestConsensusVersion3ActivationRequiresCompleteUpdate(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Effective initial parameters at consensus version 3 or later must leave both
+// block witness limits positive, whether from a native version-3 genesis or an
+// InitChain upgrade from below 3. Ordinary post-init block updates may still
+// disable witnesses by setting MaxWitnessBytes (and WitnessRetention) to 0.
+func TestInitChainEffectiveWitnessLimits(t *testing.T) {
+	const initialWitness = "must set block witness limits above 0"
+	vals, _ := factory.MockValidatorSet()
+
+	baseParams := func(version int32, maxWitness, retention int64) types.ConsensusParams {
+		params := *types.DefaultConsensusParams()
+		params.Version.ConsensusVersion = version
+		params.Timeout.ProposerHeartbeat, params.Timeout.ProposerSilence = time.Second, 5*time.Second
+		params.Block.MaxWitnessBytes = maxWitness
+		params.Block.WitnessRetention = retention
+		return params
+	}
+
+	t.Run("InitChain", func(t *testing.T) {
+		for _, tc := range []struct {
+			name          string
+			base          types.ConsensusParams
+			update        *tmproto.ConsensusParams
+			wantErr       string
+			forbidErr     string
+			wantWitness   int64
+			wantRetention int64
+		}{
+			{
+				name:          "native v3, nil update inherits genesis limits",
+				base:          baseParams(3, 1<<20, 100),
+				update:        nil,
+				wantWitness:   1 << 20,
+				wantRetention: 100,
+			},
+			{
+				name:          "native v3, empty update inherits genesis limits",
+				base:          baseParams(3, 1<<20, 100),
+				update:        &tmproto.ConsensusParams{},
+				wantWitness:   1 << 20,
+				wantRetention: 100,
+			},
+			{
+				name:          "native v3, absent block group inherits genesis limits",
+				base:          baseParams(3, 1<<20, 100),
+				update:        &tmproto.ConsensusParams{Abci: &tmproto.ABCIParams{RecheckTx: false}},
+				wantWitness:   1 << 20,
+				wantRetention: 100,
+			},
+			{
+				name: "native v3, positive override replaces witness limits",
+				base: baseParams(3, 1<<20, 100),
+				update: &tmproto.ConsensusParams{Block: &tmproto.BlockParams{
+					MaxBytes: 4 << 20, MaxGas: -1, MaxWitnessBytes: 2 << 20, WitnessRetention: 200,
+				}},
+				wantWitness:   2 << 20,
+				wantRetention: 200,
+			},
+			{
+				name: "native v3, block group omitting both limits is refused",
+				base: baseParams(3, 1<<20, 100),
+				update: &tmproto.ConsensusParams{Block: &tmproto.BlockParams{
+					MaxBytes: 4 << 20, MaxGas: -1,
+				}},
+				wantErr: initialWitness + "; missing: block.max_witness_bytes, block.witness_retention",
+			},
+			{
+				name: "native v3, block group zeroing max_witness_bytes is refused",
+				base: baseParams(3, 1<<20, 100),
+				update: &tmproto.ConsensusParams{Block: &tmproto.BlockParams{
+					MaxBytes: 4 << 20, MaxGas: -1, MaxWitnessBytes: 0, WitnessRetention: 100,
+				}},
+				wantErr:   initialWitness + "; missing: block.max_witness_bytes",
+				forbidErr: "block.witness_retention",
+			},
+			{
+				name: "native v3, block group zeroing witness_retention is refused",
+				base: baseParams(3, 1<<20, 100),
+				update: &tmproto.ConsensusParams{Block: &tmproto.BlockParams{
+					MaxBytes: 4 << 20, MaxGas: -1, MaxWitnessBytes: 1 << 20, WitnessRetention: 0,
+				}},
+				wantErr: "block.WitnessRetention",
+			},
+			{
+				name:    "native v3, nil update cannot inherit zero limits",
+				base:    baseParams(3, 0, 0),
+				update:  nil,
+				wantErr: initialWitness + "; missing: block.max_witness_bytes, block.witness_retention",
+			},
+			{
+				name:      "native v3, empty update cannot inherit zero max_witness_bytes",
+				base:      baseParams(3, 0, 100),
+				update:    &tmproto.ConsensusParams{},
+				wantErr:   initialWitness + "; missing: block.max_witness_bytes",
+				forbidErr: "block.witness_retention",
+			},
+			{
+				name:      "native v3, nil update cannot inherit zero witness_retention",
+				base:      baseParams(3, 1<<20, 0),
+				update:    nil,
+				wantErr:   initialWitness + "; missing: block.witness_retention",
+				forbidErr: "block.max_witness_bytes",
+			},
+			{
+				name:          "upgraded v2 to v3, complete with positive limits",
+				base:          baseParams(2, 0, 0),
+				update:        completeVersion3Update(baseParams(2, 0, 0)),
+				wantWitness:   1 << 20,
+				wantRetention: 100,
+			},
+			{
+				name: "upgraded v2 to v3, zero max_witness_bytes is refused",
+				base: baseParams(2, 0, 0),
+				update: func() *tmproto.ConsensusParams {
+					u := completeVersion3Update(baseParams(2, 0, 0))
+					u.Block.MaxWitnessBytes = 0
+					return u
+				}(),
+				wantErr:   "missing: block.max_witness_bytes",
+				forbidErr: "block.witness_retention",
+			},
+			{
+				name: "upgraded v2 to v3, zero witness_retention is refused",
+				base: baseParams(2, 0, 0),
+				update: func() *tmproto.ConsensusParams {
+					u := completeVersion3Update(baseParams(2, 0, 0))
+					u.Block.WitnessRetention = 0
+					return u
+				}(),
+				wantErr: "block.WitnessRetention",
+			},
+			{
+				name:          "v2 stays v2 with zero witness limits",
+				base:          baseParams(2, 0, 0),
+				update:        &tmproto.ConsensusParams{Block: &tmproto.BlockParams{MaxBytes: 4 << 20, MaxGas: -1}},
+				wantWitness:   0,
+				wantRetention: 0,
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				base := State{InitialHeight: 1, LastBlockHeight: 0, ConsensusParams: tc.base, Validators: vals}
+				candidate, err := NewCurrentRoundState(nil, RoundParams{
+					Source:                InitChainSource,
+					ConsensusParamUpdates: tc.update,
+				}, base)
+				if tc.wantErr != "" {
+					require.ErrorContains(t, err, tc.wantErr)
+					if tc.forbidErr != "" {
+						assert.NotContains(t, err.Error(), tc.forbidErr)
+					}
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, tc.wantWitness, candidate.NextConsensusParams.Block.MaxWitnessBytes)
+				assert.Equal(t, tc.wantRetention, candidate.NextConsensusParams.Block.WitnessRetention)
+			})
+		}
+	})
+
+	t.Run("ordinary post-init updates may disable witnesses", func(t *testing.T) {
+		for _, source := range []string{PrepareProposalSource, ProcessProposalSource} {
+			for _, tc := range []struct {
+				name          string
+				block         *tmproto.BlockParams
+				wantWitness   int64
+				wantRetention int64
+			}{
+				{
+					name:          "zero both limits",
+					block:         &tmproto.BlockParams{MaxBytes: 4 << 20, MaxGas: -1},
+					wantWitness:   0,
+					wantRetention: 0,
+				},
+				{
+					name:          "zero max_witness_bytes while keeping retention",
+					block:         &tmproto.BlockParams{MaxBytes: 4 << 20, MaxGas: -1, MaxWitnessBytes: 0, WitnessRetention: 100},
+					wantWitness:   0,
+					wantRetention: 100,
+				},
+			} {
+				t.Run(source+"/"+tc.name, func(t *testing.T) {
+					base := State{
+						InitialHeight:   1,
+						LastBlockHeight: 10,
+						ConsensusParams: baseParams(3, 1<<20, 100),
+						Validators:      vals,
+					}
+					candidate, err := NewCurrentRoundState(nil, RoundParams{
+						Source:                source,
+						ConsensusParamUpdates: &tmproto.ConsensusParams{Block: tc.block},
+					}, base)
+					require.NoError(t, err)
+					assert.Equal(t, tc.wantWitness, candidate.NextConsensusParams.Block.MaxWitnessBytes)
+					assert.Equal(t, tc.wantRetention, candidate.NextConsensusParams.Block.WitnessRetention)
+				})
+			}
+		}
+	})
 }

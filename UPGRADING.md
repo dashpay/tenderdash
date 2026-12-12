@@ -34,7 +34,11 @@ must name all seven parameter groups and every duration, with
 `evidence.max_age_duration`, `timeout.proposer_heartbeat` and
 `timeout.proposer_silence` above 0, and set `block.max_witness_bytes` and
 `block.witness_retention` above 0, since it activates segregated witnesses;
-only `validator.voting_power_threshold` may be left out. This release enables
+only `validator.voting_power_threshold` may be left out. The effective initial
+parameters after merging `ResponseInitChain.consensus_params` at consensus
+version 3 or later must also leave both `block.max_witness_bytes` and
+`block.witness_retention` above 0; later block updates may set
+`block.max_witness_bytes` to 0 to forbid witnesses. This release enables
 `CONSENSUS_VERSION_3` (`types.MaxConsensusVersion = 3`).
 
 ### BREAKING: consensus parameter updates cannot lower the consensus version

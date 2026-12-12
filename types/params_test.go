@@ -854,6 +854,44 @@ func TestConsensusParamsValidateActivation(t *testing.T) {
 	assert.NoError(t, DefaultConsensusParams().ValidateActivation(nil))
 }
 
+func TestConsensusParamsValidateInitialWitnessLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		version    int32
+		maxWitness int64
+		retention  int64
+		wantErr    string
+		forbidErr  string
+	}{
+		{"v0 allows zero limits", 0, 0, 0, "", ""},
+		{"v2 allows zero limits", 2, 0, 0, "", ""},
+		{"v3 positive limits", 3, 1 << 20, 100, "", ""},
+		{"v3 both zero", 3, 0, 0, "missing: block.max_witness_bytes, block.witness_retention", ""},
+		{"v3 zero max_witness_bytes", 3, 0, 100, "missing: block.max_witness_bytes", "block.witness_retention"},
+		{"v3 zero witness_retention", 3, 1 << 20, 0, "missing: block.witness_retention", "block.max_witness_bytes"},
+		{"v3 negative max_witness_bytes", 3, -1, 100, "missing: block.max_witness_bytes", "block.witness_retention"},
+		{"v3 negative witness_retention", 3, 1 << 20, -1, "missing: block.witness_retention", "block.max_witness_bytes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			params := *DefaultConsensusParams()
+			params.Version.ConsensusVersion = tc.version
+			params.Block.MaxWitnessBytes = tc.maxWitness
+			params.Block.WitnessRetention = tc.retention
+
+			err := params.ValidateInitialWitnessLimits()
+			if tc.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, "must set block witness limits above 0")
+			assert.ErrorContains(t, err, tc.wantErr)
+			if tc.forbidErr != "" {
+				assert.NotContains(t, err.Error(), tc.forbidErr)
+			}
+		})
+	}
+}
+
 // The witness parameters (BlockParams fields 4 and 5) survive every
 // conversion, so no update, stored state or genesis silently drops them.
 func TestBlockParamsWitnessFieldsConversions(t *testing.T) {

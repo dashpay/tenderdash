@@ -636,6 +636,28 @@ func (params ConsensusParams) ValidateActivation(update *tmproto.ConsensusParams
 	return nil
 }
 
+// ValidateInitialWitnessLimits checks that initial consensus parameters at
+// CONSENSUS_VERSION_3 or later set both witness limits above 0. Genesis and the
+// merged InitChain result activate segregated witnesses before the first block,
+// whereas later block updates may set MaxWitnessBytes to 0 to forbid witnesses.
+func (params ConsensusParams) ValidateInitialWitnessLimits() error {
+	if !params.Version.SegregatedWitnessEnabled() {
+		return nil
+	}
+	var missing []string
+	if params.Block.MaxWitnessBytes <= 0 {
+		missing = append(missing, "block.max_witness_bytes")
+	}
+	if params.Block.WitnessRetention <= 0 {
+		missing = append(missing, "block.witness_retention")
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("initial consensus parameters at consensus version %d must set block witness limits above 0; missing: %s",
+			params.Version.ConsensusVersion, strings.Join(missing, ", "))
+	}
+	return nil
+}
+
 func (params *ConsensusParams) Equals(params2 *ConsensusParams) bool {
 	return params.Block == params2.Block &&
 		params.Evidence == params2.Evidence &&
