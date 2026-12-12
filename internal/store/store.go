@@ -23,6 +23,9 @@ There are three types of information stored:
   - Block part:  Parts of each block, aggregated w/ PartSet
   - Commit:      The commit part of each block, for gossiping precommit votes
 
+For a block with a witness commitment it also stores the sidecar, if held, and
+the witness status; see SaveBlockWithWitness.
+
 Currently the precommit signatures are duplicated in the Block parts as
 well as the Commit.  In the future this may change, perhaps by moving
 the Commit data outside the Block. (TODO)
@@ -177,6 +180,10 @@ func (bs *BlockStore) LoadBaseMeta() *types.BlockMeta {
 
 // LoadBlock returns the block with the given height.
 // If no block is found for that height, it returns nil.
+// The block keeps the Block.WitnessPartSetHeader of its stored bytes, which a
+// block saved in its received, legacy view may carry without any witness status
+// or gap keys. Callers filter a loaded block's witness fields by the consensus
+// version in force at its height.
 func (bs *BlockStore) LoadBlock(height int64) *types.Block {
 	var blockMeta = bs.LoadBlockMeta(height)
 	if blockMeta == nil {
@@ -254,9 +261,13 @@ func (bs *BlockStore) LoadBlockMetaByHash(hash []byte) *types.BlockMeta {
 // from the block at the given height.
 // If no part is found for the given height and index, it returns nil.
 func (bs *BlockStore) LoadBlockPart(height int64, index int) *types.Part {
+	return bs.loadPart(blockPartKey(height, index))
+}
+
+func (bs *BlockStore) loadPart(key []byte) *types.Part {
 	var pbpart = new(tmproto.Part)
 
-	bz, err := bs.db.Get(blockPartKey(height, index))
+	bz, err := bs.db.Get(key)
 	if err != nil {
 		panic(err)
 	}
@@ -348,7 +359,8 @@ func (bs *BlockStore) LoadSeenCommit() *types.Commit {
 	return commit
 }
 
-// PruneBlocks removes block up to (but not including) a height. It returns the number of blocks pruned.
+// PruneBlocks removes block up to (but not including) a height, with their sidecars and
+// witness statuses. It returns the number of blocks pruned.
 func (bs *BlockStore) PruneBlocks(height int64) (uint64, error) {
 	if height <= 0 {
 		return 0, fmt.Errorf("height must be greater than 0")
@@ -395,10 +407,15 @@ func (bs *BlockStore) PruneBlocks(height int64) (uint64, error) {
 		return pruned, err
 	}
 
+	if err := bs.pruneWitness(height); err != nil {
+		return pruned, err
+	}
+
 	return pruned, nil
 }
 
-// DeleteBlock removes the block at the given height, including its parts and commit.
+// DeleteBlock removes the block at the given height, including its parts, commit, sidecar
+// and witness status.
 // It returns the number of blocks removed, which is always 1 in this case.
 func (bs *BlockStore) DeleteBlock(height int64) (uint64, error) {
 	if height <= 0 {
@@ -439,6 +456,10 @@ func (bs *BlockStore) DeleteBlock(height int64) (uint64, error) {
 	// Delete seen commit at this height if it exists
 	if err := batch.Delete(seenCommitAtKey(height)); err != nil {
 		return 0, fmt.Errorf("failed to delete seen commit at height %d: %w", height, err)
+	}
+
+	if err := bs.deleteWitnessToBatch(batch, height); err != nil {
+		return 0, fmt.Errorf("failed to delete witness data at height %d: %w", height, err)
 	}
 
 	// Write all deletions atomically
@@ -543,22 +564,41 @@ func (bs *BlockStore) batchDelete(
 //	If all the nodes restart after committing a block,
 //	we need this to reload the precommits to catch-up nodes to the
 //	most recent height.  Otherwise they'd stall at H-1.
+//
+// Witness keys follow block.WitnessPartSetHeader of the block passed in, never
+// the bytes of blockParts.
 func (bs *BlockStore) SaveBlock(block *types.Block, blockParts *types.PartSet, seenCommit *types.Commit) {
 	if block == nil {
 		panic("BlockStore can only save a non-nil block")
 	}
+	if err := bs.saveBlock(block, blockParts, seenCommit, nil, WitnessStatusNone); err != nil {
+		panic(err)
+	}
+}
+
+// saveBlock writes the block and, if it has a witness commitment, its witness
+// keys in one batch.
+func (bs *BlockStore) saveBlock(
+	block *types.Block,
+	blockParts *types.PartSet,
+	seenCommit *types.Commit,
+	witnessParts *types.PartSet,
+	status WitnessStatus,
+) error {
 	batch := bs.db.NewBatch()
+	defer batch.Close()
 	if err := bs.saveBlockToBatch(batch, block, blockParts, seenCommit); err != nil {
-		panic(err)
+		return err
 	}
-
+	if block.WitnessPartSetHeader != nil {
+		if err := saveWitnessToBatch(batch, block.Height, witnessParts, status); err != nil {
+			return err
+		}
+	}
 	if err := bs.writeBatch(batch); err != nil {
-		panic(err)
+		return err
 	}
-
-	if err := batch.Close(); err != nil {
-		panic(err)
-	}
+	return batch.Close()
 }
 
 func (bs *BlockStore) saveBlockToBatch(batch dbm.Batch, block *types.Block, blockParts *types.PartSet, seenCommit *types.Commit) error {
@@ -645,6 +685,10 @@ func (bs *BlockStore) SaveSeenCommit(seenCommit *types.Commit) error {
 	return bs.db.Set(seenCommitKey(), seenCommitBytes)
 }
 
+// SaveSignedHeader saves a signed header without its block, as state sync
+// backfill does. Callers save signed headers only below every full block:
+// backfill runs downward from the snapshot height before the first block is
+// saved. WitnessBase and ValidatedBase rely on this to find the lowest full block.
 func (bs *BlockStore) SaveSignedHeader(sh *types.SignedHeader, blockID types.BlockID) error {
 	// first check that the block store doesn't already have the block
 	bz, err := bs.db.Get(blockMetaKey(sh.Height))
@@ -695,7 +739,7 @@ func (bs *BlockStore) Close() error {
 
 // key prefixes
 // NB: Before modifying these, cross-check them with those in
-// * internal/store/store.go    [0..4, 13]
+// * internal/store/store.go    [0..4, 13, 15..18]
 // * internal/state/store.go    [5..8, 14]
 // * internal/evidence/pool.go  [9..10]
 // * light/store/db/db.go       [11..12]
@@ -711,6 +755,11 @@ const (
 	prefixSeenCommit   = int64(3)
 	prefixBlockHash    = int64(4)
 	prefixSeenCommitAt = int64(13)
+
+	prefixWitnessPart         = int64(15)
+	prefixWitnessStatus       = int64(16)
+	prefixWitnessNotHeld      = int64(17)
+	prefixWitnessNotValidated = int64(18)
 )
 
 func blockMetaKey(height int64) []byte {
