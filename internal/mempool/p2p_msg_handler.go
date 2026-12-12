@@ -65,6 +65,10 @@ func (h *mempoolP2PMessageHandler) Handle(ctx context.Context, _ *client.Client,
 	if len(protoTxs) == 0 {
 		return errors.New("empty txs received from peer")
 	}
+	witnesses := msg.GetWitnesses()
+	if len(witnesses) != 0 && len(witnesses) != len(protoTxs) {
+		return fmt.Errorf("received %d witnesses for %d txs from peer", len(witnesses), len(protoTxs))
+	}
 	txInfo := TxInfo{
 		SenderID:     h.ids.GetForPeer(envelope.From),
 		SenderNodeID: envelope.From,
@@ -73,7 +77,11 @@ func (h *mempoolP2PMessageHandler) Handle(ctx context.Context, _ *client.Client,
 	start := time.Now()
 	known := 0
 	failed := 0
-	for _, tx := range protoTxs {
+	for i, tx := range protoTxs {
+		txInfo.Witness = nil
+		if len(witnesses) != 0 {
+			txInfo.Witness = witnesses[i]
+		}
 		var (
 			subCtx       context.Context
 			subCtxCancel context.CancelFunc

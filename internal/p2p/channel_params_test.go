@@ -9,6 +9,8 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/dashpay/tenderdash/proto/tendermint/consensus"
+	"github.com/dashpay/tenderdash/proto/tendermint/mempool"
+	p2pproto "github.com/dashpay/tenderdash/proto/tendermint/p2p"
 )
 
 // A generic client (p2pclient.Client.Send) picks the channel of an envelope
@@ -45,5 +47,21 @@ func TestResolveChannelIDSendsLivenessMessagesOnTheStateChannel(t *testing.T) {
 		&consensus.RoundSkipCertificate{},
 	} {
 		assert.Equal(t, ConsensusStateChannel, ResolveChannelID(msg), "%T", msg)
+	}
+}
+
+// The mempool channel accepts one transaction and its witness whose lengths
+// sum to mempool.max-tx-bytes, however the bytes are split.
+func TestMempoolChannelCarriesOnePair(t *testing.T) {
+	const maxTxBytes = 1 << 20
+	capacity := mempoolBatchSize(maxTxBytes)
+
+	for _, witnessLen := range []int{0, 1, 127, 128, 16383, 16384, maxTxBytes / 2, maxTxBytes - 1, maxTxBytes} {
+		txs := &mempool.Txs{Txs: [][]byte{make([]byte, maxTxBytes-witnessLen)}}
+		if witnessLen > 0 {
+			txs.Witnesses = [][]byte{make([]byte, witnessLen)}
+		}
+		msg := p2pproto.Envelope{Sum: &p2pproto.Envelope_MempoolTxs{MempoolTxs: txs}}
+		assert.LessOrEqual(t, msg.Size(), capacity, "witness of %d bytes", witnessLen)
 	}
 }

@@ -123,6 +123,12 @@ func DecodeWitnessData(bz []byte, maxEntries int) (WitnessData, error) {
 	return wd, nil
 }
 
+// WitnessEntrySize returns the length of witness encoded as one entry of a
+// sidecar, its tag and length included.
+func WitnessEntrySize(witness []byte) int64 {
+	return int64(1 + uvarintSize(uint64(len(witness))) + len(witness))
+}
+
 func uvarintSize(v uint64) int {
 	n := 1
 	for ; v >= 0x80; v >>= 7 {

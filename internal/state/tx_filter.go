@@ -56,11 +56,26 @@ func TxPreCheckFromStore(store Store) mempool.PreCheckFunc {
 
 func TxPreCheckForState(state State) mempool.PreCheckFunc {
 	return func(tx types.Tx) error {
-		maxDataBytes, err := types.MaxDataBytesNoEvidence(state.ConsensusParams.Block.MaxBytes)
+		block := state.ConsensusParams.Block
+		maxDataBytes, err := types.MaxDataBytes(block.MaxBytes, nil, 0, block.MaxWitnessBytes)
 		if err != nil {
 			return err
 		}
 		return mempool.PreCheckMaxBytes(maxDataBytes)(tx)
+	}
+}
+
+// ConsensusParamsFromStore returns a function that reads the consensus
+// parameters in force from the stored state.
+func ConsensusParamsFromStore(store Store) func() (types.ConsensusParams, error) {
+	fetch := cachingStateFetcher(store)
+
+	return func() (types.ConsensusParams, error) {
+		state, err := fetch()
+		if err != nil {
+			return types.ConsensusParams{}, err
+		}
+		return state.ConsensusParams, nil
 	}
 }
 

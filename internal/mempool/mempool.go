@@ -2,6 +2,7 @@ package mempool
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime"
 	"sort"
@@ -56,7 +57,12 @@ type TxMempool struct {
 	txsAvailable *tmsync.Waker
 	preCheck     PreCheckFunc
 	postCheck    PostCheckFunc
-	height       int64 // the latest height passed to Update
+	height       int64  // the latest height passed to Update
+	cacheGen     uint64 // incremented whenever the cache is cleared
+	witnessRules witnessRules
+	// paramsSource, while set, gives the consensus parameters in force instead
+	// of witnessRules; the first Update that passes new parameters unsets it.
+	paramsSource func() (types.ConsensusParams, error)
 
 	txs        *clist.CList // valid transactions (passed CheckTx)
 	txByKey    map[types.TxKey]*clist.CElement
@@ -125,6 +131,13 @@ func WithPreCheck(f PreCheckFunc) TxMempoolOption {
 // to the first created block. After that, Update overwrites the existing value.
 func WithPostCheck(f PostCheckFunc) TxMempoolOption {
 	return func(txmp *TxMempool) { txmp.postCheck = f }
+}
+
+// WithConsensusParamsSource sets the function that the mempool reads the
+// consensus parameters in force from, until the first Update that passes new
+// ones. Without it, witnesses are forbidden until then.
+func WithConsensusParamsSource(f func() (types.ConsensusParams, error)) TxMempoolOption {
+	return func(txmp *TxMempool) { txmp.paramsSource = f }
 }
 
 // WithMetrics sets the mempool's metrics collector.
@@ -196,16 +209,22 @@ func (txmp *TxMempool) TxsAvailable() <-chan struct{} {
 //
 // CheckTx reports an error without adding tx if:
 //
-// - The size of tx exceeds the configured maximum transaction size.
-// - The pre-check hook is defined and reports an error for tx.
+// - The pair of tx and its witness (txInfo.Witness) is malformed (see
+// CheckWitness).
+// - The size of tx and its witness together exceeds the configured maximum
+// transaction size.
 // - The transaction was committed recently (types.ErrTxAlreadyCommitted).
+// - The pre-check hook is defined and reports an error for tx.
+// - The consensus parameters in force refuse the witness (see CheckWitness).
 // - The transaction already exists in the mempool or the cache.
 // - The proxy connection to the application fails.
 //
 // If tx passes all of the above conditions, it is passed (asynchronously) to
-// the application's ABCI CheckTx method and this CheckTx method returns nil.
-// If cb != nil, it is called when the ABCI request completes to report the
-// application response.
+// the application's ABCI CheckTx method. If cb != nil, it is called when the
+// ABCI request completes to report the application response. CheckTx then
+// returns nil, or the error of the above conditions that refuses the pair when
+// it is installed: those that depend on the consensus parameters in force, and
+// a duplicate.
 //
 // If the application accepts the transaction and the mempool is full, the
 // mempool evicts one or more of the lowest-priority transaction whose priority
@@ -218,41 +237,56 @@ func (txmp *TxMempool) CheckTx(
 	cb func(*abci.ResponseCheckTx),
 	txInfo TxInfo,
 ) error {
+	witness := txInfo.Witness
+	// A local caller (e.g. RPC) learns why the transaction was rejected;
+	// peers only need to know that it is a duplicate. A peer without a
+	// reserved ID also has UnknownPeerID, so check its node ID too.
+	local := txInfo.SenderID == UnknownPeerID && txInfo.SenderNodeID == ""
+
 	// During the initial phase of CheckTx, we do not need to modify any state.
 	// A transaction will not actually be added to the mempool until it survives
 	// a call to the ABCI CheckTx method and size constraint checks.
-	height, rejection, err := func() (int64, *abci.ResponseCheckTx, error) {
+	height, cacheGen, rejection, err := func() (int64, uint64, *abci.ResponseCheckTx, error) {
 		txmp.mtx.RLock()
 		defer txmp.mtx.RUnlock()
 
-		// Reject transactions in excess of the configured maximum transaction size.
-		if len(tx) > txmp.config.MaxTxBytes {
-			return 0, nil, types.ErrTxTooLarge{Max: txmp.config.MaxTxBytes, Actual: len(tx)}
+		// A refused pair leaves no trace in the cache, so that it cannot block
+		// the matching pair. Whether it is well formed is checked first.
+		rules, err := txmp.rulesInForce()
+		if err != nil {
+			return 0, 0, nil, err
+		}
+		if err := rules.checkWellFormed(tx, witness); err != nil {
+			return 0, 0, nil, err
 		}
 
-		// If a precheck hook is defined, call it before invoking the application.
-		if txmp.preCheck != nil {
-			if err := txmp.preCheck(tx); err != nil {
-				return 0, nil, types.ErrPreCheck{Reason: err}
-			}
+		// Reject transactions in excess of the configured maximum transaction size.
+		if size := len(tx) + len(witness); size > txmp.config.MaxTxBytes {
+			return 0, 0, nil, types.ErrTxTooLarge{Max: txmp.config.MaxTxBytes, Actual: size}
 		}
 
 		// Early exit if the proxy connection has an error.
 		if err := txmp.proxyAppConn.Error(); err != nil {
-			return 0, nil, err
+			return 0, 0, nil, err
 		}
 
 		txKey := tx.Key()
-		// A local caller (e.g. RPC) learns why the transaction was rejected;
-		// peers only need to know that it is a duplicate. A peer without a
-		// reserved ID also has UnknownPeerID, so check its node ID too.
-		local := txInfo.SenderID == UnknownPeerID && txInfo.SenderNodeID == ""
-
 		if height, ok := txmp.committed.Height(txKey); ok {
 			if local {
-				return 0, nil, types.ErrTxAlreadyCommitted{Height: height}
+				return 0, 0, nil, types.ErrTxAlreadyCommitted{Height: height}
 			}
-			return 0, nil, types.ErrTxInCache
+			return 0, 0, nil, types.ErrTxInCache
+		}
+
+		// A committed transaction is answered as such even when the consensus
+		// parameters in force refuse it: its size (pre-check) or its witness.
+		if txmp.preCheck != nil {
+			if err := txmp.preCheck(tx); err != nil {
+				return 0, 0, nil, types.ErrPreCheck{Reason: err}
+			}
+		}
+		if err := rules.checkFits(witness); err != nil {
+			return 0, 0, nil, err
 		}
 
 		// A transaction in the pool is a duplicate even if the LRU cache has
@@ -261,19 +295,19 @@ func (txmp *TxMempool) CheckTx(
 		if elt, ok := txmp.txByKey[txKey]; ok {
 			w := elt.Value.(*WrappedTx)
 			w.SetPeer(txInfo.SenderID)
-			return 0, nil, types.ErrTxInCache
+			return 0, 0, nil, types.ErrTxInCache
 		}
 
 		// Check for the transaction in the cache.
 		if !txmp.cache.Push(tx) {
 			if local {
 				if rsp := txmp.cache.Rejection(tx); rsp != nil {
-					return 0, rsp, nil
+					return 0, 0, rsp, nil
 				}
 			}
-			return 0, nil, types.ErrTxInCache
+			return 0, 0, nil, types.ErrTxInCache
 		}
-		return txmp.height, nil, nil
+		return txmp.height, txmp.cacheGen, nil, nil
 	}()
 	if err != nil {
 		return err
@@ -286,22 +320,39 @@ func (txmp *TxMempool) CheckTx(
 	}
 
 	// Invoke an ABCI CheckTx for this transaction.
-	rsp, err := txmp.proxyAppConn.CheckTx(ctx, &abci.RequestCheckTx{Tx: tx})
+	rsp, err := txmp.proxyAppConn.CheckTx(ctx, &abci.RequestCheckTx{Tx: tx, Witness: witness})
 	if err != nil {
-		txmp.cache.Remove(tx)
+		txmp.mtx.RLock()
+		txmp.uncache(tx, cacheGen)
+		txmp.mtx.RUnlock()
 		return err
 	}
 	wtx := &WrappedTx{
 		tx:        tx,
+		witness:   witness,
 		hash:      tx.Key(),
 		timestamp: time.Now().UTC(),
 		height:    height,
+		cacheGen:  cacheGen,
 	}
 	wtx.SetPeer(txInfo.SenderID)
 	if cb != nil {
 		cb(rsp)
 	}
-	return txmp.addNewTransaction(wtx, rsp)
+	err = txmp.addNewTransaction(wtx, rsp)
+	if !local && errors.Is(err, types.ErrTxInCache) {
+		return types.ErrTxInCache
+	}
+	return err
+}
+
+// CheckWitness returns why the consensus parameters in force refuse the pair
+// (tx, witness), or nil. CheckTx refuses a malformed pair before anything
+// else, and a witness that does not fit unless tx was committed recently.
+func (txmp *TxMempool) CheckWitness(tx types.Tx, witness []byte) error {
+	txmp.mtx.RLock()
+	defer txmp.mtx.RUnlock()
+	return txmp.checkWitness(tx, witness)
 }
 
 // GetTxByHash returns transaction by key from the mempool. If the transaction
@@ -372,7 +423,23 @@ func (txmp *TxMempool) Flush() {
 		txmp.removeTxByElement(cur)
 		cur = next
 	}
+	txmp.resetCache()
+}
+
+// resetCache clears the cache. A CheckTx that started before then leaves the
+// cache untouched (see uncache). The caller must hold txmp.mtx exclusively.
+func (txmp *TxMempool) resetCache() {
 	txmp.cache.Reset()
+	txmp.cacheGen++
+}
+
+// uncache removes tx from the cache, unless the cache was cleared since gen
+// was read: the entry then belongs to a later copy. The caller must hold
+// txmp.mtx.
+func (txmp *TxMempool) uncache(tx types.Tx, gen uint64) {
+	if gen == txmp.cacheGen {
+		txmp.cache.Remove(tx)
+	}
 }
 
 // allEntriesSorted returns a slice of all the transactions currently in the
@@ -455,6 +522,10 @@ func (txmp *TxMempool) ReapMaxTxs(max int) types.Txs {
 // the current block height. The blockTxs and deliverTxResponses must have the
 // same length with each response corresponding to the tx at the same offset.
 //
+// A non-nil newParams are the consensus parameters in force for the next
+// height. When they change the witness rules, Update may clear the cache and
+// removes the held pairs that the new rules refuse.
+//
 // If the configuration enables recheck, Update sends each remaining
 // transaction after removing blockTxs to the ABCI CheckTx method.  Any
 // transactions marked as invalid during recheck are also removed.
@@ -468,6 +539,7 @@ func (txmp *TxMempool) Update(
 	deliverTxResponses []*abci.ExecTxResult,
 	newPreFn PreCheckFunc,
 	newPostFn PostCheckFunc,
+	newParams *types.ConsensusParams,
 	recheck bool,
 ) error {
 	// Safety check: Transactions and responses must match in number.
@@ -486,6 +558,9 @@ func (txmp *TxMempool) Update(
 	}
 	if newPostFn != nil {
 		txmp.postCheck = newPostFn
+	}
+	if newParams != nil {
+		txmp.updateWitnessRules(*newParams)
 	}
 
 	for i, tx := range blockTxs {
@@ -529,6 +604,13 @@ func (txmp *TxMempool) Update(
 // transaction is added to the mempool.  A recheck after a block is committed
 // goes to handleRecheckResult.
 //
+// The checks that depend on the consensus parameters in force are repeated
+// under the lock that installs the transaction; a pair they refuse is
+// discarded without a trace in the cache, and their error is returned. A
+// duplicate is discarded; if the application accepted it, the error is
+// types.ErrTxInCache, or types.ErrTxAlreadyCommitted if a block committed it
+// meanwhile.
+//
 // If either the application rejected the transaction or a post-check hook is
 // defined and rejects the transaction, it is discarded.
 //
@@ -564,8 +646,12 @@ func (txmp *TxMempool) addNewTransaction(wtx *WrappedTx, checkTxRes *abci.Respon
 	// A concurrent CheckTx of the same transaction may have inserted it after
 	// the check in CheckTx, if the cache dropped it in between, or a block may
 	// have committed it.
-	if txmp.dropIfDuplicate(wtx) {
-		return nil
+	if err := txmp.installRefusal(wtx); err != nil {
+		if checkTxRes.Code != abci.CodeTypeOK && errors.Is(err, types.ErrTxInCache) {
+			// The caller has the application's refusal; the copy is dropped.
+			return nil
+		}
+		return err
 	}
 
 	if txmp.postCheck != nil {
@@ -585,8 +671,12 @@ func (txmp *TxMempool) addNewTransaction(wtx *WrappedTx, checkTxRes *abci.Respon
 		txmp.metrics.FailedTxs.Add(1)
 
 		// Remove the invalid transaction from the cache, unless the operator has
-		// instructed us to keep invalid transactions.
-		if !txmp.config.KeepInvalidTxsInCache {
+		// instructed us to keep invalid transactions. A cache cleared since
+		// CheckTx started holds only entries of later copies.
+		if wtx.cacheGen != txmp.cacheGen {
+			txmp.logger.Debug("left the cache cleared during CheckTx untouched",
+				"tx", tmstrings.LazySprintf("%X", wtx.hash))
+		} else if !txmp.config.KeepInvalidTxsInCache {
 			txmp.cache.Remove(wtx.tx)
 		} else if checkTxRes.Code != abci.CodeTypeOK {
 			txmp.cache.SetRejection(wtx.tx, checkTxRes)
@@ -671,8 +761,8 @@ func (txmp *TxMempool) addNewTransaction(wtx *WrappedTx, checkTxRes *abci.Respon
 			}
 			// Another response for the same transaction may have inserted it
 			// while no lock was held.
-			if txmp.dropIfDuplicate(wtx) {
-				return nil
+			if err := txmp.installRefusal(wtx); err != nil {
+				return err
 			}
 
 			haveSpace = txmp.evict(wtx.Size(), victims)
@@ -686,7 +776,7 @@ func (txmp *TxMempool) addNewTransaction(wtx *WrappedTx, checkTxRes *abci.Respon
 		// those candidates is not enough to make room for the new transaction,
 		// drop the new one.
 		if !haveSpace {
-			txmp.cache.Remove(wtx.tx)
+			txmp.uncache(wtx.tx, wtx.cacheGen)
 			txmp.logger.Error(
 				"rejected valid incoming transaction; mempool is full",
 				"tx", fmt.Sprintf("%X", wtx.hash),
@@ -711,9 +801,9 @@ func (txmp *TxMempool) addNewTransaction(wtx *WrappedTx, checkTxRes *abci.Respon
 		rlocked = false
 	}
 
-	// The same race, while no lock was held.
-	if txmp.dropIfDuplicate(wtx) {
-		return nil
+	// The same race, while no lock was held, and new consensus parameters.
+	if err := txmp.installRefusal(wtx); err != nil {
+		return err
 	}
 
 	txmp.insertTx(wtx)
@@ -768,28 +858,34 @@ func (txmp *TxMempool) evict(size int64, victims []*clist.CElement) bool {
 	return false
 }
 
-// dropIfDuplicate reports whether wtx's transaction must not be inserted:
-// it was committed while it was checked, or the mempool already holds it, in
-// which case wtx's senders are recorded on the held copy. The caller must hold
-// txmp.mtx.
-func (txmp *TxMempool) dropIfDuplicate(wtx *WrappedTx) bool {
+// installRefusal returns why wtx must not be inserted, or nil: it was
+// committed while it was checked; the mempool already holds it, in which case
+// wtx's senders are recorded on the held copy; or the consensus parameters in
+// force refuse the pair, which then leaves no trace in the cache. The caller
+// must hold txmp.mtx.
+func (txmp *TxMempool) installRefusal(wtx *WrappedTx) error {
 	key := wtx.tx.Key()
-	if _, ok := txmp.committed.Height(key); ok {
+	if height, ok := txmp.committed.Height(key); ok {
 		txmp.logger.Debug("dropped transaction committed while it was checked",
 			"tx", tmstrings.LazySprintf("%X", wtx.hash))
-		return true
+		return types.ErrTxAlreadyCommitted{Height: height}
 	}
-	elt, ok := txmp.txByKey[key]
-	if !ok {
-		return false
+	if elt, ok := txmp.txByKey[key]; ok {
+		held := elt.Value.(*WrappedTx)
+		for peer := range wtx.peers {
+			held.SetPeer(peer)
+		}
+		txmp.logger.Debug("dropped transaction already in the mempool",
+			"tx", tmstrings.LazySprintf("%X", wtx.hash))
+		return types.ErrTxInCache
 	}
-	held := elt.Value.(*WrappedTx)
-	for peer := range wtx.peers {
-		held.SetPeer(peer)
+	if err := txmp.checkWitness(wtx.tx, wtx.witness); err != nil {
+		txmp.uncache(wtx.tx, wtx.cacheGen)
+		txmp.logger.Debug("dropped transaction refused by the witness rules in force",
+			"tx", tmstrings.LazySprintf("%X", wtx.hash), "err", err)
+		return err
 	}
-	txmp.logger.Debug("dropped transaction already in the mempool",
-		"tx", tmstrings.LazySprintf("%X", wtx.hash))
-	return true
+	return nil
 }
 
 func (txmp *TxMempool) insertTx(wtx *WrappedTx) {
@@ -808,24 +904,23 @@ func (txmp *TxMempool) insertTx(wtx *WrappedTx) {
 //
 // This method is NOT executed for the initial CheckTx on a new transaction;
 // that case is handled by addNewTransaction instead.
-func (txmp *TxMempool) handleRecheckResult(tx types.Tx, checkTxRes *abci.ResponseCheckTx) {
+func (txmp *TxMempool) handleRecheckResult(wtx *WrappedTx, checkTxRes *abci.ResponseCheckTx) {
 	txmp.metrics.RecheckTimes.Add(1)
 	txmp.mtx.Lock()
 	defer txmp.mtx.Unlock()
 
-	// Find the transaction reported by the ABCI callback. It is possible the
-	// transaction was evicted during the recheck, in which case the transaction
-	// will be gone.
-	elt, ok := txmp.txByKey[tx.Key()]
-	if !ok {
+	// The rechecked copy may have left the mempool during the recheck (evicted,
+	// or flushed and replaced by a later copy whose cache entry it must not
+	// touch).
+	elt, ok := txmp.txByKey[wtx.tx.Key()]
+	if !ok || elt.Value.(*WrappedTx) != wtx {
 		return
 	}
-	wtx := elt.Value.(*WrappedTx)
 
 	// If a postcheck hook is defined, call it before checking the result.
 	var err error
 	if txmp.postCheck != nil {
-		err = txmp.postCheck(tx, checkTxRes)
+		err = txmp.postCheck(wtx.tx, checkTxRes)
 	}
 
 	if checkTxRes.Code == abci.CodeTypeOK && err == nil {
@@ -899,14 +994,15 @@ func (txmp *TxMempool) recheckTransactions(ctx context.Context) {
 					return err
 				}
 				rsp, err := txmp.proxyAppConn.CheckTx(ctx, &abci.RequestCheckTx{
-					Tx:   wtx.tx,
-					Type: abci.CheckTxType_Recheck,
+					Tx:      wtx.tx,
+					Type:    abci.CheckTxType_Recheck,
+					Witness: wtx.witness,
 				})
 				if err != nil {
 					txmp.logger.Error("failed to execute CheckTx during recheck",
 						"err", err, "hash", fmt.Sprintf("%x", wtx.hash))
 				} else {
-					txmp.handleRecheckResult(wtx.tx, rsp)
+					txmp.handleRecheckResult(wtx, rsp)
 				}
 				return nil
 			})

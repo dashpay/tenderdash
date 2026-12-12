@@ -33,6 +33,7 @@ func asyncTestEnvironment(t *testing.T, cfg config.RPCConfig, check func(context
 		RunAndReturn(func(ctx context.Context, tx types.Tx, cb func(*abci.ResponseCheckTx), _ mempool.TxInfo) error {
 			return check(ctx, tx, cb)
 		}).Maybe()
+	mp.EXPECT().CheckWitness(mock.Anything, mock.Anything).Return(nil).Maybe()
 	env := &Environment{Config: cfg, Mempool: mp, Logger: log.NewNopLogger()}
 	require.NoError(t, env.StartAsyncBroadcasts(t.Context()))
 	t.Cleanup(func() {

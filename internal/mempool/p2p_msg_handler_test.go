@@ -1,11 +1,13 @@
 package mempool
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/mock"
+	"github.com/stretchr/testify/require"
 
 	abcitypes "github.com/dashpay/tenderdash/abci/types"
 	"github.com/dashpay/tenderdash/config"
@@ -96,4 +98,48 @@ func (m *txChecker) CheckTx(ctx context.Context, tx types.Tx, callback func(*abc
 		return fn(ctx, tx, callback, txInfo)
 	}
 	return ret.Error(0)
+}
+
+func TestMempoolP2PMessageHandlerWitnesses(t *testing.T) {
+	ctx := context.Background()
+	peerID := types.NodeID("peer1")
+	ids := NewMempoolIDs()
+	ids.ReserveForPeer(peerID)
+	tx1, tx2 := types.Tx("tx1"), types.Tx("tx2")
+	witness := []byte("witness")
+
+	t.Run("one witness per transaction", func(t *testing.T) {
+		checker := newMockTxChecker(t)
+		for _, c := range []struct {
+			tx      types.Tx
+			witness []byte
+		}{{tx1, witness}, {tx2, nil}} {
+			want := c.witness
+			checker.
+				On("CheckTx", mock.Anything, c.tx, mock.Anything, mock.MatchedBy(func(txInfo TxInfo) bool {
+					return bytes.Equal(txInfo.Witness, want) && txInfo.SenderNodeID == peerID
+				})).
+				Once().
+				Return(nil)
+		}
+		hd := mempoolP2PMessageHandler{logger: log.NewTestingLogger(t), checker: checker, ids: ids, config: config.DefaultMempoolConfig()}
+
+		err := hd.Handle(ctx, nil, &p2p.Envelope{
+			From:    peerID,
+			Message: &protomem.Txs{Txs: [][]byte{tx1, tx2}, Witnesses: [][]byte{witness, {}}},
+		})
+		require.NoError(t, err)
+	})
+
+	t.Run("witness count differs from transaction count", func(t *testing.T) {
+		checker := newMockTxChecker(t)
+		hd := mempoolP2PMessageHandler{logger: log.NewTestingLogger(t), checker: checker, ids: ids, config: config.DefaultMempoolConfig()}
+
+		err := hd.Handle(ctx, nil, &p2p.Envelope{
+			From:    peerID,
+			Message: &protomem.Txs{Txs: [][]byte{tx1, tx2}, Witnesses: [][]byte{witness}},
+		})
+		require.ErrorContains(t, err, "witnesses")
+		checker.AssertNotCalled(t, "CheckTx", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
+	})
 }

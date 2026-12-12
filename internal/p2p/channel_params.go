@@ -229,12 +229,15 @@ func ResolveChannelID(msg proto.Message) ChannelID {
 	panic(fmt.Sprintf("unsupported message type %T", msg))
 }
 
+// mempoolBatchSize bounds the encoded size of a mempool message that carries
+// one transaction and its witness of maxTxBytes together: each length prefix
+// is counted at its largest.
 func mempoolBatchSize(maxTxBytes int) int {
 	largestTx := make([]byte, maxTxBytes)
 	batchMsg := p2pproto.Envelope{
 		Sum: &p2pproto.Envelope_MempoolTxs{
-			MempoolTxs: &mempool.Txs{Txs: [][]byte{largestTx}},
+			MempoolTxs: &mempool.Txs{Txs: [][]byte{largestTx}, Witnesses: [][]byte{largestTx}},
 		},
 	}
-	return batchMsg.Size()
+	return batchMsg.Size() - maxTxBytes
 }

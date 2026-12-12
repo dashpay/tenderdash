@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -36,7 +37,10 @@ func (env *Environment) BroadcastTxAsync(ctx context.Context, req *coretypes.Req
 		ctx, cancel = context.WithCancel(ctx)
 	}
 	// Local callers may reuse the request as soon as this method returns.
-	req = &coretypes.RequestBroadcastTx{Tx: append(types.Tx(nil), req.Tx...)}
+	req = &coretypes.RequestBroadcastTx{
+		Tx:      append(types.Tx(nil), req.Tx...),
+		Witness: bytes.Clone(req.Witness),
+	}
 	go func() {
 		defer env.asyncBroadcasts.release()
 		defer cancel()
@@ -58,6 +62,9 @@ func (env *Environment) BroadcastTxSync(ctx context.Context, req *coretypes.Requ
 // DeliverTx result.
 // More: https://docs.tendermint.com/master/rpc/#/Tx/broadcast_tx_sync
 func (env *Environment) BroadcastTx(ctx context.Context, req *coretypes.RequestBroadcastTx) (*coretypes.ResultBroadcastTx, error) {
+	if err := env.refusalBeforeIndex(req.Tx, req.Witness); err != nil {
+		return nil, err
+	}
 	if height, ok := env.indexedTxHeight(req.Tx); ok {
 		return nil, types.ErrTxAlreadyCommitted{Height: height}
 	}
@@ -81,7 +88,7 @@ func (env *Environment) BroadcastTx(ctx context.Context, req *coretypes.RequestB
 			case resCh <- res:
 			}
 		},
-		mempool.TxInfo{},
+		mempool.TxInfo{Witness: req.Witness},
 	)
 	if err != nil {
 		return nil, err
@@ -104,6 +111,9 @@ func (env *Environment) BroadcastTx(ctx context.Context, req *coretypes.RequestB
 // BroadcastTxCommit returns with the responses from CheckTx and DeliverTx.
 // More: https://docs.tendermint.com/master/rpc/#/Tx/broadcast_tx_commit
 func (env *Environment) BroadcastTxCommit(ctx context.Context, req *coretypes.RequestBroadcastTx) (*coretypes.ResultBroadcastTxCommit, error) {
+	if err := env.refusalBeforeIndex(req.Tx, req.Witness); err != nil {
+		return nil, err
+	}
 	if height, ok := env.indexedTxHeight(req.Tx); ok {
 		return nil, types.ErrTxAlreadyCommitted{Height: height}
 	}
@@ -118,7 +128,7 @@ func (env *Environment) BroadcastTxCommit(ctx context.Context, req *coretypes.Re
 			case resCh <- res:
 			}
 		},
-		mempool.TxInfo{},
+		mempool.TxInfo{Witness: req.Witness},
 	)
 	if err != nil {
 		return nil, err
@@ -181,6 +191,20 @@ func (env *Environment) BroadcastTxCommit(ctx context.Context, req *coretypes.Re
 			}
 		}
 	}
+}
+
+// refusalBeforeIndex returns the refusal of the pair (tx, witness) that comes
+// before an answer from the transaction index: a malformed pair gets no
+// duplicate answer, while a committed transaction is answered as such even
+// when the witness rules in force refuse its witness. CheckTx reports those
+// refusals for a transaction the index does not hold.
+func (env *Environment) refusalBeforeIndex(tx types.Tx, witness []byte) error {
+	err := env.Mempool.CheckWitness(tx, witness)
+	var tooLarge types.ErrWitnessTooLarge
+	if errors.Is(err, types.ErrWitnessesForbidden) || errors.As(err, &tooLarge) {
+		return nil
+	}
+	return err
 }
 
 // indexedTxHeight returns the height at which the transaction index recorded
@@ -256,10 +280,14 @@ func (env *Environment) NumUnconfirmedTxs(_ctx context.Context) (*coretypes.Resu
 }
 
 // CheckTx checks the transaction without executing it. The transaction won't
-// be added to the mempool either.
+// be added to the mempool either. A pair that the mempool refuses before
+// CheckTx is refused with the same error.
 // More: https://docs.tendermint.com/master/rpc/#/Tx/check_tx
 func (env *Environment) CheckTx(ctx context.Context, req *coretypes.RequestCheckTx) (*coretypes.ResultCheckTx, error) {
-	res, err := env.ProxyApp.CheckTx(ctx, &abci.RequestCheckTx{Tx: req.Tx})
+	if err := env.Mempool.CheckWitness(req.Tx, req.Witness); err != nil {
+		return nil, err
+	}
+	res, err := env.ProxyApp.CheckTx(ctx, &abci.RequestCheckTx{Tx: req.Tx, Witness: req.Witness})
 	if err != nil {
 		return nil, err
 	}
