@@ -18,6 +18,7 @@ import (
 // BlockExecutor.pruneBlocks does for the application's retain_height.
 func prunedWitnessChain(t *testing.T, retainHeight int64) *witnessChain {
 	t.Helper()
+	types.SetMaxConsensusVersionForTesting(t, consensusVersion3)
 	chain := []chainBlock{
 		{version: consensusVersion3, plain: []string{"plain-1"}},
 		{version: consensusVersion3, held: validatedHeld},
