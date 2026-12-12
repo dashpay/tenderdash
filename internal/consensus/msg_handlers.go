@@ -29,6 +29,9 @@ func isPeerFloodableError(err error) bool {
 		errors.Is(err, ErrUnrecognizedMessage) ||
 		errors.Is(err, types.ErrVoteInvalidBlockSignature) ||
 		errors.Is(err, types.ErrVoteInvalidSignature) ||
+		// A precommit whose extension does not match its signature is rejected like
+		// one with an invalid block signature.
+		errors.As(err, &types.ErrVoteInvalidExtensionSignature{}) ||
 		errors.Is(err, types.ErrVoteUnexpectedStep) ||
 		// A vote names its validator twice, by index and by pro-tx hash, and a
 		// sender is free to make the two disagree. The disagreement is caught
@@ -247,13 +250,17 @@ func blockPartMessageHandler(ctrl *Controller) msgHandlerFunc {
 func voteMessageHandler(ctrl *Controller) msgHandlerFunc {
 	return func(ctx context.Context, stateData *StateData, envelope msgEnvelope) error {
 		msg := envelope.Msg.(*VoteMessage)
-		// attempt to add the vote and dupeout the validator if its a duplicate signature
-		// if the vote gives us a 2/3-any or 2/3-one, we transition
-		err := ctrl.Dispatch(ctx, &AddVoteEvent{
+		event := &AddVoteEvent{
 			Vote:       msg.Vote,
 			PeerID:     envelope.PeerID,
 			FromReplay: envelope.fromReplay,
-		}, stateData)
+		}
+		if envelope.PeerID != "" && !envelope.fromReplay {
+			event.Record = envelope.msgInfo
+		}
+		// attempt to add the vote and dupeout the validator if its a duplicate signature
+		// if the vote gives us a 2/3-any or 2/3-one, we transition
+		err := ctrl.Dispatch(ctx, event, stateData)
 
 		// TODO: punish peer
 		// We probably don't want to stop the peer here. The vote does not
@@ -343,9 +350,12 @@ func walMiddleware(wal WALWriteFlusher, logger log.Logger) msgMiddlewareFunc {
 		return func(ctx context.Context, stateData *StateData, envelope msgEnvelope) error {
 			mi := envelope.msgInfo
 			// A certificate is written by the state machine once it has been
-			// checked (see AddRoundSkipCertificateEvent.Record).
+			// checked (see AddRoundSkipCertificateEvent.Record), and a peer's
+			// vote once the vote set has verified it (see AddVoteEvent.Record).
 			_, certificate := mi.Msg.(*RoundSkipCertificateMessage)
-			if !envelope.fromReplay && !livenessMessage(mi.Msg) && !certificate {
+			_, vote := mi.Msg.(*VoteMessage)
+			peerVote := vote && mi.PeerID != ""
+			if !envelope.fromReplay && !livenessMessage(mi.Msg) && !certificate && !peerVote {
 				if mi.PeerID != "" {
 					err := wal.Write(mi)
 					if err != nil {

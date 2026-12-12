@@ -14,6 +14,7 @@ import (
 	abci "github.com/dashpay/tenderdash/abci/types"
 	"github.com/dashpay/tenderdash/config"
 	"github.com/dashpay/tenderdash/dash"
+	"github.com/dashpay/tenderdash/libs/log"
 	tmtime "github.com/dashpay/tenderdash/libs/time"
 	"github.com/dashpay/tenderdash/types"
 )
@@ -143,6 +144,10 @@ type floodHarnessArgs struct {
 	// in-memory key-value store every other test uses; a test supplies its own
 	// when what the application was asked is part of what it measures.
 	application abci.Application
+	// logger is the node's logger. Zero means the test logger every other test
+	// uses; a test supplies its own when what the node logged is part of what it
+	// measures.
+	logger log.Logger
 }
 
 func newFloodHarness(ctx context.Context, t *testing.T, args floodHarnessArgs) *floodHarness {
@@ -183,6 +188,7 @@ func newFloodHarness(ctx context.Context, t *testing.T, args floodHarnessArgs) *
 	h.cs, h.vss = makeState(ctx, t, makeStateArgs{
 		validators:  args.validators,
 		application: args.application,
+		logger:      args.logger,
 		stateOpts: []StateOption{
 			WithVerificationBudget(h.budget),
 			StateMetrics(m),

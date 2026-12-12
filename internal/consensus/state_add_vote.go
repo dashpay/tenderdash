@@ -25,6 +25,11 @@ type AddVoteEvent struct {
 	Vote       *types.Vote
 	PeerID     types.NodeID
 	FromReplay bool
+	// Record is the message a peer's vote came in, written to the WAL once the
+	// vote set has verified the vote (see recordPeerVote). Nil for this node's
+	// own votes, which are written and synced before they are dispatched, and
+	// for votes replayed from the WAL.
+	Record WALMessage
 }
 
 // GetType returns AddVoteType event-type
@@ -41,8 +46,8 @@ type AddVoteAction struct {
 	verificationBudget types.VerificationBudget
 }
 
-func newAddVoteAction(cs *State, ctrl *Controller, statsQueue *chanQueue[msgInfo]) *AddVoteAction {
-	addToVoteSet := addVoteToVoteSetFunc(cs.metrics, cs.eventPublisher)
+func newAddVoteAction(cs *State, ctrl *Controller, wal WALWriter, statsQueue *chanQueue[msgInfo]) *AddVoteAction {
+	addToVoteSet := addVoteToVoteSetFunc(cs.metrics, cs.eventPublisher, wal, cs.logger)
 	loggingMw := addVoteLoggingMw()
 	updateValidBlockMw := addVoteUpdateValidBlockMw(cs.eventPublisher, cs.blockExecutor)
 	dispatchPrevoteMw := addVoteDispatchPrevoteMw(ctrl)
@@ -81,6 +86,7 @@ func (c *AddVoteAction) Execute(ctx context.Context, stateEvent StateEvent) erro
 	event := stateEvent.Data.(*AddVoteEvent)
 	vote := event.Vote
 	ctx = ctxWithPeerVerificationBudget(ctx, event.PeerID, event.FromReplay, c.verificationBudget)
+	ctx = ctxWithVoteRecord(ctx, vote, event.Record)
 	var added bool
 	var err error
 	switch vote.Type {
@@ -105,7 +111,7 @@ func (c *AddVoteAction) Execute(ctx context.Context, stateEvent StateEvent) erro
 }
 
 // addVoteToVoteSetFunc adds a vote to the vote-set
-func addVoteToVoteSetFunc(metrics *Metrics, ep *EventPublisher) AddVoteFunc {
+func addVoteToVoteSetFunc(metrics *Metrics, ep *EventPublisher, wal WALWriter, logger log.Logger) AddVoteFunc {
 	return func(ctx context.Context, stateData *StateData, vote *types.Vote) (bool, error) {
 		var added bool
 		var err error
@@ -121,6 +127,7 @@ func addVoteToVoteSetFunc(metrics *Metrics, ep *EventPublisher) AddVoteFunc {
 		default:
 			added, err = stateData.Votes.AddVote(vote)
 		}
+		recordPeerVote(ctx, wal, logger, vote, added, err)
 		if !added || err != nil {
 			return added, err
 		}
@@ -132,6 +139,28 @@ func addVoteToVoteSetFunc(metrics *Metrics, ep *EventPublisher) AddVoteFunc {
 		}
 		_ = ep.PublishVoteEvent(vote)
 		return true, nil
+	}
+}
+
+// recordPeerVote writes a peer vote to the WAL once the vote set has verified
+// its signatures: when the set took the vote, or found it conflicting with one
+// it holds, which replay must report to the evidence pool again. It runs before
+// anything acts on the vote — the vote event that announces it to peers, the
+// evidence report, and every transition it causes, including this node's own
+// votes signed on its strength.
+//
+// A vote rejected for any other reason is not written. Replay would reject it
+// again, except one denied for want of verification budget, which replay,
+// drawing on no budget, would add although this node did not. A peer vote
+// carries no signature of this node, so it needs no fsync; one lost in a crash
+// is sent again by peers.
+func recordPeerVote(ctx context.Context, wal WALWriter, logger log.Logger, vote *types.Vote, added bool, err error) {
+	record := voteRecordFromCtx(ctx, vote)
+	var conflicting *types.ErrVoteConflictingVotes
+	if record != nil && (added || errors.As(err, &conflicting)) {
+		if werr := wal.Write(record); werr != nil {
+			logger.Error("failed writing peer vote to WAL", "error", werr)
+		}
 	}
 }
 

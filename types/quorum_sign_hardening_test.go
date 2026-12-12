@@ -27,6 +27,19 @@ func TestVerifyVoteExtensions_ErrorOmitsAttackerBytes(t *testing.T) {
 	require.Contains(t, err.Error(), "vote-extension 0 signature is invalid")
 }
 
+// An invalid vote-extension signature is typed, so the consensus layer can tell
+// it from an internal fault, and names the extension it failed on.
+func TestVerifyVoteExtensions_InvalidSignatureTyped(t *testing.T) {
+	q := QuorumSignData{VoteExtensionSignItems: []SignItem{{SignHash: make([]byte, 32)}, {SignHash: make([]byte, 32)}}}
+	sigs := QuorumSigns{VoteExtensionSignatures: [][]byte{[]byte("bad-sig"), []byte("bad-sig")}}
+
+	err := q.VerifyVoteExtensions(pubKeyBLS{}, sigs)
+
+	var invalid ErrVoteInvalidExtensionSignature
+	require.ErrorAs(t, err, &invalid)
+	require.Equal(t, 0, invalid.Index)
+}
+
 // Block-signature verification runs before, and short-circuits, the far more
 // expensive per-extension verification. When the block signature is invalid the
 // extensions must never be inspected.
