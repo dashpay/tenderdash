@@ -256,3 +256,104 @@ core-rpc-host = "127.0.0.1:19998"
 		})
 	}
 }
+
+func TestParseConfigWitnessTrustAnchorRawValues(t *testing.T) {
+	const (
+		validHash      = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+		validPartsHash = "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40"
+		validStateID   = "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60"
+	)
+
+	validTOML := func(heightExpr, partsTotalExpr string) string {
+		return fmt.Sprintf(`moniker = "anchor-node"
+[witness-trust-anchor]
+height = %s
+hash = %q
+parts-total = %s
+parts-hash = %q
+state-id = %q
+`, heightExpr, validHash, partsTotalExpr, validPartsHash, validStateID)
+	}
+
+	t.Run("valid TOML anchor", func(t *testing.T) {
+		viper.Reset()
+		t.Cleanup(viper.Reset)
+		viper.SetConfigType("toml")
+		require.NoError(t, viper.ReadConfig(strings.NewReader(validTOML("42", "2"))))
+
+		parsed, err := ParseConfig(cfg.DefaultConfig().SetRoot(t.TempDir()))
+		require.NoError(t, err)
+		require.Equal(t, "anchor-node", parsed.Moniker)
+		require.Equal(t, int64(42), parsed.WitnessTrustAnchor.Height)
+		require.Equal(t, uint32(2), parsed.WitnessTrustAnchor.PartsTotal)
+	})
+
+	t.Run("valid integral env overrides", func(t *testing.T) {
+		viper.Reset()
+		t.Cleanup(viper.Reset)
+		viper.SetEnvPrefix("TM")
+		viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_", "-", "_"))
+		viper.AutomaticEnv()
+		t.Setenv("TM_WITNESS_TRUST_ANCHOR_HEIGHT", "99")
+		t.Setenv("TM_WITNESS_TRUST_ANCHOR_PARTS_TOTAL", "3")
+		viper.SetConfigType("toml")
+		require.NoError(t, viper.ReadConfig(strings.NewReader(validTOML("0", "0"))))
+
+		parsed, err := ParseConfig(cfg.DefaultConfig().SetRoot(t.TempDir()))
+		require.NoError(t, err)
+		require.Equal(t, int64(99), parsed.WitnessTrustAnchor.Height)
+		require.Equal(t, uint32(3), parsed.WitnessTrustAnchor.PartsTotal)
+	})
+
+	invalidTOML := map[string]string{
+		"parts-total overflows uint32 to 1":       validTOML("42", "4294967297"),
+		"parts-total overflows uint32 to 0":       validTOML("42", "4294967296"),
+		"parts-total overflows uint32 to 0 unset": "[witness-trust-anchor]\nparts-total = 4294967296\n",
+		"parts-total negative":                    validTOML("42", "-1"),
+		"parts-total negative wraps to 1":         validTOML("42", "-4294967295"),
+		"parts-total fractional float":            validTOML("42", "1.5"),
+		"parts-total integral float":              validTOML("42", "2.0"),
+		"parts-total bool true":                   validTOML("42", "true"),
+		"parts-total bool false unset anchor":     "[witness-trust-anchor]\nparts-total = false\n",
+		"parts-total empty string":                "[witness-trust-anchor]\nparts-total = \"\"\n",
+		"parts-total non-numeric string":          validTOML("42", `"abc"`),
+		"parts-total overflowing string":          validTOML("42", `"4294967297"`),
+		"parts-total array":                       validTOML("42", "[1]"),
+		"height fractional float":                 validTOML("1.5", "2"),
+		"height bool true":                        validTOML("true", "2"),
+		"height bool false unset anchor":          "[witness-trust-anchor]\nheight = false\n",
+	}
+	for name, tomlDoc := range invalidTOML {
+		t.Run(name, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			viper.SetConfigType("toml")
+			require.NoError(t, viper.ReadConfig(strings.NewReader(tomlDoc)))
+
+			_, err := ParseConfig(cfg.DefaultConfig().SetRoot(t.TempDir()))
+			require.Error(t, err)
+		})
+	}
+
+	invalidEnv := map[string]string{
+		"env parts-total overflows uint32": "4294967297",
+		"env parts-total negative":         "-1",
+		"env parts-total float":            "1.5",
+		"env parts-total bool":             "true",
+	}
+	for name, val := range invalidEnv {
+		t.Run(name, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			viper.SetEnvPrefix("TM")
+			viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_", "-", "_"))
+			viper.AutomaticEnv()
+			t.Setenv("TM_WITNESS_TRUST_ANCHOR_PARTS_TOTAL", val)
+			viper.SetConfigType("toml")
+			require.NoError(t, viper.ReadConfig(strings.NewReader(validTOML("42", "2"))))
+
+			_, err := ParseConfig(cfg.DefaultConfig().SetRoot(t.TempDir()))
+			require.Error(t, err)
+		})
+	}
+}
