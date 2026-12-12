@@ -762,6 +762,104 @@ func TestConsensusParamsValidateUpdateConsensusVersion(t *testing.T) {
 	}
 }
 
+// completeVersion3Update returns an update that raises the consensus version to
+// 3 and names every parameter group and duration, without a voting threshold.
+func completeVersion3Update() *tmproto.ConsensusParams {
+	params := *DefaultConsensusParams()
+	params.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+	params.Timeout.ProposerHeartbeat, params.Timeout.ProposerSilence = time.Second, 5*time.Second
+	pb := params.ToProto()
+	return &pb
+}
+
+// An update raising the consensus version from below 3 to 3 or later names every
+// group and duration itself; an absent voting threshold is the one allowed
+// omission. Other updates are not checked for completeness.
+func TestConsensusParamsValidateActivation(t *testing.T) {
+	const missing = "must name every parameter group and duration"
+	v := func(n tmproto.VersionParams_ConsensusVersion) *tmproto.VersionParams {
+		return &tmproto.VersionParams{ConsensusVersion: n}
+	}
+	for _, tc := range []struct {
+		name    string
+		current int32
+		mutate  func(*tmproto.ConsensusParams)
+		wantErr []string
+	}{
+		{"complete from 2", 2, func(*tmproto.ConsensusParams) {}, nil},
+		{"complete from 0", 0, func(*tmproto.ConsensusParams) {}, nil},
+		{"complete with a threshold", 2, func(u *tmproto.ConsensusParams) {
+			u.Validator.XVotingPowerThreshold = &tmproto.ValidatorParams_VotingPowerThreshold{VotingPowerThreshold: 7}
+		}, nil},
+		{"timeout.proposer_heartbeat zero", 2, func(u *tmproto.ConsensusParams) {
+			zero := time.Duration(0)
+			u.Timeout.ProposerHeartbeat = &zero
+		}, []string{"timeout.proposer_heartbeat"}},
+		{"timeout.proposer_silence zero", 2, func(u *tmproto.ConsensusParams) {
+			zero := time.Duration(0)
+			u.Timeout.ProposerSilence = &zero
+		}, []string{"timeout.proposer_silence"}},
+		{"timeout.proposer_heartbeat negative", 2, func(u *tmproto.ConsensusParams) {
+			negative := -time.Second
+			u.Timeout.ProposerHeartbeat = &negative
+		}, []string{"timeout.proposer_heartbeat"}},
+		{"not activating: already 3", 3, func(u *tmproto.ConsensusParams) {
+			*u = tmproto.ConsensusParams{Block: u.Block}
+		}, nil},
+		{"not activating: raises below 3", 0, func(u *tmproto.ConsensusParams) {
+			*u = tmproto.ConsensusParams{Version: v(2)}
+		}, nil},
+		{"not activating: no version group", 2, func(u *tmproto.ConsensusParams) { u.Version = nil }, nil},
+		{"block", 2, func(u *tmproto.ConsensusParams) { u.Block = nil }, []string{"block"}},
+		{"evidence", 2, func(u *tmproto.ConsensusParams) { u.Evidence = nil }, []string{"evidence"}},
+		{"validator", 2, func(u *tmproto.ConsensusParams) { u.Validator = nil }, []string{"validator"}},
+		{"synchrony", 2, func(u *tmproto.ConsensusParams) { u.Synchrony = nil }, []string{"synchrony"}},
+		{"timeout", 2, func(u *tmproto.ConsensusParams) { u.Timeout = nil }, []string{"timeout"}},
+		{"abci", 2, func(u *tmproto.ConsensusParams) { u.Abci = nil }, []string{"abci"}},
+		{"evidence.max_age_duration zero", 2, func(u *tmproto.ConsensusParams) { u.Evidence.MaxAgeDuration = 0 },
+			[]string{"evidence.max_age_duration"}},
+		{"evidence.max_age_duration negative", 2, func(u *tmproto.ConsensusParams) { u.Evidence.MaxAgeDuration = -1 },
+			[]string{"evidence.max_age_duration"}},
+		{"synchrony.message_delay", 2, func(u *tmproto.ConsensusParams) { u.Synchrony.MessageDelay = nil },
+			[]string{"synchrony.message_delay"}},
+		{"synchrony.precision", 2, func(u *tmproto.ConsensusParams) { u.Synchrony.Precision = nil },
+			[]string{"synchrony.precision"}},
+		{"timeout.propose", 2, func(u *tmproto.ConsensusParams) { u.Timeout.Propose = nil },
+			[]string{"timeout.propose"}},
+		{"timeout.propose_delta", 2, func(u *tmproto.ConsensusParams) { u.Timeout.ProposeDelta = nil },
+			[]string{"timeout.propose_delta"}},
+		{"timeout.vote", 2, func(u *tmproto.ConsensusParams) { u.Timeout.Vote = nil },
+			[]string{"timeout.vote"}},
+		{"timeout.vote_delta", 2, func(u *tmproto.ConsensusParams) { u.Timeout.VoteDelta = nil },
+			[]string{"timeout.vote_delta"}},
+		{"timeout.proposer_heartbeat", 2, func(u *tmproto.ConsensusParams) { u.Timeout.ProposerHeartbeat = nil },
+			[]string{"timeout.proposer_heartbeat"}},
+		{"timeout.proposer_silence", 2, func(u *tmproto.ConsensusParams) { u.Timeout.ProposerSilence = nil },
+			[]string{"timeout.proposer_silence"}},
+		{"every omission is listed", 0, func(u *tmproto.ConsensusParams) {
+			*u = tmproto.ConsensusParams{Version: v(3), Timeout: &tmproto.TimeoutParams{Vote: u.Timeout.Vote}}
+		}, []string{"block, evidence, validator, synchrony, timeout.propose, timeout.propose_delta, " +
+			"timeout.vote_delta, timeout.proposer_heartbeat, timeout.proposer_silence, abci"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := *DefaultConsensusParams()
+			current.Version.ConsensusVersion = tc.current
+			update := completeVersion3Update()
+			tc.mutate(update)
+			err := current.ValidateActivation(update)
+			if tc.wantErr == nil {
+				assert.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, missing)
+			for _, name := range tc.wantErr {
+				assert.ErrorContains(t, err, "missing: "+name)
+			}
+		})
+	}
+	assert.NoError(t, DefaultConsensusParams().ValidateActivation(nil))
+}
+
 // The witness parameters (BlockParams fields 4 and 5) survive every
 // conversion, so no update, stored state or genesis silently drops them.
 func TestBlockParamsWitnessFieldsConversions(t *testing.T) {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -568,6 +569,60 @@ func (params ConsensusParams) ValidateUpdate(next ConsensusParams) error {
 		return fmt.Errorf("timeout.proposer_heartbeat (%s) and timeout.proposer_silence (%s) must be greater than 0 "+
 			"at consensus version %d", next.Timeout.ProposerHeartbeat, next.Timeout.ProposerSilence,
 			next.Version.ConsensusVersion)
+	}
+	return nil
+}
+
+// ValidateActivation checks that update, when it raises params from below
+// CONSENSUS_VERSION_3 to 3 or later, names every parameter group and duration
+// itself. Values kept from legacy params are not committed by their hash, so
+// they must not reach the first full commitment; only the voting power
+// threshold may be left out. evidence.max_age_duration and the proposer
+// liveness durations count as named only when positive. It checks update
+// itself, which the merge into params cannot complete.
+func (params ConsensusParams) ValidateActivation(update *tmproto.ConsensusParams) error {
+	next := VersionParams{ConsensusVersion: int32(update.GetVersion().GetConsensusVersion())}
+	if params.Version.FullCommitmentEnabled() || update.GetVersion() == nil || !next.FullCommitmentEnabled() {
+		return nil
+	}
+
+	var missing []string
+	need := func(present bool, name string) {
+		if !present {
+			missing = append(missing, name)
+		}
+	}
+	need(update.Block != nil, "block")
+	if e := update.Evidence; e == nil {
+		need(false, "evidence")
+	} else {
+		// Not nullable: only a valid value counts as named.
+		need(e.MaxAgeDuration > 0, "evidence.max_age_duration")
+	}
+	need(update.Validator != nil, "validator")
+	if s := update.Synchrony; s == nil {
+		need(false, "synchrony")
+	} else {
+		need(s.MessageDelay != nil, "synchrony.message_delay")
+		need(s.Precision != nil, "synchrony.precision")
+	}
+	if to := update.Timeout; to == nil {
+		need(false, "timeout")
+	} else {
+		need(to.Propose != nil, "timeout.propose")
+		need(to.ProposeDelta != nil, "timeout.propose_delta")
+		need(to.Vote != nil, "timeout.vote")
+		need(to.VoteDelta != nil, "timeout.vote_delta")
+		// A 0 is not a value in force: FULL params hold both explicitly.
+		need(to.ProposerHeartbeat != nil && *to.ProposerHeartbeat > 0, "timeout.proposer_heartbeat")
+		need(to.ProposerSilence != nil && *to.ProposerSilence > 0, "timeout.proposer_silence")
+	}
+	need(update.Abci != nil, "abci")
+
+	if len(missing) > 0 {
+		return fmt.Errorf("an update raising the consensus version from %d to %d must name every parameter group "+
+			"and duration, each duration positive; missing: %s", params.Version.ConsensusVersion, next.ConsensusVersion,
+			strings.Join(missing, ", "))
 	}
 	return nil
 }
