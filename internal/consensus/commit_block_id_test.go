@@ -60,7 +60,7 @@ func TestCommitIsCheckedAgainstEveryFieldOfTheBlockID(t *testing.T) {
 		{
 			name:    "disagrees on the hash",
 			blockID: func() types.BlockID { return forgeField(t, honest, "hash") },
-			wantErr: "does not hash to commit hash",
+			wantErr: "hash does not match",
 		},
 		{
 			name: "disagrees on the part set header",
@@ -149,4 +149,21 @@ func TestParkedCommitChecksStateIDBeforeSavingBlock(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestMismatchedBlockIDFieldNamesTheDisagreeingField covers the early rejection
+// of a commit against a retained block, which must say which field disagreed.
+func TestMismatchedBlockIDFieldNamesTheDisagreeingField(t *testing.T) {
+	block := &types.Block{
+		Header:     *factory.MakeHeader(t, &types.Header{Height: 10}),
+		LastCommit: &types.Commit{},
+	}
+	parts, err := block.MakePartSet(types.BlockPartSizeBytes)
+	require.NoError(t, err)
+	honest := block.BlockID(parts)
+
+	assert.Equal(t, "hash", mismatchedBlockIDField(block, forgeField(t, honest, "hash")))
+	assert.Equal(t, "state ID", mismatchedBlockIDField(block, forgeField(t, honest, "state_id")))
+	assert.Equal(t, "part set", mismatchedBlockIDField(block, honest),
+		"with hash and state ID agreeing, only the part set is left")
 }

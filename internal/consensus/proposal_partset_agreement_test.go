@@ -92,7 +92,7 @@ func TestAssembledBlockIsNotJudgedByAnUnrelatedProposal(t *testing.T) {
 
 	require.NotNil(t, stateData.ProposalBlock,
 		"the assembled block must be accepted; a proposal for another block does not describe it")
-	assert.True(t, stateData.ProposalBlock.HashesTo(n.commit.BlockID.Hash))
+	assert.True(t, stateData.ProposalBlock.IsIdentifiedBy(stateData.ProposalBlockParts, n.commit.BlockID))
 }
 
 // TestRoundStateRefusalNamesWhatFixedTheBlock keeps the two refusals apart. They

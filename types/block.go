@@ -95,6 +95,14 @@ func (b *Block) BlockID(partSet *PartSet) BlockID {
 	return blockID
 }
 
+// IsIdentifiedBy reports whether blockID is the complete BlockID of this block
+// under partSet: hash, part set header and state ID all match. A nil block is
+// identified by no BlockID, and a block without a hash has the zero BlockID. If
+// partSet is nil, a part set is built as in BlockID.
+func (b *Block) IsIdentifiedBy(partSet *PartSet, blockID BlockID) bool {
+	return b != nil && b.BlockID(partSet).Equals(blockID)
+}
+
 // ValidateBasic performs basic validation that doesn't involve state data.
 // It checks the internal consistency of the block.
 // Further validation is done using state#ValidateBlock.
@@ -206,18 +214,6 @@ func (b *Block) MakePartSet(partSize uint32) (*PartSet, error) {
 		return nil, err
 	}
 	return NewPartSetFromData(bz, partSize), nil
-}
-
-// HashesTo is a convenience function that checks if a block hashes to the given argument.
-// Returns false if the block is nil or the hash is empty.
-func (b *Block) HashesTo(hash []byte) bool {
-	if len(hash) == 0 {
-		return false
-	}
-	if b == nil {
-		return false
-	}
-	return bytes.Equal(b.Hash(), hash)
 }
 
 // Size returns size of the block in bytes.
@@ -564,6 +560,12 @@ func (h *Header) StateID() tmproto.StateID {
 // Returns nil if ValidatorHash is missing,
 // since a Header is not valid unless there is
 // a ValidatorsHash (corresponding to the validator set).
+//
+// The hash identifies neither the header nor the block: CoreChainLockedHeight
+// encodes to an empty leaf, and the block body outside the header commitments
+// (such as CoreChainLock) is not covered. Compare headers with Equals and
+// identify blocks with Block.IsIdentifiedBy, whose StateID and PartSetHeader
+// cover the rest.
 func (h *Header) Hash() tmbytes.HexBytes {
 	if h == nil || len(h.ValidatorsHash) == 0 {
 		return nil

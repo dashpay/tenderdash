@@ -5,11 +5,13 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
 	abci "github.com/dashpay/tenderdash/abci/types"
 	"github.com/dashpay/tenderdash/crypto/merkle"
+	"github.com/dashpay/tenderdash/internal/test/factory"
 	tmbytes "github.com/dashpay/tenderdash/libs/bytes"
 	"github.com/dashpay/tenderdash/libs/log"
 	lcmock "github.com/dashpay/tenderdash/light/rpc/mocks"
@@ -152,4 +154,85 @@ func TestABCIQueryVerificationHeight(t *testing.T) {
 
 	require.Equal(t, respHeight, queriedHeight,
 		"value proof must be anchored to the header at the response height, not height+1")
+}
+
+// TestPrimaryResponsesMustMatchTheTrustedBlockCompletely pins that the proxy
+// checks a primary's block, header and block meta against every field of the
+// trusted light block. The header hash does not cover CoreChainLockedHeight, so a
+// response sharing it can still carry other data.
+func TestPrimaryResponsesMustMatchTheTrustedBlockCompletely(t *testing.T) {
+	block := types.MakeBlock(10, nil, &types.Commit{}, nil)
+	block.Header = *factory.MakeHeader(t, &block.Header)
+	block.CoreChainLockedHeight = 5
+	block.CoreChainLock = &types.CoreChainLock{
+		CoreBlockHeight: 5, CoreBlockHash: factory.RandomHash(), Signature: make([]byte, 96),
+	}
+	require.NoError(t, block.ValidateBasic())
+	trustedHeader := block.Header
+	trusted := &types.LightBlock{SignedHeader: &types.SignedHeader{
+		Header: &trustedHeader,
+		Commit: &types.Commit{Height: block.Height, BlockID: block.BlockID(nil)},
+	}}
+
+	twin := types.MakeBlock(block.Height, nil, &types.Commit{}, nil)
+	twin.Header = block.Header
+	twin.CoreChainLockedHeight++
+	require.Equal(t, block.Hash(), twin.Hash(), "the header hash does not cover CoreChainLockedHeight")
+
+	// The chain lock is outside the header: a block with another one, or none,
+	// keeps the trusted header and the hash but is a different block.
+	otherLock := types.MakeBlock(block.Height, nil, &types.Commit{}, nil)
+	otherLock.Header = block.Header
+	otherLock.CoreChainLock = &types.CoreChainLock{
+		CoreBlockHeight: 5, CoreBlockHash: factory.RandomHash(), Signature: make([]byte, 96),
+	}
+	require.NoError(t, otherLock.ValidateBasic())
+	noLock := types.MakeBlock(block.Height, nil, &types.Commit{}, nil)
+	noLock.Header = block.Header
+	require.Equal(t, block.Hash(), otherLock.Hash(), "the header hash does not cover the chain lock")
+
+	otherParts := trusted.Commit.BlockID
+	otherParts.PartSetHeader = types.PartSetHeader{Total: 1, Hash: factory.RandomHash()}
+
+	for name, tc := range map[string]struct {
+		block         *types.Block
+		blockID       types.BlockID
+		wantBlockErr  bool
+		wantHeaderErr bool
+		bodyOnly      bool // only the block body differs; block metas carry no body
+	}{
+		"trusted block":                  {block: block, blockID: trusted.Commit.BlockID},
+		"other core chain locked height": {block: twin, blockID: twin.BlockID(nil), wantBlockErr: true, wantHeaderErr: true},
+		"other part set header":          {block: block, blockID: otherParts, wantBlockErr: true},
+		"other chain lock, trusted IDs":  {block: otherLock, blockID: trusted.Commit.BlockID, wantBlockErr: true, bodyOnly: true},
+		"no chain lock, trusted IDs":     {block: noLock, blockID: trusted.Commit.BlockID, wantBlockErr: true, bodyOnly: true},
+		"other header, trusted blockID":  {block: twin, blockID: trusted.Commit.BlockID, wantBlockErr: true, wantHeaderErr: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx := context.Background()
+			res := &coretypes.ResultBlock{BlockID: tc.blockID, Block: tc.block}
+			meta := &types.BlockMeta{BlockID: tc.blockID, Header: tc.block.Header}
+			next := &rpcmock.Client{}
+			next.On("Block", mock.Anything, mock.Anything).Return(res, nil)
+			next.On("BlockByHash", mock.Anything, mock.Anything).Return(res, nil)
+			next.On("HeaderByHash", mock.Anything, mock.Anything).
+				Return(&coretypes.ResultHeader{Header: &tc.block.Header}, nil)
+			next.On("BlockchainInfo", mock.Anything, mock.Anything, mock.Anything).
+				Return(&coretypes.ResultBlockchainInfo{LastHeight: block.Height, BlockMetas: []*types.BlockMeta{meta}}, nil)
+			lc := &lcmock.LightClient{}
+			lc.On("VerifyLightBlockAtHeight", mock.Anything, block.Height, mock.Anything).Return(trusted, nil)
+			lc.On("TrustedLightBlock", block.Height).Return(trusted, nil)
+			c := NewClient(log.NewNopLogger(), next, lc)
+			height := block.Height
+
+			_, err := c.Block(ctx, &height)
+			assert.Equal(t, tc.wantBlockErr, err != nil, "Block: %v", err)
+			_, err = c.BlockByHash(ctx, block.Hash())
+			assert.Equal(t, tc.wantBlockErr, err != nil, "BlockByHash: %v", err)
+			_, err = c.BlockchainInfo(ctx, height, height)
+			assert.Equal(t, tc.wantBlockErr && !tc.bodyOnly, err != nil, "BlockchainInfo: %v", err)
+			_, err = c.HeaderByHash(ctx, block.Hash())
+			assert.Equal(t, tc.wantHeaderErr, err != nil, "HeaderByHash: %v", err)
+		})
+	}
 }

@@ -81,7 +81,7 @@ func (p *Proposaler) Set(
 
 	// Parts may finish before a replacement proposal arrives.
 	if rs.ProposalBlock != nil && rs.ProposalBlockParts != nil {
-		if !rs.ProposalBlock.BlockID(rs.ProposalBlockParts).Equals(proposal.BlockID) {
+		if !rs.ProposalBlockHasID(proposal.BlockID) {
 			return ErrInvalidProposalBlockID
 		}
 		if rs.ProposalBlock.CoreChainLockedHeight != proposal.CoreChainLockedHeight {

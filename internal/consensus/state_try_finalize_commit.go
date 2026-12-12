@@ -46,9 +46,9 @@ func (cs *TryFinalizeCommitAction) Execute(ctx context.Context, stateEvent State
 		return nil
 	}
 
-	// The block alone: not having it here is routine, so this returns quietly
-	// where the same question panics in applyCommit below.
-	if !stateData.ProposalBlock.HashesTo(blockID.Hash) {
+	// Not holding the commit block is routine here, so return quietly. Compare
+	// the complete BlockID, as finalizeCommit's invariant checks expect.
+	if !stateData.ProposalBlockHasID(blockID) {
 		// TODO: this happens every time if we're not a validator (ugly logs)
 		// TODO: ^^ wait, why does it matter that we're a validator?
 		logger.Trace("failed attempt to finalize commit; we do not have the commit block",
@@ -81,15 +81,16 @@ func (cs *TryFinalizeCommitAction) finalizeCommit(ctx context.Context, ctrl *Con
 	block, blockParts := stateData.ProposalBlock, stateData.ProposalBlockParts
 
 	// Decomposed rather than asked through holdsProposalBlock: each arm names
-	// which half broke, and that name is all the operator gets from a panic.
+	// what broke (the commit's majority, the part set header, the block against
+	// the complete BlockID), and that name is all the operator gets from a panic.
 	if !ok {
 		panic("cannot finalize commit; commit does not have 2/3 majority")
 	}
 	if !blockParts.HasHeader(blockID.PartSetHeader) {
 		panic("expected ProposalBlockParts header to be commit header")
 	}
-	if !block.HashesTo(blockID.Hash) {
-		panic("cannot finalize commit; proposal block does not hash to commit hash")
+	if !block.IsIdentifiedBy(blockParts, blockID) {
+		panic("cannot finalize commit; proposal block does not match the commit BlockID")
 	}
 
 	logger.Info(
