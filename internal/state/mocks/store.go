@@ -318,6 +318,72 @@ func (_c *Store_LoadConsensusParams_Call) RunAndReturn(run func(n int64) (types.
 	return _c
 }
 
+// LoadRetentionWindowStart provides a mock function for the type Store
+func (_mock *Store) LoadRetentionWindowStart(height int64, floor int64) (int64, error) {
+	ret := _mock.Called(height, floor)
+
+	if len(ret) == 0 {
+		panic("no return value specified for LoadRetentionWindowStart")
+	}
+
+	var r0 int64
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(int64, int64) (int64, error)); ok {
+		return returnFunc(height, floor)
+	}
+	if returnFunc, ok := ret.Get(0).(func(int64, int64) int64); ok {
+		r0 = returnFunc(height, floor)
+	} else {
+		r0 = ret.Get(0).(int64)
+	}
+	if returnFunc, ok := ret.Get(1).(func(int64, int64) error); ok {
+		r1 = returnFunc(height, floor)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// Store_LoadRetentionWindowStart_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'LoadRetentionWindowStart'
+type Store_LoadRetentionWindowStart_Call struct {
+	*mock.Call
+}
+
+// LoadRetentionWindowStart is a helper method to define mock.On call
+//   - height int64
+//   - floor int64
+func (_e *Store_Expecter) LoadRetentionWindowStart(height any, floor any) *Store_LoadRetentionWindowStart_Call {
+	return &Store_LoadRetentionWindowStart_Call{Call: _e.mock.On("LoadRetentionWindowStart", height, floor)}
+}
+
+func (_c *Store_LoadRetentionWindowStart_Call) Run(run func(height int64, floor int64)) *Store_LoadRetentionWindowStart_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 int64
+		if args[0] != nil {
+			arg0 = args[0].(int64)
+		}
+		var arg1 int64
+		if args[1] != nil {
+			arg1 = args[1].(int64)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *Store_LoadRetentionWindowStart_Call) Return(n int64, err error) *Store_LoadRetentionWindowStart_Call {
+	_c.Call.Return(n, err)
+	return _c
+}
+
+func (_c *Store_LoadRetentionWindowStart_Call) RunAndReturn(run func(height int64, floor int64) (int64, error)) *Store_LoadRetentionWindowStart_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // LoadValidators provides a mock function for the type Store
 func (_mock *Store) LoadValidators(n int64, blockStore selectproposer.BlockStore) (*types.ValidatorSet, error) {
 	ret := _mock.Called(n, blockStore)

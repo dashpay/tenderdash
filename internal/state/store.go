@@ -100,6 +100,9 @@ type Store interface {
 	LoadABCIResponses(int64) (*tmstate.ABCIResponses, error)
 	// LoadConsensusParams loads the consensus params for a given height
 	LoadConsensusParams(int64) (types.ConsensusParams, error)
+	// LoadRetentionWindowStart returns the lowest height of the retention window
+	// of a node whose latest block is at height, but not below floor
+	LoadRetentionWindowStart(height, floor int64) (int64, error)
 	// Save overwrites the previous state with the updated one
 	Save(State) error
 	// SaveABCIResponses saves ABCIResponses for a given height
@@ -769,6 +772,49 @@ func (store dbStore) LoadConsensusParams(height int64) (types.ConsensusParams, e
 		return empty, err
 	}
 	return params, nil
+}
+
+// LoadRetentionWindowStart returns max(L, floor), where L is the lowest height
+// of the retention window of a node whose latest block is at height: the lowest
+// h <= height for which height-h is less than the largest
+// Block.WitnessRetention in force from h to height+1. L is height+1 when the
+// window is empty. The parameters of height+1 must be stored; older ones that
+// are not stored, because they were pruned or precede a state sync, count as 0.
+//
+// It reads one entry per parameter change from height+1 down, and stops once
+// L <= floor.
+func (store dbStore) LoadRetentionWindowStart(height, floor int64) (int64, error) {
+	start := height + 1
+	// Walk the spans of constant parameters from the newest: the span from
+	// changed to next has the retention of the parameters saved at changed.
+	for next := height + 1; next > 0 && start > floor; {
+		info, err := store.loadConsensusParamsInfo(next)
+		if err == nil && info.ConsensusParams.Equal(&emptypb) {
+			info, err = store.loadConsensusParamsInfo(info.LastHeightChanged)
+			if err == nil && info.ConsensusParams.Equal(&emptypb) {
+				err = errors.New("no consensus params stored where they last changed")
+			}
+		}
+		if err != nil {
+			if next == height+1 {
+				return 0, fmt.Errorf("load consensus params of height %d for the retention window: %w", next, err)
+			}
+			break
+		}
+		changed := min(info.LastHeightChanged, next)
+		if changed <= 0 {
+			changed = next
+		}
+		// A height j of the span keeps the window open while j+retention > height;
+		// its largest height, next, keeps it open longest.
+		if info.ConsensusParams.Block != nil {
+			if retention := info.ConsensusParams.Block.WitnessRetention; retention > height-next {
+				start = min(start, height+1-retention)
+			}
+		}
+		next = changed - 1
+	}
+	return max(start, floor), nil
 }
 
 func (store dbStore) loadConsensusParamsInfo(height int64) (*tmstate.ConsensusParamsInfo, error) {

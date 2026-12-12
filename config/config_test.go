@@ -120,6 +120,12 @@ func TestBaseConfigValidateBasic(t *testing.T) {
 	// tamper with log format
 	cfg.LogFormat = "invalid"
 	assert.Error(t, cfg.ValidateBasic())
+
+	cfg = TestBaseConfig()
+	cfg.SidecarRetention = -1
+	assert.Error(t, cfg.ValidateBasic(), "sidecar-retention is a non-negative number of blocks")
+	cfg.SidecarRetention = 0
+	assert.NoError(t, cfg.ValidateBasic())
 }
 
 func TestRPCConfigValidateBasic(t *testing.T) {

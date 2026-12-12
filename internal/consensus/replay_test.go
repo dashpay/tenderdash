@@ -1315,6 +1315,8 @@ func (bs *mockBlockStore) PruneBlocks(height int64) (uint64, error) {
 	return pruned, nil
 }
 
+func (bs *mockBlockStore) PruneSidecars(_height int64) (uint64, error) { return 0, nil }
+
 //---------------------------------------
 // Test handshake/init chain
 

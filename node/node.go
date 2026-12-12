@@ -339,8 +339,7 @@ func makeNode(
 		evPool,
 		blockStore,
 		eventBus,
-		sm.BlockExecWithLogger(logger.With("module", "state")),
-		sm.BockExecWithMetrics(nodeMetrics.state),
+		blockExecutorOptions(cfg, logger, nodeMetrics.state)...,
 	)
 
 	// Determine whether we should attempt state sync.
