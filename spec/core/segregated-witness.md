@@ -307,8 +307,14 @@ and `H`; the Tenderdash side of the commitment calls them `H-1` and `H`.
      `voting_power_threshold` is merged by presence from consensus version 3
      on, as the DIP [dashpay/dips#207](https://github.com/dashpay/dips/pull/207) defines ("Activation and ordinary updates"; absent
      keeps the previous value, `0` clears it); synchrony
-     and timeout are taken one duration field at a time, and the proposer
-     liveness pair as a pair. A response may not lower the genesis consensus
+     and timeout are taken one duration field at a time, with the proposer
+     liveness durations (`proposer_heartbeat` and `proposer_silence`) taken
+     as a pair under the legacy version 2 rule (below consensus version 3)
+     and merged independently by presence when the effective consensus
+     version is 3 or higher (an absent field keeps its previous value, a
+     present one sets it, and the merged values MUST be positive and valid,
+     with `proposer_silence > proposer_heartbeat`; setting either to `0` is
+     rejected). A response may not lower the genesis consensus
      version. One that raises it from below 3 to 3 or higher is treated as an
      activation update: it names every parameter group and every duration,
      the proposer liveness pair included, and Tenderdash validates the
