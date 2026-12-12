@@ -743,13 +743,16 @@ func initChainState(t *testing.T, params tmtypes.ConsensusParams, update *tmprot
 // consensus_params resulting in version 3 must set validator.threshold
 // explicitly (0 for quorum default, positive for an override). A complete
 // genesis at version 3 starts a chain committed by the full hash; a response to
-// it with an explicit threshold may still be partial.
+// it with an explicit threshold may still be partial, and any InitChain
+// response resulting in version 3 or later must leave both block witness limits
+// positive.
 func TestInitChainConsensusParams(t *testing.T) {
 	const (
 		decrease   = "consensus version must not decrease"
 		incomplete = "must name every parameter group, duration and validator.voting_power_threshold"
 		// Positive witness limits kept from a version-3 genesis.
 		witnessNeedsV3 = "require consensus version >= 3"
+		initialWitness = "must set block witness limits above 0"
 	)
 	version := func(v int32) *tmproto.ConsensusParams {
 		return &tmproto.ConsensusParams{Version: &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_ConsensusVersion(v)}}
@@ -793,6 +796,9 @@ func TestInitChainConsensusParams(t *testing.T) {
 		}), 0, decrease},
 		{"0 keeps 0", 0, version(0), threshold, ""},
 		{"2 keeps 2", 2, version(2), threshold, ""},
+		{"2, partial block update omits witness limits", 2, &tmproto.ConsensusParams{
+			Block: &tmproto.BlockParams{MaxBytes: 4 << 20, MaxGas: -1},
+		}, threshold, ""},
 		{"1 to 2", 1, version(2), threshold, ""},
 		{"2 to 3, complete", 2, complete(keep), threshold, ""},
 		{"2 to 3, complete with zero threshold", 2, complete(func(u *tmproto.ConsensusParams) {
@@ -810,18 +816,41 @@ func TestInitChainConsensusParams(t *testing.T) {
 		{"2 to 3, no witness limits", 2, complete(func(u *tmproto.ConsensusParams) {
 			u.Block.MaxWitnessBytes, u.Block.WitnessRetention = 0, 0
 		}), 0, "missing: block.max_witness_bytes, block.witness_retention"},
+		{"2 to 3, zero max_witness_bytes", 2, complete(func(u *tmproto.ConsensusParams) {
+			u.Block.MaxWitnessBytes = 0
+		}), 0, "missing: block.max_witness_bytes"},
+		{"2 to 3, zero witness_retention", 2, complete(func(u *tmproto.ConsensusParams) {
+			u.Block.WitnessRetention = 0
+		}), 0, "missing: block.witness_retention"},
 		{"2 to 3, missing threshold", 2, complete(func(u *tmproto.ConsensusParams) { u.Validator.XVotingPowerThreshold = nil }),
 			0, "missing: validator.voting_power_threshold"},
 		{"3, no update", 3, nil, threshold, ""},
+		{"3, empty update without threshold", 3, &tmproto.ConsensusParams{}, 0, "validator.threshold"},
 		{"3 keeps 3", 3, &tmproto.ConsensusParams{
 			Version:   version(3).Version,
 			Validator: withThreshold(threshold),
 		}, threshold, ""},
 		{"3 keeps 3 without threshold", 3, version(3), 0, "validator.threshold"},
-		{"3, partial update", 3, &tmproto.ConsensusParams{
-			Block:     &tmproto.BlockParams{MaxBytes: 4 << 20, MaxGas: -1},
+		{"3, partial update without block group", 3, &tmproto.ConsensusParams{
+			Abci:      &tmproto.ABCIParams{RecheckTx: false},
 			Validator: withThreshold(threshold),
 		}, threshold, ""},
+		{"3, partial block update with positive witness limits", 3, &tmproto.ConsensusParams{
+			Block:     &tmproto.BlockParams{MaxBytes: 4 << 20, MaxGas: -1, MaxWitnessBytes: 2 << 20, WitnessRetention: 200},
+			Validator: withThreshold(threshold),
+		}, threshold, ""},
+		{"3, partial block update omits witness limits", 3, &tmproto.ConsensusParams{
+			Block:     &tmproto.BlockParams{MaxBytes: 4 << 20, MaxGas: -1},
+			Validator: withThreshold(threshold),
+		}, 0, initialWitness + "; missing: block.max_witness_bytes, block.witness_retention"},
+		{"3, partial block update zeroes max_witness_bytes", 3, &tmproto.ConsensusParams{
+			Block:     &tmproto.BlockParams{MaxBytes: 4 << 20, MaxGas: -1, MaxWitnessBytes: 0, WitnessRetention: 100},
+			Validator: withThreshold(threshold),
+		}, 0, initialWitness + "; missing: block.max_witness_bytes"},
+		{"3, partial block update zeroes witness_retention", 3, &tmproto.ConsensusParams{
+			Block:     &tmproto.BlockParams{MaxBytes: 4 << 20, MaxGas: -1, MaxWitnessBytes: 1 << 20, WitnessRetention: 0},
+			Validator: withThreshold(threshold),
+		}, 0, "block.WitnessRetention"},
 		{"3, partial update without threshold", 3, &tmproto.ConsensusParams{
 			Block: &tmproto.BlockParams{MaxBytes: 4 << 20, MaxGas: -1},
 		}, 0, "validator.threshold"},
@@ -848,6 +877,10 @@ func TestInitChainConsensusParams(t *testing.T) {
 
 			want := genesis.UpdateConsensusParams(tc.update)
 			assert.Equal(t, want, state.ConsensusParams)
+			if state.ConsensusParams.Version.SegregatedWitnessEnabled() {
+				assert.Positive(t, state.ConsensusParams.Block.MaxWitnessBytes)
+				assert.Positive(t, state.ConsensusParams.Block.WitnessRetention)
+			}
 			require.NotNil(t, state.ConsensusParams.Validator.VotingPowerThreshold)
 			assert.Equal(t, tc.wantThreshold, *state.ConsensusParams.Validator.VotingPowerThreshold)
 			wantHash, err := want.Hash()
