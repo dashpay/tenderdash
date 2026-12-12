@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -1162,6 +1163,169 @@ type WitnessTrustAnchorConfig struct {
 // DefaultWitnessTrustAnchorConfig returns an unset witness trust anchor config.
 func DefaultWitnessTrustAnchorConfig() *WitnessTrustAnchorConfig {
 	return &WitnessTrustAnchorConfig{}
+}
+
+// UnmarshalMapstructure decodes the [witness-trust-anchor] table without
+// mapstructure's lossy weak conversions (such as narrowing uint32, truncating
+// floats, or coercing booleans), while preserving integral string environment
+// overrides.
+func (cfg *WitnessTrustAnchorConfig) UnmarshalMapstructure(input any) error {
+	switch raw := input.(type) {
+	case WitnessTrustAnchorConfig:
+		*cfg = raw
+		return nil
+	case *WitnessTrustAnchorConfig:
+		if raw != nil {
+			*cfg = *raw
+		}
+		return nil
+	case map[string]any:
+		norm := make(map[string]any, len(raw))
+		for k, v := range raw {
+			norm[strings.ToLower(k)] = v
+		}
+		decoded := *cfg
+		if val, ok := norm["height"]; ok {
+			v, err := decodeAnchorInt64("height", val)
+			if err != nil {
+				return err
+			}
+			decoded.Height = v
+		}
+		if val, ok := norm["hash"]; ok {
+			v, err := decodeAnchorString("hash", val)
+			if err != nil {
+				return err
+			}
+			decoded.Hash = v
+		}
+		if val, ok := norm["parts-total"]; ok {
+			v, err := decodeAnchorUint32("parts-total", val)
+			if err != nil {
+				return err
+			}
+			decoded.PartsTotal = v
+		}
+		if val, ok := norm["parts-hash"]; ok {
+			v, err := decodeAnchorString("parts-hash", val)
+			if err != nil {
+				return err
+			}
+			decoded.PartsHash = v
+		}
+		if val, ok := norm["state-id"]; ok {
+			v, err := decodeAnchorString("state-id", val)
+			if err != nil {
+				return err
+			}
+			decoded.StateID = v
+		}
+		*cfg = decoded
+		return nil
+	default:
+		return fmt.Errorf("witness-trust-anchor must be a table, got %T", input)
+	}
+}
+
+func decodeAnchorUint32(field string, raw any) (uint32, error) {
+	switch v := raw.(type) {
+	case int:
+		if v < 0 || uint64(v) > math.MaxUint32 {
+			return 0, fmt.Errorf("%s out of uint32 range: %d", field, v)
+		}
+		return uint32(v), nil
+	case int8:
+		if v < 0 {
+			return 0, fmt.Errorf("%s out of uint32 range: %d", field, v)
+		}
+		return uint32(v), nil
+	case int16:
+		if v < 0 {
+			return 0, fmt.Errorf("%s out of uint32 range: %d", field, v)
+		}
+		return uint32(v), nil
+	case int32:
+		if v < 0 {
+			return 0, fmt.Errorf("%s out of uint32 range: %d", field, v)
+		}
+		return uint32(v), nil
+	case int64:
+		if v < 0 || v > math.MaxUint32 {
+			return 0, fmt.Errorf("%s out of uint32 range: %d", field, v)
+		}
+		return uint32(v), nil
+	case uint:
+		if uint64(v) > math.MaxUint32 {
+			return 0, fmt.Errorf("%s out of uint32 range: %d", field, v)
+		}
+		return uint32(v), nil
+	case uint8:
+		return uint32(v), nil
+	case uint16:
+		return uint32(v), nil
+	case uint32:
+		return v, nil
+	case uint64:
+		if v > math.MaxUint32 {
+			return 0, fmt.Errorf("%s out of uint32 range: %d", field, v)
+		}
+		return uint32(v), nil
+	case string:
+		parsed, err := strconv.ParseUint(v, 10, 32)
+		if err != nil {
+			return 0, fmt.Errorf("%s must be a non-negative 32-bit integer, got %q: %w", field, v, err)
+		}
+		return uint32(parsed), nil
+	default:
+		return 0, fmt.Errorf("%s must be an integer, got %T", field, raw)
+	}
+}
+
+func decodeAnchorInt64(field string, raw any) (int64, error) {
+	switch v := raw.(type) {
+	case int:
+		return int64(v), nil
+	case int8:
+		return int64(v), nil
+	case int16:
+		return int64(v), nil
+	case int32:
+		return int64(v), nil
+	case int64:
+		return v, nil
+	case uint:
+		if uint64(v) > math.MaxInt64 {
+			return 0, fmt.Errorf("%s out of int64 range: %d", field, v)
+		}
+		return int64(v), nil
+	case uint8:
+		return int64(v), nil
+	case uint16:
+		return int64(v), nil
+	case uint32:
+		return int64(v), nil
+	case uint64:
+		if v > math.MaxInt64 {
+			return 0, fmt.Errorf("%s out of int64 range: %d", field, v)
+		}
+		return int64(v), nil
+	case string:
+		parsed, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("%s must be a 64-bit integer, got %q: %w", field, v, err)
+		}
+		return parsed, nil
+	default:
+		return 0, fmt.Errorf("%s must be an integer, got %T", field, raw)
+	}
+}
+
+func decodeAnchorString(field string, raw any) (string, error) {
+	v, ok := raw.(string)
+	if !ok {
+		return "", fmt.Errorf("%s must be a string, got %T", field, raw)
+	}
+	return v, nil
 }
 
 // ValidateBasic checks that the anchor is either completely unset or a valid
