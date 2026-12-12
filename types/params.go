@@ -513,12 +513,19 @@ func (params ConsensusParams) ValidateConsensusParams() error {
 	return nil
 }
 
-// Hash returns a hash of a subset of the parameters to store in the block header.
-// Only the Block.MaxBytes and Block.MaxGas are included in the hash.
-// This allows the ConsensusParams to evolve more without breaking the block
-// protocol. No need for a Merkle tree here, just a small struct to hash.
-// TODO: We should hash the other parameters as well
+// HashConsensusParams returns Hash of params that passed ValidateConsensusParams,
+// which cannot fail. It panics on an error.
 func (params ConsensusParams) HashConsensusParams() tmbytes.HexBytes {
+	hash, err := params.Hash()
+	if err != nil {
+		panic(err)
+	}
+	return hash
+}
+
+// legacyHash returns the hash of the HashedParams subset, which commits params
+// below CONSENSUS_VERSION_3.
+func (params ConsensusParams) legacyHash() (tmbytes.HexBytes, error) {
 	hp := tmproto.HashedParams{
 		BlockMaxBytes:    params.Block.MaxBytes,
 		BlockMaxGas:      params.Block.MaxGas,
@@ -539,12 +546,12 @@ func (params ConsensusParams) HashConsensusParams() tmbytes.HexBytes {
 
 	bz, err := hp.Marshal()
 	if err != nil {
-		panic(err)
+		return nil, fmt.Errorf("encoding hashed consensus params: %w", err)
 	}
 
 	sum := sha256.Sum256(bz)
 
-	return sum[:]
+	return sum[:], nil
 }
 
 // ValidateUpdate checks that next, the result of an update to params, does not

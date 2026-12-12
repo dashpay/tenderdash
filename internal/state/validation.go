@@ -37,7 +37,10 @@ func validateBlock(state State, block *types.Block, lastCommit types.VerifiedCom
 	}
 
 	// Validate app info
-	hashCP := state.ConsensusParams.HashConsensusParams()
+	hashCP, err := state.ConsensusParams.Hash()
+	if err != nil {
+		return fmt.Errorf("consensus params hash: %w", err)
+	}
 	if !bytes.Equal(block.ConsensusHash, hashCP) {
 		return fmt.Errorf("wrong Block.Header.ConsensusHash.  Expected %X, got %v",
 			hashCP,
