@@ -26,8 +26,9 @@ func init() {
 	// from the constant the node validates against keeps the file operators are
 	// handed from telling them something the node disagrees with.
 	tmpl := template.New("configFileTemplate").Funcs(template.FuncMap{
-		"StringsJoin":              strings.Join,
-		"MinVerificationRateLimit": func() int { return MinVerificationRateLimit },
+		"StringsJoin":               strings.Join,
+		"MinVerificationRateLimit":  func() int { return MinVerificationRateLimit },
+		"DefaultWitnessTrustAnchor": DefaultWitnessTrustAnchorConfig,
 	})
 	if configTemplate, err = tmpl.Parse(defaultConfigTemplate); err != nil {
 		panic(err)
@@ -691,11 +692,13 @@ namespace = "{{ .Instrumentation.Namespace }}"
 # Releases ship no anchor. While the anchor height is above the synced height,
 # block sync does not hand over to consensus. Working name: the section and keys
 # may change before release.
-height = {{ .WitnessTrustAnchor.Height }}
-hash = "{{ .WitnessTrustAnchor.Hash }}"
-parts-total = {{ .WitnessTrustAnchor.PartsTotal }}
-parts-hash = "{{ .WitnessTrustAnchor.PartsHash }}"
-state-id = "{{ .WitnessTrustAnchor.StateID }}"
+{{- with or .WitnessTrustAnchor DefaultWitnessTrustAnchor }}
+height = {{ .Height }}
+hash = "{{ .Hash }}"
+parts-total = {{ .PartsTotal }}
+parts-hash = "{{ .PartsHash }}"
+state-id = "{{ .StateID }}"
+{{- end }}
 `
 
 /****** these are for test settings ***********/
