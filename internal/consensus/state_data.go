@@ -196,10 +196,10 @@ func (s *StateData) isValidator(proTxHash types.ProTxHash) bool {
 	return s.state.Validators.HasProTxHash(proTxHash)
 }
 
-// Returns true if the proposal block is complete &&
-// (if POLRound was proposed, we have +2/3 prevotes from there).
+// Returns true if the proposal block is complete, with its valid sidecar if it
+// has one, && (if POLRound was proposed, we have +2/3 prevotes from there).
 func (s *StateData) isProposalComplete() bool {
-	if s.Proposal == nil || s.ProposalBlock == nil {
+	if s.Proposal == nil || s.ProposalBlock == nil || !sidecarReady(&s.RoundState) {
 		return false
 	}
 	// we have the proposal. if there's a POLRound,
@@ -348,12 +348,15 @@ func (s *StateData) updateToState(state sm.State, commit *types.Commit, blockSto
 	s.ProposalReceiveTime = time.Time{}
 	s.ProposalBlock = nil
 	s.ProposalBlockParts = nil
+	s.ProposalWitness = nil
 	s.LockedRound = -1
 	s.LockedBlock = nil
 	s.LockedBlockParts = nil
+	s.LockedWitness = nil
 	s.ValidRound = -1
 	s.ValidBlock = nil
 	s.ValidBlockParts = nil
+	s.ValidWitness = nil
 	s.Commit = nil
 	s.Votes = cstypes.NewHeightVoteSet(state.ChainID, height, validators, cstypes.WithLogger(s.logger))
 	s.CommitRound = -1
@@ -441,6 +444,7 @@ func (s *StateData) updateValidBlock() bool {
 			s.ValidBlockRecvTime = s.ProposalReceiveTime
 		}
 		s.ValidBlockParts = s.ProposalBlockParts
+		s.ValidWitness = s.ProposalWitness
 
 		return true
 	}
@@ -461,6 +465,7 @@ func (s *StateData) updateLockedBlock() {
 	s.LockedRound = s.Round
 	s.LockedBlock = s.ProposalBlock
 	s.LockedBlockParts = s.ProposalBlockParts
+	s.LockedWitness = s.ProposalWitness
 }
 
 // readyToApplyCommit verifies commit's threshold signature against the commit's
@@ -545,7 +550,7 @@ func (s *StateData) readyToApplyCommit(
 	// A Proposal attests which block the round is collecting, not that it has
 	// arrived, so first check whether the block is held. The caller then checks
 	// every BlockID field against that block before processing it.
-	if s.holdsProposalBlock(commit.BlockID) {
+	if s.holdsProposalBlock(commit.BlockID) && sidecarReady(&s.RoundState) {
 		return true, nil
 	}
 
@@ -570,6 +575,7 @@ func (s *StateData) readyToApplyCommit(
 func (s *StateData) adoptCommit(commit *types.Commit) {
 	s.retargetTo(commit.BlockID, retargetOnParkCommit)
 	s.Commit = commit
+	s.haltOnInvalidCommittedBlock()
 }
 
 func (s *StateData) verifyCommitSignatures(
@@ -626,9 +632,12 @@ func (s *StateData) retargetTo(blockID types.BlockID, reason retargetReason) {
 		// The assembled block goes with the set it was assembled from: a block
 		// outliving its parts reads as held over a set with nothing in it.
 		s.ProposalBlock = nil
+		s.ProposalWitness = nil
 		s.metrics.MarkBlockGossipStarted()
 		s.ProposalBlockParts = types.NewPartSetFromHeader(blockID.PartSetHeader)
 	} else if !s.ProposalBlock.HashesTo(blockID.Hash) {
+		// The parts are kept, and the sidecar with them: the block assembled
+		// from these parts has the same witness part set header.
 		s.ProposalBlock = nil
 	}
 }
@@ -675,6 +684,7 @@ func (s *StateData) replaceProposalBlockOnLockedBlock(blockID types.BlockID) {
 	s.dropStaleProposal(blockID, retargetOnLockedBlock)
 	s.ProposalBlock = s.LockedBlock
 	s.ProposalBlockParts = s.LockedBlockParts
+	s.ProposalWitness = s.LockedWitness
 	s.logger.Trace("commit is for a locked block; set ProposalBlock=LockedBlock", "block_hash", blockID.Hash)
 }
 
@@ -763,6 +773,9 @@ func (s *StateData) isValidForPrevote() error {
 	}
 	if s.Proposal == nil {
 		return errPrevoteProposalNil
+	}
+	if _, err := blockWitnesses(&s.RoundState); err != nil {
+		return err
 	}
 	if !s.Proposal.Timestamp.Equal(s.ProposalBlock.Header.Time) {
 		return errPrevoteTimestampNotEqual

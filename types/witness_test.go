@@ -450,9 +450,8 @@ func TestProposalWitnessPartSetHeader(t *testing.T) {
 	zero.WitnessPartSetHeader = &PartSetHeader{}
 	require.NotEqual(t, legacy, ProposalBlockSignBytes("test_chain_id", zero.ToProto()))
 
-	// ProposalFromProto keeps the field. ReceivedProposalFromProto skips it: a
-	// proposal received from a peer is verified and relayed as earlier releases
-	// do, with the legacy sign bytes.
+	// ProposalFromProto keeps the field. Without it, a proposal has the legacy
+	// sign bytes that earlier releases verify and relay.
 	proposal.Type = tmproto.ProposalType
 	proposal.Signature = []byte{1}
 	bz, err := proto.Marshal(proposal.ToProto())
@@ -462,9 +461,8 @@ func TestProposalWitnessPartSetHeader(t *testing.T) {
 	decoded, err := ProposalFromProto(&decodedPB)
 	require.NoError(t, err)
 	require.Equal(t, proposal.WitnessPartSetHeader, decoded.WitnessPartSetHeader)
-	received, err := ReceivedProposalFromProto(&decodedPB)
-	require.NoError(t, err)
-	require.Nil(t, received.WitnessPartSetHeader)
+	received := *decoded
+	received.WitnessPartSetHeader = nil
 	require.Equal(t, legacy, ProposalBlockSignBytes("test_chain_id", received.ToProto()))
 	require.NotNil(t, decodedPB.WitnessPartSetHeader)
 

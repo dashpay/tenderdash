@@ -42,9 +42,9 @@ type Proposal struct {
 	CoreChainLockedHeight uint32 `json:"core_height"`
 	CoreChainLockUpdate   *CoreChainLock
 	// WitnessPartSetHeader equals Block.WitnessPartSetHeader of the proposed
-	// block and is signed with the proposal. Decoding does not validate it; a
-	// proposal received from a peer is decoded with ReceivedProposalFromProto,
-	// which skips it.
+	// block and is signed with the proposal. Decoding keeps it without
+	// validating it; consensus ignores it on a proposal received for a height
+	// below CONSENSUS_VERSION_3.
 	WitnessPartSetHeader *PartSetHeader `json:"witness_part_set_header,omitempty"`
 }
 

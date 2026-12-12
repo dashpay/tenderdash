@@ -80,6 +80,11 @@ func (p *Proposaler) Set(
 		return ErrInvalidProposalCoreHeight
 	}
 
+	// Checked before anything is allocated for it.
+	if err := types.ValidateWitnessPartSetHeader(proposal.WitnessPartSetHeader, p.committedState.ConsensusParams); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidProposalWitnessHeader, err)
+	}
+
 	// Parts may finish before a replacement proposal arrives.
 	if rs.ProposalBlock != nil && rs.ProposalBlockParts != nil {
 		if !rs.ProposalBlock.BlockID(rs.ProposalBlockParts).Equals(proposal.BlockID) {
@@ -88,9 +93,12 @@ func (p *Proposaler) Set(
 		if rs.ProposalBlock.CoreChainLockedHeight != proposal.CoreChainLockedHeight {
 			return ErrInvalidProposalCoreHeight
 		}
+		if !witnessHeadersEqual(rs.ProposalBlock.WitnessPartSetHeader, proposal.WitnessPartSetHeader) {
+			return fmt.Errorf("%w: witness part set header differs", ErrInvalidProposalBlockID)
+		}
 	}
 
-	err := p.verifyProposal(ctx, proposal, rs)
+	signed, err := p.verifyProposal(ctx, proposal, rs)
 	if err != nil {
 		return err
 	}
@@ -104,6 +112,11 @@ func (p *Proposaler) Set(
 	if rs.ProposalBlockParts == nil {
 		p.metrics.MarkBlockGossipStarted()
 		rs.ProposalBlockParts = types.NewPartSetFromHeader(proposal.BlockID.PartSetHeader)
+	}
+	// Only the proposer's signature covers the witness part set header: a
+	// commit that matches the proposal does not.
+	if signed && proposal.WitnessPartSetHeader != nil {
+		collectProposalWitness(rs, *proposal.WitnessPartSetHeader)
 	}
 
 	p.logger.Info("received proposal",
@@ -121,13 +134,17 @@ func (p *Proposaler) Set(
 // without a POL round.
 func (p *Proposaler) Create(ctx context.Context, height int64, round int32, rs *cstypes.RoundState) error {
 	block, blockParts, polRound := rs.ValidBlock, rs.ValidBlockParts, rs.ValidRound
+	var witnessParts *types.PartSet
+	if w := blockWitness(rs.ValidBlock, rs.ValidWitness); w != nil && w.Verdict == cstypes.WitnessValid {
+		witnessParts = w.Parts
+	}
 	if !p.checkValidBlock(rs) {
 		// Receivers check the polka at POLRound against the proposed block, and
 		// a new block has none: ValidRound here would make them prevote nil.
 		polRound = -1
 		var err error
 		start := time.Now()
-		block, blockParts, err = p.createProposalBlock(ctx, round, rs)
+		block, blockParts, witnessParts, err = p.createProposalBlock(ctx, round, rs)
 		p.logger.Trace("createProposalBlock executed", "took", time.Since(start).String())
 
 		if err != nil {
@@ -160,26 +177,34 @@ func (p *Proposaler) Create(ctx context.Context, height int64, round int32, rs *
 	p.logger.Debug("signed proposal", "proposal", proposal)
 	p.sendMessages(ctx, &ProposalMessage{proposal})
 	p.sendMessages(ctx, blockPartsToMessages(rs.Height, rs.Round, blockParts)...)
+	if witnessParts != nil {
+		p.sendMessages(ctx, witnessPartsToMessages(rs.Height, rs.Round, witnessParts)...)
+	}
 	return nil
 }
 
-func (p *Proposaler) createProposalBlock(ctx context.Context, round int32, rs *cstypes.RoundState) (*types.Block, *types.PartSet, error) {
-	// Create a new proposal block from state/txs from the mempool.
-	block, err := p.blockExec.create(ctx, rs, round)
+// createProposalBlock creates a new block from the mempool and returns it
+// with its parts and the parts of its sidecar, nil when it has none.
+func (p *Proposaler) createProposalBlock(
+	ctx context.Context,
+	round int32,
+	rs *cstypes.RoundState,
+) (*types.Block, *types.PartSet, *types.PartSet, error) {
+	block, witnessParts, err := p.blockExec.create(ctx, rs, round)
 	if err != nil {
 		p.logger.Error("unable to create proposal block", "error", err)
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	if block == nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	p.metrics.ProposalCreateCount.Add(1)
 	blockParts, err := block.MakePartSet(types.BlockPartSizeBytes)
 	if err != nil {
 		p.logger.Error("unable to create proposal block part set", "error", err)
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
-	return block, blockParts, nil
+	return block, blockParts, witnessParts, nil
 }
 
 func (p *Proposaler) signProposal(ctx context.Context, height int64, proposal *types.Proposal) error {
@@ -204,6 +229,13 @@ func (p *Proposaler) signProposal(ctx context.Context, height int64, proposal *t
 func (p *Proposaler) checkValidBlock(rs *cstypes.RoundState) bool {
 	if rs.ValidBlock == nil {
 		return false
+	}
+	if header := rs.ValidBlock.WitnessPartSetHeader; header != nil {
+		if w := blockWitness(rs.ValidBlock, rs.ValidWitness); w == nil || w.Verdict != cstypes.WitnessValid {
+			p.logger.Debug("valid block has no valid witness sidecar held; proposing a new block",
+				"height", rs.Height, "round", rs.ValidRound, "block", rs.ValidBlock.Hash())
+			return false
+		}
 	}
 	sp := p.committedState.ConsensusParams.Synchrony.SynchronyParamsOrDefaults()
 	if rs.Height == p.committedState.InitialHeight {
@@ -245,9 +277,12 @@ func (p *Proposaler) sendMessages(ctx context.Context, msgs ...Message) {
 	}
 }
 
-func (p *Proposaler) verifyProposal(ctx context.Context, proposal *types.Proposal, rs *cstypes.RoundState) error {
+// verifyProposal checks proposal against the round state and the proposer's
+// signature, and reports whether the signature was checked: without the
+// proposer's public key, a proposal is accepted on a matching commit alone.
+func (p *Proposaler) verifyProposal(ctx context.Context, proposal *types.Proposal, rs *cstypes.RoundState) (bool, error) {
 	if proposal.Height != rs.Height || proposal.Round != rs.Round {
-		return fmt.Errorf("proposal for invalid height/round, proposal height %d, round %d, expected height %d, round %d",
+		return false, fmt.Errorf("proposal for invalid height/round, proposal height %d, round %d, expected height %d, round %d",
 			proposal.Height, proposal.Round, rs.Height, rs.Round)
 	}
 
@@ -255,7 +290,7 @@ func (p *Proposaler) verifyProposal(ctx context.Context, proposal *types.Proposa
 	// decides whether a signature can be checked at all.
 	proposer, err := rs.ProposerSelector.GetProposer(rs.Height, rs.Round)
 	if err != nil {
-		return fmt.Errorf("error getting proposer: %w", err)
+		return false, fmt.Errorf("error getting proposer: %w", err)
 	}
 
 	// A round state that has already fixed a block settles which block this round
@@ -263,11 +298,11 @@ func (p *Proposaler) verifyProposal(ctx context.Context, proposal *types.Proposa
 	// can be checked. Refusing costs a BlockID comparison and the lookup above and
 	// spends no verification permit; the data channel's rate limit bounds it.
 	if err := p.checkProposalAgainstRoundState(proposal, rs, proposer); err != nil {
-		return err
+		return false, err
 	}
 
 	if !rs.Validators.HasPublicKeys || proposer.PubKey == nil {
-		return p.verifyProposalForNonValidatorSet(proposal, rs)
+		return false, p.verifyProposalForNonValidatorSet(proposal, rs)
 	}
 
 	// Signature verification and digest derivation run on the consensus
@@ -277,7 +312,7 @@ func (p *Proposaler) verifyProposal(ctx context.Context, proposal *types.Proposa
 	// that way, and it is taken before the digest so the derivation is inside
 	// the bound too. Refusing it is a local drop, not a verdict on the sender.
 	if budget := verificationBudgetFromCtx(ctx); budget != nil && !budget.Allow(baseMessageCost) {
-		return types.ErrVerificationBudgetExhausted
+		return false, types.ErrVerificationBudgetExhausted
 	}
 
 	protoProposal := proposal.ToProto()
@@ -290,7 +325,7 @@ func (p *Proposaler) verifyProposal(ctx context.Context, proposal *types.Proposa
 	)
 
 	if proposer.PubKey.VerifySignatureDigest(proposalBlockSignID, proposal.Signature) {
-		return nil
+		return true, nil
 	}
 	// Anyone may send a proposal that does not verify, and the message is
 	// theirs to choose, so neither the level nor the payload of this line may
@@ -308,7 +343,7 @@ func (p *Proposaler) verifyProposal(ctx context.Context, proposal *types.Proposa
 		"proposer_proTxHash", proposer.ProTxHash.ShortString(),
 		"quorumType", stateValSet.QuorumType,
 		"quorumHash", stateValSet.QuorumHash)
-	return ErrInvalidProposalSignature
+	return false, ErrInvalidProposalSignature
 }
 
 // checkProposalAgainstRoundState refuses a proposal naming a block other than
@@ -397,6 +432,14 @@ func makeProposal(height int64, round, polRound int32, block *types.Block, block
 	)
 	proposal.SetCoreChainLockUpdate(block.CoreChainLock)
 	return proposal
+}
+
+func witnessPartsToMessages(height int64, round int32, witnessParts *types.PartSet) []Message {
+	msgs := make([]Message, witnessParts.Total())
+	for i := range msgs {
+		msgs[i] = &WitnessPartMessage{height, round, witnessParts.GetPart(i)}
+	}
+	return msgs
 }
 
 func blockPartsToMessages(height int64, round int32, blockParts *types.PartSet) []Message {

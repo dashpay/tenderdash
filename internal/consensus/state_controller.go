@@ -28,6 +28,7 @@ const (
 	EnterPrecommitWaitType
 	AddVoteType
 	AddRoundSkipCertificateType
+	AddWitnessPartType
 )
 
 var (
@@ -76,6 +77,15 @@ func NewController(cs *State, wal *wrapWAL, statsQueue *chanQueue[msgInfo], prop
 	}
 	ctrl := &Controller{}
 	candidates := &commitCandidates{connected: cs.msgInfoQueue.peerConnected}
+	addBlockPart := &AddProposalBlockPartAction{
+		logger:          cs.logger,
+		metrics:         cs.metrics,
+		blockExec:       cs.blockExecutor,
+		eventPublisher:  cs.eventPublisher,
+		statsQueue:      statsQueue,
+		partProofBudget: newBlockPartProofBudget(),
+		candidates:      candidates,
+	}
 	ctrl.actions = map[EventType]ActionHandler{
 		EnterNewRoundType: &EnterNewRoundAction{
 			logger:         cs.logger,
@@ -92,17 +102,10 @@ func NewController(cs *State, wal *wrapWAL, statsQueue *chanQueue[msgInfo], prop
 			replayMode:      cs.replayMode,
 			catchup:         cs.catchup,
 		},
-		AddProposalBlockPartType: &AddProposalBlockPartAction{
-			logger:          cs.logger,
-			metrics:         cs.metrics,
-			blockExec:       cs.blockExecutor,
-			eventPublisher:  cs.eventPublisher,
-			statsQueue:      statsQueue,
-			partProofBudget: newBlockPartProofBudget(),
-			candidates:      candidates,
-		},
-		ProposalCompletedType: &ProposalCompletedAction{logger: cs.logger, blockExec: cs.blockExecutor},
-		AddVoteType:           newAddVoteAction(cs, ctrl, statsQueue),
+		AddProposalBlockPartType: addBlockPart,
+		AddWitnessPartType:       &AddWitnessPartAction{logger: cs.logger, blockParts: addBlockPart},
+		ProposalCompletedType:    &ProposalCompletedAction{logger: cs.logger, blockExec: cs.blockExecutor},
+		AddVoteType:              newAddVoteAction(cs, ctrl, statsQueue),
 		EnterCommitType: &EnterCommitAction{
 			logger:          cs.logger,
 			eventPublisher:  cs.eventPublisher,

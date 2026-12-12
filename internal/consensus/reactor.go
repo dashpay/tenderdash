@@ -1250,6 +1250,12 @@ func (r *Reactor) handleDataMessage(ctx context.Context, envelope *p2p.Envelope,
 			return nil
 		}
 		return r.state.sendMessage(laneCtx, bpMsg, envelope.From)
+	case *tmcons.WitnessPart:
+		laneCtx, ok := r.laneCtx(ctx, ps, envelope)
+		if !ok {
+			return nil
+		}
+		return r.state.sendMessage(laneCtx, msgI, envelope.From)
 	default:
 		return fmt.Errorf("received unknown message on DataChannel: %T", msg)
 	}
@@ -1408,6 +1414,16 @@ func (r *Reactor) handleMessage(ctx context.Context, envelope *p2p.Envelope, cha
 		// A recognized message failed structural validation.
 		return fmt.Errorf("%w: %w", p2p.ErrInvalidData, err)
 	}
+	if wp, ok := msg.(*WitnessPartMessage); ok {
+		stateData := r.state.stateDataStore.Get()
+		if !witnessPartsRecognized(&stateData) {
+			return fmt.Errorf("%w: %w: %T before CONSENSUS_VERSION_3", p2p.ErrUnrecognizedMessage, ErrUnrecognizedMessage, wp)
+		}
+		if wp.Height < stateData.Height {
+			// Sent before the peer saw this node move on, as a stale block part is.
+			return nil
+		}
+	}
 
 	switch envelope.ChannelID {
 	case p2p.ConsensusStateChannel:
@@ -1423,6 +1439,16 @@ func (r *Reactor) handleMessage(ctx context.Context, envelope *p2p.Envelope, cha
 	}
 
 	return err
+}
+
+// witnessPartsRecognized reports whether the node recognizes witness parts. It
+// decides by the consensus version of the node's own height, for a part of any
+// height: the version of a later height is not known until this one commits,
+// and a part for an earlier height is never used. Below CONSENSUS_VERSION_3
+// the node refuses every witness part, as earlier releases do, so none reaches
+// the write-ahead log.
+func witnessPartsRecognized(stateData *StateData) bool {
+	return stateData.state.ConsensusParams.Version.SegregatedWitnessEnabled()
 }
 
 // processMsgCh initiates a blocking process where we listen for and handle

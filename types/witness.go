@@ -279,18 +279,6 @@ func ReceivedBlockFromProto(bp *tmproto.Block) (*Block, error) {
 	return BlockFromProto(&legacy)
 }
 
-// ReceivedProposalFromProto decodes a proposal received from a peer as releases
-// without segregated witness see it: Proposal.WitnessPartSetHeader is skipped,
-// so it is verified against, and relayed with, the legacy sign bytes.
-func ReceivedProposalFromProto(pp *tmproto.Proposal) (*Proposal, error) {
-	if pp == nil {
-		return nil, errors.New("nil proposal")
-	}
-	legacy := *pp
-	legacy.WitnessPartSetHeader = nil
-	return ProposalFromProto(&legacy)
-}
-
 // witnessPartSetHeaderFromProto copies a witness part set header without
 // validating it, keeping presence: a zero header is present.
 func witnessPartSetHeaderFromProto(pb *tmproto.PartSetHeader) *PartSetHeader {

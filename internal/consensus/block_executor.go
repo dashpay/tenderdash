@@ -52,15 +52,13 @@ func (r *polkaRetry) is(height int64, round int32, blockID types.BlockID) bool {
 	return r != nil && r.height == height && r.round == round && r.blockID.Equals(blockID)
 }
 
-// Create the next block to propose and return it. Returns nil block upon error.
-//
-// We really only need to return the parts, but the block is returned for
-// convenience so we can log the proposal block.
+// Create the next block to propose and return it with the parts of its
+// sidecar, nil when it has none. Returns nil block upon error.
 //
 // NOTE: keep it side-effect free for clarity.
-func (c *blockExecutor) create(ctx context.Context, rs *cstypes.RoundState, round int32) (*types.Block, error) {
+func (c *blockExecutor) create(ctx context.Context, rs *cstypes.RoundState, round int32) (*types.Block, *types.PartSet, error) {
 	if c.privValidator.IsZero() {
-		return nil, errors.New("cannot create proposal block on non-validator")
+		return nil, nil, errors.New("cannot create proposal block on non-validator")
 	}
 
 	// TODO(sergio): wouldn't it be easier if CreateProposalBlock accepted cs.LastCommit directly?
@@ -76,20 +74,19 @@ func (c *blockExecutor) create(ctx context.Context, rs *cstypes.RoundState, roun
 
 	default: // This shouldn't happen.
 		c.logger.Error("propose step; cannot propose anything without commit for the previous block")
-		return nil, nil
+		return nil, nil, nil
 	}
 
 	proposerProTxHash := c.privValidator.ProTxHash
 
-	// The proposer does not send witness parts yet, so nothing keeps them.
-	ret, _, uncommittedState, err := c.blockExec.CreateProposalBlock(ctx, rs.Height, round, committedState, commit,
+	ret, witnessParts, uncommittedState, err := c.blockExec.CreateProposalBlock(ctx, rs.Height, round, committedState, commit,
 		proposerProTxHash, c.proposedAppVersion)
 	if err != nil {
 		panic(err)
 	}
 	rs.CurrentRoundState = uncommittedState
 	rs.ProcessedBlockID = types.BlockID{}
-	return ret, nil
+	return ret, witnessParts, nil
 }
 
 // ensureProcess makes rs.CurrentRoundState the application's result of
@@ -114,10 +111,14 @@ func (c *blockExecutor) ensureProcess(ctx context.Context, rs *cstypes.RoundStat
 		return fmt.Errorf("%w: height %d, round %d", ErrProposalBlockNotSet, rs.Height, round)
 	}
 	if !processedFor(rs, round) {
+		witnesses, err := blockWitnesses(rs)
+		if err != nil {
+			return fmt.Errorf("height %d, round %d: %w", rs.Height, round, err)
+		}
 		c.logger.Trace("CurrentRoundState is outdated, executing ProcessProposal", "crs", rs.CurrentRoundState)
 		// consensus holds no proof for the block's LastCommit, so it is verified
 		// in full
-		uncommittedState, err := c.blockExec.ProcessProposal(ctx, block, sm.BlockWitnesses{}, round,
+		uncommittedState, err := c.blockExec.ProcessProposal(ctx, block, witnesses, round,
 			c.getCommittedState(), true, types.VerifiedCommit{})
 		if err != nil {
 			rs.CurrentRoundState = sm.CurrentRoundState{}
@@ -249,10 +250,11 @@ func (c *blockExecutor) clearPolkaRetry() {
 }
 
 // unprocessedPolkaBlock returns the non-nil polka block ID of rs.Round when
-// rs.ProposalBlock is that block, complete and not processed for the round.
+// rs.ProposalBlock is that block, complete with its valid sidecar if it has
+// one, and not processed for the round.
 func unprocessedPolkaBlock(rs *cstypes.RoundState) (types.BlockID, bool) {
 	blockID, ok := rs.Votes.Prevotes(rs.Round).TwoThirdsMajority()
-	if !ok || blockID.IsNil() || processedFor(rs, rs.Round) ||
+	if !ok || blockID.IsNil() || processedFor(rs, rs.Round) || !sidecarReady(rs) ||
 		!rs.ProposalBlock.BlockID(rs.ProposalBlockParts).Equals(blockID) {
 		return types.BlockID{}, false
 	}

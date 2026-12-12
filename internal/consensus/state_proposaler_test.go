@@ -562,7 +562,7 @@ func (suite *ProposalerTestSuite) TestVerifyProposal() {
 	}
 	for i, tc := range testCases {
 		suite.Run(fmt.Sprintf("test-case #%d", i), func() {
-			err := suite.proposer.verifyProposal(context.Background(), tc.proposal, &tc.rs)
+			_, err := suite.proposer.verifyProposal(context.Background(), tc.proposal, &tc.rs)
 			tmrequire.Error(suite.T(), tc.wantErr, err)
 		})
 	}
@@ -600,7 +600,7 @@ func (suite *ProposalerTestSuite) TestVerifyProposal_ForgedSignatureMovesCounter
 		Round:            proposal.Round,
 	}
 
-	err := proposer.verifyProposal(ctx, proposal, &rs)
+	_, err := proposer.verifyProposal(ctx, proposal, &rs)
 	suite.Require().ErrorIs(err, ErrInvalidProposalSignature)
 	suite.Require().Equal(float64(1), counter.value,
 		"a proposal that fails signature verification must move ProposalVerifyFailures")
