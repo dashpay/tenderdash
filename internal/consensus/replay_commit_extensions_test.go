@@ -31,7 +31,7 @@ func TestReplayRejectsCommitExtensionsBeforeFinalize(t *testing.T) {
 			client := abciclient.NewLocalClient(log.NewNopLogger(), app)
 			exec := sm.NewBlockExecutor(nil, client, nil, nil, nil, nil)
 			n.node.blockStore.SaveBlock(n.block, n.parts, n.commit)
-			replayer := NewBlockReplayer(client, nil, n.node.blockStore, nil, nil, exec)
+			replayer := NewBlockReplayer(client, n.node.stateStore, n.node.blockStore, nil, nil, exec)
 			var err error
 			if applyState {
 				_, err = replayer.syncStateAt(ctx, sd.state, n.block.Height, exec)

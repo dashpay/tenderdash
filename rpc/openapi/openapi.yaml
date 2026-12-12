@@ -3307,6 +3307,12 @@ components:
             time_iota_ms:
               type: string
               example: "1000"
+            max_witness_bytes:
+              type: string
+              example: "0"
+            witness_retention:
+              type: string
+              example: "0"
         evidence:
           type: object
           required:

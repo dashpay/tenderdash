@@ -264,6 +264,9 @@ func stateFromProto(pb *tmstate.State, decodeValidatorSet func(*tmproto.Validato
 
 	state.LastHeightValidatorsChanged = pb.LastHeightValidatorsChanged
 	state.ConsensusParams = types.ConsensusParamsFromProto(pb.ConsensusParams)
+	if err := state.ConsensusParams.Version.ValidateSupported(); err != nil {
+		return nil, err
+	}
 	state.LastHeightConsensusParamsChanged = pb.LastHeightConsensusParamsChanged
 	state.LastResultsHash = pb.LastResultsHash
 	state.LastAppHash = pb.AppHash
