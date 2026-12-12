@@ -256,7 +256,10 @@ func (r *Reactor) OnStart(ctx context.Context) error {
 			metrics:       r.metrics,
 		}
 	}
-	r.dispatcher = NewDispatcher(blockCh, r.logger)
+	dispatcher := NewDispatcher(blockCh, r.logger)
+	r.mtx.Lock()
+	r.dispatcher = dispatcher
+	r.mtx.Unlock()
 	r.requestSnapshot = func() error {
 		syncer := r.getSyncer()
 		if syncer == nil {
@@ -366,7 +369,24 @@ func (r *Reactor) OnStart(ctx context.Context) error {
 func (r *Reactor) OnStop() {
 	// Drop pending light block calls so late responses are refused. Their
 	// requests end with the contexts they were made with, not here.
-	r.dispatcher.Close()
+	r.mtx.RLock()
+	dispatcher := r.dispatcher
+	r.mtx.RUnlock()
+	if dispatcher != nil {
+		dispatcher.Close()
+	}
+}
+
+// LightBlock requests the light block at height from peer on the light block
+// channel. A nil light block with a nil error means the peer does not hold it.
+func (r *Reactor) LightBlock(ctx context.Context, height int64, peer types.NodeID) (*types.LightBlock, error) {
+	r.mtx.RLock()
+	dispatcher := r.dispatcher
+	r.mtx.RUnlock()
+	if dispatcher == nil {
+		return nil, errors.New("light block dispatcher not started")
+	}
+	return dispatcher.LightBlock(ctx, height, peer)
 }
 
 // Sync runs a state sync, fetching snapshots and providing chunks to the
@@ -1139,7 +1159,7 @@ func (r *Reactor) handleChunkMessage(ctx context.Context, envelope *p2p.Envelope
 func (r *Reactor) handleLightBlockMessage(ctx context.Context, envelope *p2p.Envelope, blockCh p2p.Channel) error {
 	switch msg := envelope.Message.(type) {
 	case *ssproto.LightBlockRequest:
-		r.logger.Info("received light block request", "height", msg.Height)
+		r.logger.Debug("received light block request", "height", msg.Height)
 		lb, err := r.fetchLightBlock(msg.Height)
 		if err != nil {
 			r.logger.Error("failed to retrieve light block",
@@ -1187,10 +1207,10 @@ func (r *Reactor) handleLightBlockMessage(ctx context.Context, envelope *p2p.Env
 		}
 	case *ssproto.LightBlockResponse:
 		var height int64
-		if msg.LightBlock != nil {
+		if msg.LightBlock != nil && msg.LightBlock.SignedHeader != nil && msg.LightBlock.SignedHeader.Header != nil {
 			height = msg.LightBlock.SignedHeader.Header.Height
 		}
-		r.logger.Info("received light block response", "peer", envelope.From, "height", height)
+		r.logger.Debug("received light block response", "peer", envelope.From, "height", height)
 		if err := r.dispatcher.Respond(msg.LightBlock, envelope.From, envelope.ConnID); err != nil {
 			r.logger.Error("error processing light block response",
 				"height", height,

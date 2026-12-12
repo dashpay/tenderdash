@@ -21,6 +21,7 @@ import (
 	"github.com/dashpay/tenderdash/config"
 	"github.com/dashpay/tenderdash/crypto"
 	dashcore "github.com/dashpay/tenderdash/dash/core"
+	"github.com/dashpay/tenderdash/internal/blocksync"
 	"github.com/dashpay/tenderdash/internal/consensus"
 	"github.com/dashpay/tenderdash/internal/eventbus"
 	"github.com/dashpay/tenderdash/internal/evidence"
@@ -332,6 +333,24 @@ func witnessArchivePeerIDs(cfg *config.P2PConfig) ([]types.NodeID, error) {
 		ids = append(ids, address.NodeID)
 	}
 	return ids, nil
+}
+
+// witnessTrustAnchorOptions returns the block sync options of the configured
+// witness trust anchor, whose headers lightBlocks fetches; none without one.
+func witnessTrustAnchorOptions(
+	cfg *config.WitnessTrustAnchorConfig,
+	lightBlocks blocksync.LightBlockFetcher,
+) ([]blocksync.OptionFunc, error) {
+	height, blockID, ok, err := cfg.Parse()
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("invalid witness-trust-anchor: %w", err)
+	case !ok:
+		return nil, nil
+	}
+	return []blocksync.OptionFunc{
+		blocksync.WithTrustAnchor(blocksync.TrustAnchor{Height: height, BlockID: blockID}, lightBlocks),
+	}, nil
 }
 
 // channelDescriptors lists every channel the node's reactors open, so the

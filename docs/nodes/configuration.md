@@ -516,6 +516,23 @@ max-open-connections = 3
 
 # Instrumentation namespace
 namespace = "tendermint"
+
+#######################################################
+###      Witness Trust Anchor Configuration         ###
+#######################################################
+[witness-trust-anchor]
+
+# Optional height and complete BlockID (including part-set header and state ID)
+# of a block whose witnesses, and those of its proven ancestors, block sync may
+# omit. Leave all fields unset (the default) to validate every witness.
+# Releases ship no anchor. While the anchor height is above the synced height,
+# block sync does not hand over to consensus. Working name: the section and keys
+# may change before release.
+height = 0
+hash = ""
+parts-total = 0
+parts-hash = ""
+state-id = ""
 ```
 
 ## Empty blocks
@@ -542,6 +559,58 @@ after executing H. An application hash change does not require an additional
 See the canonical [empty-block rules](../../spec/consensus/consensus-alternative-flows.md#mempool-and-empty-blocks),
 [execution order](../../spec/consensus/consensus-happy-path.md#9-commit-and-apply)
 and [timeout parameters](../../spec/consensus/consensus.md#timeouts-and-consensus-parameters).
+
+## Witness trust anchor
+
+The `[witness-trust-anchor]` section is an optional operator shortcut for
+block sync on a chain that uses segregated witnesses. It names a block by its
+`height` and its complete block ID: `hash`, `parts-total`, `parts-hash` and
+`state-id`, as hex. No anchor is set by default, and none is shipped. The
+section and key names are working names and may change before the setting is
+released.
+
+With an anchor above its last applied height, block sync fetches the headers
+from the anchor down to that height on the light block channel and checks that
+each header hashes to the block ID named by the header above it, and that they
+lead to the node's last block. It then processes the anchor block and those
+ancestors with their witnesses omitted, without requesting their sidecars, and
+records them with the witness status `omitted`. Blocks above the anchor, and
+every block consensus processes, are validated with their witnesses. While
+the anchor's height is above the node's last applied height, block sync does
+not hand over to consensus, so a validator does not join consensus until it has
+synced up to the anchor.
+
+Until the headers connect, block sync validates witnesses and the node logs an
+error every 10 seconds that says why the walk cannot go on:
+
+- `no peer has reached the witness trust anchor height`: no connected peer
+  reports a latest block above the anchor's height. A height above the
+  network's tip keeps the node in block sync until the network reaches it.
+- `peers serve a header at the witness trust anchor height whose hash is not
+  the anchor's`: check `hash`. The walk keeps asking; once block sync reaches
+  the anchor's height by validating witnesses, the difference is reported as
+  `witness trust anchor differs from the block this node holds at its height`.
+- `no peer serves a header below the witness trust anchor`: the peers that
+  could serve it did not.
+
+An anchor whose headers are proven not to lead to the node's chain, for example
+because its `state-id` differs from the block with its hash, is logged as
+`witness trust anchor rejected, validating every witness` before any witness is
+omitted, and is not used from then on: block sync validates every witness and
+may hand over below its height.
+
+The anchor's `parts-total` and `parts-hash` are checked only when the anchor
+block itself is applied. If the committed block with the anchor's hash has
+another part-set header, the node logs `witness trust anchor names the
+committed block with another part-set header` at the anchor height and rejects
+the anchor. The anchor block is then validated with its sidecar, and block sync
+may hand over. The blocks below it may already have been processed with their
+witnesses omitted: they are proven by the hash chain from the anchor's hash,
+which the committed block carries. The serving peer is not faulty.
+
+A node already at or above the anchor's height reports an anchor that differs
+from the block it holds at that height. See
+`spec/core/segregated-witness.md` ("Block sync", added by #1673).
 
 ## P2P settings
 

@@ -1882,3 +1882,53 @@ func TestStateProviderRejectsMissingLocalState(t *testing.T) {
 	require.ErrorContains(t, rts.reactor.initStateProvider(ctx, factory.DefaultTestChainID, 1000), "without locally trusted state")
 	require.Nil(t, rts.reactor.getStateProvider())
 }
+
+func TestReactorLightBlock(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	// Before Start, LightBlock reports that the dispatcher is not started.
+	unstarted := &Reactor{}
+	_, err := unstarted.LightBlock(ctx, 1, "peer1")
+	require.ErrorContains(t, err, "not started")
+
+	rts := setup(ctx, t, nil, nil, nil, 4)
+	peer := types.NodeID(genPeerIDs(1)[0])
+	chain := buildLightBlockChain(ctx, t, 1, 3, time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC), rts.privVal)
+
+	closeCh := make(chan struct{})
+	defer close(closeCh)
+	go handleLightBlockRequests(ctx, t, chain, rts.blockOutCh, rts.blockInCh, closeCh, 0, 1)
+
+	lb, err := rts.reactor.LightBlock(ctx, 2, peer)
+	require.NoError(t, err)
+	require.NotNil(t, lb)
+	require.Equal(t, int64(2), lb.Height)
+	require.Equal(t, chain[2].Hash(), lb.Hash())
+
+	// A height the peer does not hold returns (nil, nil).
+	missing, err := rts.reactor.LightBlock(ctx, 99, peer)
+	require.NoError(t, err)
+	require.Nil(t, missing)
+}
+
+// A light block response without a signed header reaches the caller, which
+// judges it, instead of leaving it to time out.
+func TestReactorLightBlockResponseWithoutHeader(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	rts := setup(ctx, t, nil, nil, nil, 4)
+	peer := types.NodeID(genPeerIDs(1)[0])
+	go func() {
+		select {
+		case <-rts.blockOutCh:
+			sendMsgToChan(ctx, rts.blockInCh, newLBMessage(peer, &tmproto.LightBlock{}))
+		case <-ctx.Done():
+		}
+	}()
+
+	lb, err := rts.reactor.LightBlock(ctx, 2, peer)
+	require.NoError(t, err)
+	require.NotNil(t, lb)
+	require.Nil(t, lb.SignedHeader)
+}
