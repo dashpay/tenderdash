@@ -299,11 +299,6 @@ func (h *Handshaker) Handshake(ctx context.Context, appClient abciclient.Client)
 		"protocol-version", res.AppVersion,
 	)
 
-	// Only set the version if there is no existing state.
-	if h.initialState.LastBlockHeight == 0 {
-		h.initialState.Version.Consensus.App = res.AppVersion
-	}
-
 	// Replay blocks up to the latest in the blockstore.
 	_, err = h.replayer.Replay(ctx, h.initialState, appHash, blockHeight)
 	if err != nil {

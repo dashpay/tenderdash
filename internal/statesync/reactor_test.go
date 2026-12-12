@@ -710,6 +710,11 @@ func TestReactor_StateProviderP2P(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, commit.BlockID, state.LastBlockID)
 
+	appVersion, err := rts.reactor.stateProvider.AppVersion(actx, 5)
+	require.NoError(t, err)
+	require.Equal(t, chain[6].Version.App, appVersion)
+	require.EqualValues(t, testAppVersion, appVersion)
+
 	added, err := rts.reactor.getSyncer().AddSnapshot(peerA, &snapshot{
 		Height: 1, Version: 2, Hash: []byte{1, 2}, Metadata: []byte{1},
 	})

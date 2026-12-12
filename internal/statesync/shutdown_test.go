@@ -35,6 +35,7 @@ func TestSyncFullQueueTeardown(t *testing.T) {
 			provider.On("AppHash", mock.Anything, uint64(3)).Return(tmbytes.HexBytes{1}, nil)
 			provider.On("State", mock.Anything, uint64(3)).Return(sm.State{}, nil)
 			provider.On("Commit", mock.Anything, uint64(3)).Return(&types.Commit{}, nil)
+			provider.On("AppVersion", mock.Anything, uint64(3)).Return(uint64(0), nil)
 			conn := clientmocks.NewClient(t)
 			conn.On("OfferSnapshot", mock.Anything, mock.Anything).Return(&abci.ResponseOfferSnapshot{
 				Result: abci.ResponseOfferSnapshot_ACCEPT,

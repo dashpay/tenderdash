@@ -945,13 +945,8 @@ func genFilePV(dir string) (types.PrivValidator, error) {
 	return privVal, nil
 }
 
-func (g *consensusNetGen) newApp(logger log.Logger, state *sm.State, confName string) (abci.Application, func() error) {
+func (g *consensusNetGen) newApp(logger log.Logger, confName string) (abci.Application, func() error) {
 	app := g.appFunc(logger, filepath.Join(g.cfg.DBDir(), confName))
-	switch app.(type) {
-	// simulate handshake, receive app version. If don't do this, replay test will fail
-	case *kvstore.Application:
-		state.Version.Consensus.App = kvstore.ProtocolVersion
-	}
 	return app, func() error {
 		if appCloser, ok := app.(io.Closer); ok {
 			_ = appCloser.Close()
@@ -1023,7 +1018,7 @@ func (g *consensusNetGen) generate(ctx context.Context, t *testing.T) ([]*State,
 			state.Validators.HasPublicKeys = false
 		}
 		var closeFunc func() error
-		apps[i], closeFunc = g.newApp(logger, &state, confName)
+		apps[i], closeFunc = g.newApp(logger, confName)
 		t.Cleanup(func() { _ = closeFunc() })
 
 		vals := types.TM2PB.ValidatorUpdates(state.Validators)

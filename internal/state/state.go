@@ -25,39 +25,34 @@ import (
 //-----------------------------------------------------------------------------
 
 type Version struct {
-	Consensus version.Consensus ` json:"consensus"`
-	Software  string            ` json:"software"`
+	Consensus ConsensusVersion ` json:"consensus"`
+	Software  string           ` json:"software"`
 }
 
-// InitStateVersion sets the Consensus.Block and Software versions,
-// but leaves the Consensus.App version blank.
-// The Consensus.App version will be set during the Handshake, once
-// we hear from the app what protocol version it is running.
+// ConsensusVersion is the block protocol version of the state. The application
+// version is not part of the state: block headers carry it.
+type ConsensusVersion struct {
+	Block uint64 `json:"block,string"`
+}
+
+// InitStateVersion sets the Consensus.Block and Software versions.
 var InitStateVersion = Version{
-	Consensus: version.Consensus{
-		Block: version.BlockProtocol,
-		App:   0,
-	},
-	Software: version.TMCoreSemVer,
+	Consensus: ConsensusVersion{Block: version.BlockProtocol},
+	Software:  version.TMCoreSemVer,
 }
 
 func (v *Version) ToProto() tmstate.Version {
 	return tmstate.Version{
-		Consensus: tmversion.Consensus{
-			Block: v.Consensus.Block,
-			App:   v.Consensus.App,
-		},
-		Software: v.Software,
+		Consensus: tmversion.Consensus{Block: v.Consensus.Block},
+		Software:  v.Software,
 	}
 }
 
+// VersionFromProto ignores the application version that older releases stored.
 func VersionFromProto(v tmstate.Version) Version {
 	return Version{
-		Consensus: version.Consensus{
-			Block: v.Consensus.Block,
-			App:   v.Consensus.App,
-		},
-		Software: v.Software,
+		Consensus: ConsensusVersion{Block: v.Consensus.Block},
+		Software:  v.Software,
 	}
 }
 
@@ -296,7 +291,7 @@ func (state State) MakeBlock(
 	validatorsHash := state.Validators.Hash()
 	consensusParamsHash := state.ConsensusParams.HashConsensusParams()
 	block.Header.Populate(
-		state.Version.Consensus,
+		version.Consensus{Block: state.Version.Consensus.Block},
 		state.ChainID,
 		blockTime,
 		state.LastBlockID,

@@ -30,7 +30,6 @@ func TestRollback(t *testing.T) {
 	newParams.Block.MaxBytes = 1000
 	nextState := initialState.Copy()
 	nextState.LastBlockHeight = nextHeight
-	nextState.Version.Consensus.App = 11
 	nextState.LastBlockID = factory.MakeBlockID()
 	nextState.LastAppHash = factory.RandomHash()
 	nextState.LastValidators = initialState.Validators
@@ -44,8 +43,6 @@ func TestRollback(t *testing.T) {
 	block := &types.BlockMeta{
 		BlockID: initialState.LastBlockID,
 		Header: types.Header{
-			// The rolled-back state's app version comes from this header.
-			Version:            version.Consensus{Block: version.BlockProtocol, App: initialState.Version.Consensus.App},
 			Height:             initialState.LastBlockHeight,
 			AppHash:            factory.RandomHash(),
 			LastBlockID:        factory.MakeBlockID(),
@@ -58,7 +55,6 @@ func TestRollback(t *testing.T) {
 	nextBlock := &types.BlockMeta{
 		BlockID: initialState.LastBlockID,
 		Header: types.Header{
-			Version:           version.Consensus{Block: version.BlockProtocol, App: 11},
 			Height:            nextState.LastBlockHeight,
 			AppHash:           initialState.LastAppHash,
 			LastBlockID:       block.BlockID,
@@ -128,11 +124,8 @@ func setupStateStore(t *testing.T, height int64) state.Store {
 
 	initialState := state.State{
 		Version: state.Version{
-			Consensus: version.Consensus{
-				Block: version.BlockProtocol,
-				App:   10,
-			},
-			Software: version.TMCoreSemVer,
+			Consensus: state.ConsensusVersion{Block: version.BlockProtocol},
+			Software:  version.TMCoreSemVer,
 		},
 		ChainID:                          factory.DefaultTestChainID,
 		InitialHeight:                    10,

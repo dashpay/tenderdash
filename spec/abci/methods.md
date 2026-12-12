@@ -56,14 +56,14 @@ which returns when the Flush response comes back.
 * Return information about the application state.
 * Used to sync Tenderdash with the application during a handshake
 that happens on startup.
-* During the startup handshake, `app_version` initializes the local state's
-  application version only if no block has been committed yet. It also supplies
-  this node's advertised version, used as `Header.ProposedAppVersion` when the
-  node proposes a block. Another proposer may advertise a different version.
+* During the startup handshake, `app_version` supplies this node's advertised
+  version: `NodeInfo.ProtocolVersion.App`, and `Header.ProposedAppVersion` when
+  the node proposes a block. Another proposer may advertise a different version.
+  Node state does not record an application version.
 * `Header.Version.App` is the version used for the proposed block's execution.
-  A nonzero `ResponsePrepareProposal.app_version` overrides its inherited value.
-  Changing `Info.app_version` on an existing chain does not by itself change
-  the committed execution version.
+  It is taken only from `ResponsePrepareProposal.app_version`, which must be
+  nonzero. Changing `Info.app_version` on an existing chain does not by itself
+  change the committed execution version.
 * `last_block_app_hash` and `last_block_height` describe the state persisted by
   `FinalizeBlock`; there is no ABCI `Commit` method. See
   [ABCI handshake](../consensus/consensus-recovery.md#start-up-abci-handshake)
@@ -298,9 +298,9 @@ will not do this unless instructed by the application.
 * After `COMPLETE_SNAPSHOT`, Tenderdash calls `Info` and checks
   `last_block_app_hash` against the light-client-verified hash,
   `last_block_height` against the snapshot height, and `app_version` against the
-  version in the reconstructed consensus state. Failed verification prevents
-  successful state sync. The node can then catch up through block sync or enter
-  consensus.
+  light-client-verified `Header.Version.App` of the block after the snapshot.
+  Failed verification prevents successful state sync. The node can then catch
+  up through block sync or enter consensus.
 * If Tenderdash is unable to retrieve the next chunk after some time (e.g. because no suitable
 peers are available), it will reject the snapshot and try a different one via `OfferSnapshot`.
 The application should be prepared to reset and accept it or abort as appropriate.

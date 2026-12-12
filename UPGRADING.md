@@ -11,8 +11,14 @@ removed and reserved; `types.VersionParams.AppVersion` is gone.
 
 - Applications must stop setting it. Older applications that still send it are
   not rejected: protobuf decoding drops the field.
-- The application version in node state follows the committed block header,
-  which `ResponsePrepareProposal.app_version` sets.
+- Node state records no application version. `Header.Version.App` comes only
+  from `ResponsePrepareProposal.app_version`, which must be nonzero, and
+  `RequestPrepareProposal.version.app` is always 0.
+- `NodeInfo.protocol_version.app` (`/status` `node_info`) is the
+  `ResponseInfo.app_version` returned at the startup handshake, also after a
+  restart, which for Dash Platform is the version it wants to run, not the one
+  in force. The application version in force is `sync_info.latest_app_version`
+  in `/status`, the header version of the latest block. Seed nodes report 0.
 - `RequestInitChain` carries no application version. The application must
   determine its initial protocol version itself, for example per network or
   from the genesis `app_state`. Dash Platform must do so before upgrading.

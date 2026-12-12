@@ -444,7 +444,8 @@ func makeSeedNodeInfo(
 		ProtocolVersion: types.ProtocolVersion{
 			P2P:   version.P2PProtocol, // global
 			Block: state.Version.Consensus.Block,
-			App:   state.Version.Consensus.App,
+			// A seed runs no application.
+			App: 0,
 		},
 		NodeID:   nodeKey.ID,
 		Network:  genDoc.ChainID,
