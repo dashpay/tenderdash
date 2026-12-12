@@ -154,7 +154,7 @@ func applyParams(ctx context.Context, t *testing.T, txmp *TxMempool, height int6
 func requireNoTrace(t *testing.T, txmp *TxMempool, tx types.Tx) {
 	t.Helper()
 	assert.False(t, txmp.cache.Has(tx), "the cache keeps a trace")
-	assert.Nil(t, txmp.GetTxByHash(tx.Key()), "the mempool holds the pair")
+	assert.Nil(t, heldTx(txmp, tx.Key()), "the mempool holds the pair")
 }
 
 func TestTxMempool_WitnessForbidden(t *testing.T) {
@@ -415,8 +415,8 @@ func TestTxMempool_CacheClearAtActivation(t *testing.T) {
 	applyParams(ctx, t, txmp, 2, segwitParams(1000), false)
 
 	assert.False(t, txmp.cache.Has(plain), "the cache is cleared")
-	assert.Equal(t, plain, txmp.GetTxByHash(plain.Key()))
-	assert.Nil(t, txmp.GetTxByHash(marked.Key()), "an envelope without witness is removed")
+	assert.Equal(t, plain, heldTx(txmp, plain.Key()))
+	assert.Nil(t, heldTx(txmp, marked.Key()), "an envelope without witness is removed")
 	assert.Equal(t, int64(len(plain)), txmp.SizeBytes())
 
 	_, err = submitPair(ctx, txmp, plain, nil)
@@ -478,7 +478,7 @@ func TestTxMempool_LowerLimitRemovesPairs(t *testing.T) {
 
 	applyParams(ctx, t, txmp, 1, segwitParams(types.WitnessEntrySize(large)-1), false)
 
-	assert.Equal(t, smallTx, txmp.GetTxByHash(smallTx.Key()))
+	assert.Equal(t, smallTx, heldTx(txmp, smallTx.Key()))
 	assert.True(t, txmp.cache.Has(smallTx))
 	requireNoTrace(t, txmp, largeTx)
 	assert.Equal(t, int64(len(smallTx)+len(small)), txmp.SizeBytes())

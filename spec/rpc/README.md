@@ -37,6 +37,7 @@ This file defines the JSON-RPC spec of Tenderdash. This is meant to be implement
 | [UnconfirmedTxs](#unconfirmedtxs) | ✅ |
 | [NumUnconfirmedTxs](#numunconfirmedtxs) | ✅ |
 | [Tx](#tx) | ✅ |
+| [BlockWitness](#blockwitness) | ✅ |
 | [BroadCastTxSync](#broadcasttxsync) | ✅ |
 | [BroadCastTxAsync](#broadcasttxasync) | ✅ |
 | [ABCIInfo](#abciinfo) | ✅ |
@@ -88,6 +89,11 @@ curl -X POST https://localhost:26657 -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\
 ### Status
 
 Get Tenderdash status including node info, pubkey, latest block hash, app hash, block height and time.
+
+Once [segregated witness](https://github.com/dashpay/tenderdash/blob/2a7f462e51780a4a37c3d1e7f996d946d78c280a/spec/core/segregated-witness.md) is in force at the
+latest block, `sync_info` also reports `witness_base` and `validated_base`,
+the [witness base and validated base](https://github.com/dashpay/tenderdash/blob/2a7f462e51780a4a37c3d1e7f996d946d78c280a/spec/core/segregated-witness.md#storage-and-pruning)
+of the node. Both are absent before, and when the node stores no full block.
 
 #### Parameters
 
@@ -394,6 +400,11 @@ curl -X POST https://localhost:26657 -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\
 ### Block
 
 Get block at a specified height.
+
+A block with a witness sidecar carries `witness_part_set_header`, without the
+witnesses. Before segregated witness is in force at the block's height, the
+field is never returned. The same applies to `block_by_hash` and
+`block_search`.
 
 #### Parameters
 
@@ -1009,6 +1020,11 @@ curl -X POST https://localhost:26657 -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\
 
 Get a list of unconfirmed transactions.
 
+When a listed transaction has a witness, the result includes `witnesses`: the
+witness of each transaction of `txs`, at the same index, base-64 encoded, and
+an empty string for a transaction without one. `unconfirmed_tx` returns the
+`witness` of its transaction.
+
 #### Parameters
 
 - `limit (integer)` The amount of txs to respond with.
@@ -1082,6 +1098,22 @@ curl -X POST https://localhost:26657 -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\
 
 ### Tx
 
+Get a committed transaction.
+
+For a transaction committed with a witness, the result includes `witness`,
+read from the stored sidecar of its block. When the node does not hold that
+sidecar (omitted in sync, pruned, or deleted with its block), the result has
+`"witness_not_held": true` instead. A transaction without a witness has neither
+field. For a pruned block whose consensus parameters are pruned too, the node
+cannot tell whether segregated witness was in force: once it is in force at the
+node's earliest block, a transaction that starts with the envelope marker is
+answered as not held. The witness is not authenticated by the node, and `prove` covers only
+the transaction: check the witness against the witness hash of the envelope.
+When the transaction's block has been pruned while the index entry survives,
+`prove=false` still returns the indexed transaction (with `"witness_not_held": true`
+if applicable), while `prove=true` returns an error because the block is no
+longer stored to construct an inclusion proof.
+
 #### Parameters
 
 - `hash (string)`: The hash of the transaction
@@ -1124,6 +1156,46 @@ curl -X POST https://localhost:26657 -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\
       ]
     },
     "tx": "5wHwYl3uCkaoo2GaChQmSIu8hxpJxLcCuIi8fiHN4TMwrRIU/Af1cEG7Rcs/6LjTl7YjRSymJfYaFAoFdWF0b20SCzE0OTk5OTk1MDAwEhMKDQoFdWF0b20SBDUwMDAQwJoMGmoKJuta6YchAwswBShaB1wkZBctLIhYqBC3JrAI28XGzxP+rVEticGEEkAc+khTkKL9CDE47aDvjEHvUNt+izJfT4KVF2v2JkC+bmlH9K08q3PqHeMI9Z5up+XMusnTqlP985KF+SI5J3ZOIhhNYWRlIGJ5IENpcmNsZSB3aXRoIGxvdmU="
+  }
+}
+```
+
+### BlockWitness
+
+Get the witness sidecar of a block: the encoded `WitnessData` it was committed
+with, base-64 encoded. The result has no `sidecar` when the block has none,
+which includes every block before segregated witness is in force at its
+height. A node that does not hold the sidecar of a block that has one, or does
+not hold the block, below its earliest block, answers with the error -32009,
+"Witness not held".
+
+#### Parameters
+
+- `height (integer)`: height of the block (must be >= 1; explicit `0` or negative values return error `-32600`). If omitted, the latest height is used.
+
+#### Request
+
+##### HTTP
+
+```sh
+curl http://127.0.0.1:26657/block_witness?height=1000
+```
+
+##### JSONRPC
+
+```sh
+curl -X POST https://localhost:26657 -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"block_witness\",\"params\":{\"height\":\"1000\"}}"
+```
+
+#### Response
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 0,
+  "result": {
+    "height": "1000",
+    "sidecar": "CgAKB3dpdG5lc3M="
   }
 }
 ```

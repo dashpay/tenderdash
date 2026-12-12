@@ -108,7 +108,7 @@ func TestUnconfirmedTxsShrinkingMempool(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			mp := mempoolmocks.NewMempool(t)
 			mp.On("Size").Return(tc.size)
-			mp.On("ReapMaxTxs", perPage*page).Return(makeTxs(tc.reaped))
+			mp.On("ReapMaxTxsWithWitnesses", perPage*page).Return(makeTxs(tc.reaped), make([][]byte, tc.reaped))
 			mp.On("SizeBytes").Return(int64(0))
 
 			env := &Environment{Mempool: mp}

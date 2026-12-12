@@ -1,0 +1,203 @@
+{
+  "block": {
+    "block_id": {
+      "hash": "23C321E960AD48AF402271803C76E4E4C287308333378B9707BF5C139C2F2C6F",
+      "parts": {
+        "total": 1,
+        "hash": "E55252C3416E1E3F7E48743EC6004893533F58E1B4CB459F1F3E47BF00B04C70"
+      },
+      "state_id": "9C9069BE3E134A422C8BA73ADA72FB72C992572940AD3E321DF8A93ADAFB99D0"
+    },
+    "block": {
+      "header": {
+        "version": {
+          "block": "14",
+          "app": "1"
+        },
+        "chain_id": "rpc-vector",
+        "height": "1",
+        "core_chain_locked_height": 7,
+        "time": "2026-12-09T00:00:01Z",
+        "last_block_id": {
+          "hash": "1111111111111111111111111111111111111111111111111111111111111111",
+          "parts": {
+            "total": 1,
+            "hash": "1212121212121212121212121212121212121212121212121212121212121212"
+          },
+          "state_id": "1313131313131313131313131313131313131313131313131313131313131313"
+        },
+        "last_commit_hash": "170E657228B2CC5450ABFEF68CD48630F24CCC74AA82C62C777DD3F49A286412",
+        "data_hash": "46145941C06356FF5F5DB6B59255CFCBC8513620982962FDF71F76CB1AD4C77B",
+        "validators_hash": "2121212121212121212121212121212121212121212121212121212121212121",
+        "next_validators_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+        "consensus_hash": "2323232323232323232323232323232323232323232323232323232323232323",
+        "next_consensus_hash": "2424242424242424242424242424242424242424242424242424242424242424",
+        "app_hash": "2525252525252525252525252525252525252525252525252525252525252525",
+        "results_hash": "2626262626262626262626262626262626262626262626262626262626262626",
+        "evidence_hash": "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855",
+        "proposer_pro_tx_hash": "2727272727272727272727272727272727272727272727272727272727272727",
+        "proposed_protocol_version": 0
+      },
+      "data": {
+        "txs": [
+          "cGxhaW4tMQ==",
+          "/wFaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpa"
+        ]
+      },
+      "core_chain_lock": null,
+      "evidence": [],
+      "last_commit": {
+        "height": 0,
+        "round": 0,
+        "block_id": {
+          "hash": "1111111111111111111111111111111111111111111111111111111111111111",
+          "parts": {
+            "total": 1,
+            "hash": "1212121212121212121212121212121212121212121212121212121212121212"
+          },
+          "state_id": "1313131313131313131313131313131313131313131313131313131313131313"
+        },
+        "quorum_hash": "4141414141414141414141414141414141414141414141414141414141414141",
+        "threshold_block_signature": "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJC",
+        "threshold_vote_extensions": null
+      }
+    }
+  },
+  "block_by_hash": {
+    "block_id": {
+      "hash": "23C321E960AD48AF402271803C76E4E4C287308333378B9707BF5C139C2F2C6F",
+      "parts": {
+        "total": 1,
+        "hash": "E55252C3416E1E3F7E48743EC6004893533F58E1B4CB459F1F3E47BF00B04C70"
+      },
+      "state_id": "9C9069BE3E134A422C8BA73ADA72FB72C992572940AD3E321DF8A93ADAFB99D0"
+    },
+    "block": {
+      "header": {
+        "version": {
+          "block": "14",
+          "app": "1"
+        },
+        "chain_id": "rpc-vector",
+        "height": "1",
+        "core_chain_locked_height": 7,
+        "time": "2026-12-09T00:00:01Z",
+        "last_block_id": {
+          "hash": "1111111111111111111111111111111111111111111111111111111111111111",
+          "parts": {
+            "total": 1,
+            "hash": "1212121212121212121212121212121212121212121212121212121212121212"
+          },
+          "state_id": "1313131313131313131313131313131313131313131313131313131313131313"
+        },
+        "last_commit_hash": "170E657228B2CC5450ABFEF68CD48630F24CCC74AA82C62C777DD3F49A286412",
+        "data_hash": "46145941C06356FF5F5DB6B59255CFCBC8513620982962FDF71F76CB1AD4C77B",
+        "validators_hash": "2121212121212121212121212121212121212121212121212121212121212121",
+        "next_validators_hash": "2222222222222222222222222222222222222222222222222222222222222222",
+        "consensus_hash": "2323232323232323232323232323232323232323232323232323232323232323",
+        "next_consensus_hash": "2424242424242424242424242424242424242424242424242424242424242424",
+        "app_hash": "2525252525252525252525252525252525252525252525252525252525252525",
+        "results_hash": "2626262626262626262626262626262626262626262626262626262626262626",
+        "evidence_hash": "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855",
+        "proposer_pro_tx_hash": "2727272727272727272727272727272727272727272727272727272727272727",
+        "proposed_protocol_version": 0
+      },
+      "data": {
+        "txs": [
+          "cGxhaW4tMQ==",
+          "/wFaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpa"
+        ]
+      },
+      "core_chain_lock": null,
+      "evidence": [],
+      "last_commit": {
+        "height": 0,
+        "round": 0,
+        "block_id": {
+          "hash": "1111111111111111111111111111111111111111111111111111111111111111",
+          "parts": {
+            "total": 1,
+            "hash": "1212121212121212121212121212121212121212121212121212121212121212"
+          },
+          "state_id": "1313131313131313131313131313131313131313131313131313131313131313"
+        },
+        "quorum_hash": "4141414141414141414141414141414141414141414141414141414141414141",
+        "threshold_block_signature": "QkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJCQkJC",
+        "threshold_vote_extensions": null
+      }
+    }
+  },
+  "status_sync_info": {
+    "latest_block_hash": "B92AD0328F1A20CA90E839F3DB7F9FA4A228582D16EE4D87607F3B57F8D723A1",
+    "latest_app_hash": "2525252525252525252525252525252525252525252525252525252525252525",
+    "latest_block_height": "2",
+    "latest_block_time": "2026-12-09T00:00:02Z",
+    "latest_app_version": "1",
+    "earliest_block_hash": "23C321E960AD48AF402271803C76E4E4C287308333378B9707BF5C139C2F2C6F",
+    "earliest_app_hash": "2525252525252525252525252525252525252525252525252525252525252525",
+    "earliest_block_height": "1",
+    "earliest_block_time": "2026-12-09T00:00:01Z",
+    "max_peer_block_height": "0",
+    "catching_up": true,
+    "total_synced_time": "0",
+    "remaining_time": "0",
+    "total_snapshots": "0",
+    "chunk_process_avg_time": "0",
+    "snapshot_height": "0",
+    "snapshot_chunks_count": "0",
+    "backfilled_blocks": "0",
+    "backfill_blocks_total": "0"
+  },
+  "tx": {
+    "hash": "63E6A7772B3D3D222CB1BEE2E71E1BC0F87C13D7E161DA108B2435525E12FCC6",
+    "height": "1",
+    "index": 0,
+    "tx_result": {
+      "data": "b2s="
+    },
+    "tx": "cGxhaW4tMQ==",
+    "proof": {
+      "root_hash": "",
+      "data": null,
+      "proof": {
+        "total": "0",
+        "index": "0",
+        "leaf_hash": null,
+        "aunts": null
+      }
+    }
+  },
+  "tx_marker_prove": {
+    "hash": "046801EF18E9EA6978242B0C52EFD5651C5FB1E92373B9A1C208C2D211A28CAD",
+    "height": "1",
+    "index": 1,
+    "tx_result": {
+      "data": "b2s="
+    },
+    "tx": "/wFaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpa",
+    "proof": {
+      "root_hash": "46145941C06356FF5F5DB6B59255CFCBC8513620982962FDF71F76CB1AD4C77B",
+      "data": "/wFaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpa",
+      "proof": {
+        "total": "2",
+        "index": "1",
+        "leaf_hash": "5a38gM1JU6Xp2IkyAuFeWNpsAIfblNgca85/qLv/2+4=",
+        "aunts": [
+          "vKDHcaNEIEWtU3IXbe+TpShj65PNTj4Jh4YA1EFJ3Mo="
+        ]
+      }
+    }
+  },
+  "unconfirmed_tx_marker": {
+    "tx": "/wFaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpa"
+  },
+  "unconfirmed_txs": {
+    "n_txs": "2",
+    "total": "2",
+    "total_bytes": "49",
+    "txs": [
+      "cGVuZGluZw==",
+      "/wFaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpaWlpa"
+    ]
+  }
+}

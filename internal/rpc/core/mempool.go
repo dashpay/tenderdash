@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"slices"
 	"time"
 
 	abci "github.com/dashpay/tenderdash/abci/types"
@@ -240,9 +241,10 @@ func (env *Environment) UnconfirmedTxs(_ctx context.Context, req *coretypes.Requ
 	}
 
 	skipCount := validateSkipCount(page, perPage)
-	txs := env.Mempool.ReapMaxTxs(skipCount + tmmath.MinInt(perPage, totalCount-skipCount))
-	// The mempool may shrink between Size() and ReapMaxTxs, so the reaped slice
-	// can be shorter than skipCount; clamp to keep the slice bound in range.
+	txs, witnesses := env.Mempool.ReapMaxTxsWithWitnesses(skipCount + tmmath.MinInt(perPage, totalCount-skipCount))
+	// The mempool may shrink between Size() and ReapMaxTxsWithWitnesses, so the
+	// reaped slice can be shorter than skipCount; clamp to keep the slice bound
+	// in range.
 	if skipCount > len(txs) {
 		skipCount = len(txs)
 	}
@@ -253,7 +255,24 @@ func (env *Environment) UnconfirmedTxs(_ctx context.Context, req *coretypes.Requ
 		Total:      totalCount,
 		TotalBytes: env.Mempool.SizeBytes(),
 		Txs:        result,
+		Witnesses:  listedWitnesses(witnesses[skipCount:]),
 	}, nil
+}
+
+// listedWitnesses returns witnesses with every empty entry non-nil, so that it
+// is listed as empty, or nil if every entry is empty.
+func listedWitnesses(witnesses [][]byte) [][]byte {
+	if !slices.ContainsFunc(witnesses, func(w []byte) bool { return len(w) > 0 }) {
+		return nil
+	}
+	listed := make([][]byte, len(witnesses))
+	for i, w := range witnesses {
+		if w == nil {
+			w = []byte{}
+		}
+		listed[i] = w
+	}
+	return listed
 }
 
 // return single unconfirmed transaction, matching req.TxHash
@@ -262,12 +281,12 @@ func (env *Environment) UnconfirmedTx(_ctx context.Context, req *coretypes.Reque
 		return nil, fmt.Errorf("you must provide a valid %d-byte transaction hash in hash= argument", crypto.HashSize)
 	}
 
-	tx := env.Mempool.GetTxByHash(types.TxKey(req.TxHash))
+	tx, witness := env.Mempool.GetTxWithWitnessByHash(types.TxKey(req.TxHash))
 	if tx == nil {
 		return nil, fmt.Errorf("transaction %X not found", req.TxHash)
 	}
 
-	return &coretypes.ResultUnconfirmedTx{Tx: tx}, nil
+	return &coretypes.ResultUnconfirmedTx{Tx: tx, Witness: witness}, nil
 }
 
 // NumUnconfirmedTxs gets number of unconfirmed transactions.

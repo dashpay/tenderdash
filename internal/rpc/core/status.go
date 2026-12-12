@@ -91,6 +91,15 @@ func (env *Environment) Status(ctx context.Context) (*coretypes.ResultStatus, er
 		result.SyncInfo.RemainingTime = env.BlockSyncReactor.GetRemainingSyncTime()
 	}
 
+	if latestHeight != 0 && env.witnessesInForce(latestHeight) {
+		if ws, ok := env.BlockStore.(witnessBasesAtStore); ok {
+			result.SyncInfo.WitnessBase, result.SyncInfo.ValidatedBase, _ = ws.WitnessBasesAt(latestHeight)
+		} else if ws, ok := env.BlockStore.(witnessStore); ok {
+			result.SyncInfo.WitnessBase, _ = ws.WitnessBase()
+			result.SyncInfo.ValidatedBase, _ = ws.ValidatedBase()
+		}
+	}
+
 	if env.StateSyncMetricer != nil {
 		result.SyncInfo.TotalSnapshots = env.StateSyncMetricer.TotalSnapshots()
 		result.SyncInfo.ChunkProcessAvgTime = env.StateSyncMetricer.ChunkProcessAvgTime()

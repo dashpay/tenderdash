@@ -91,6 +91,7 @@ func TestRPCRequestMakeErrorMapsCodes(t *testing.T) {
 		{"witness too large", fmt.Errorf("%w", types.ErrWitnessTooLarge{Max: 1, Actual: 2}), CodeTxTooLarge},
 		{"tx malformed", fmt.Errorf("%w: envelope without witness", types.ErrMalformedWitnessPair), CodeTxMalformed},
 		{"witnesses forbidden", fmt.Errorf("%w", types.ErrWitnessesForbidden), CodeWitnessesForbidden},
+		{"witness not held", fmt.Errorf("height 3: %w", coretypes.ErrWitnessNotHeld), CodeWitnessNotHeld},
 		{"mempool full", types.ErrMempoolIsFull{}, CodeMempoolIsFull},
 		{"deadline exceeded", context.DeadlineExceeded, CodeTimeout},
 		{"too many requests sentinel", coretypes.ErrTooManyRequests, CodeTooManyRequests},
@@ -128,6 +129,7 @@ func TestRPCRequestMakeErrorWitnessRefusals(t *testing.T) {
 	}{
 		{types.ErrMalformedWitnessPair, -32007, "Tx malformed"},
 		{types.ErrWitnessesForbidden, -32008, "Witnesses forbidden"},
+		{coretypes.ErrWitnessNotHeld, -32009, "Witness not held"},
 	}
 	for _, tc := range testCases {
 		resp := RPCRequest{id: json.RawMessage(`"1"`)}.MakeError(tc.err)

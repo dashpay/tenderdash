@@ -43,6 +43,7 @@ const (
 	CodeTxAlreadyCommitted               ErrorCode = -32006
 	CodeTxMalformed                      ErrorCode = -32007
 	CodeWitnessesForbidden               ErrorCode = -32008
+	CodeWitnessNotHeld                   ErrorCode = -32009
 )
 
 var errorCodeString = map[ErrorCode]string{
@@ -60,6 +61,7 @@ var errorCodeString = map[ErrorCode]string{
 	CodeTxAlreadyCommitted:               "Tx already committed",
 	CodeTxMalformed:                      "Tx malformed",
 	CodeWitnessesForbidden:               "Witnesses forbidden",
+	CodeWitnessNotHeld:                   "Witness not held",
 }
 
 //----------------------------------------
@@ -196,6 +198,8 @@ func rpcErrorCodeFor(err error) ErrorCode {
 		return CodeTxMalformed
 	case errors.Is(err, types.ErrWitnessesForbidden):
 		return CodeWitnessesForbidden
+	case errors.Is(err, coretypes.ErrWitnessNotHeld):
+		return CodeWitnessNotHeld
 	case isErrTxTooLarge(err):
 		return CodeTxTooLarge
 	case isErrMempoolFull(err):
