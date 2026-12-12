@@ -127,7 +127,7 @@ func (suite *PrevoterTestSuite) TestDo() {
 			}
 			if tc.mockProcessProposal {
 				suite.mockExecutor.
-					On("ProcessProposal", ctx, mock.Anything, int32(0), mock.Anything, true, types.VerifiedCommit{}).
+					On("ProcessProposal", ctx, mock.Anything, mock.Anything, int32(0), mock.Anything, true, types.VerifiedCommit{}).
 					Once().
 					Return(currState, tc.ppErr)
 			}
@@ -160,7 +160,7 @@ func (suite *PrevoterTestSuite) TestDoPanicsOnProcessProposalFailure() {
 	validStateData := suite.makeValidStateData()
 	stateData := StateData{state: validStateData.state, RoundState: validStateData.RoundState}
 	suite.mockExecutor.
-		On("ProcessProposal", ctx, mock.Anything, int32(0), mock.Anything, true, types.VerifiedCommit{}).
+		On("ProcessProposal", ctx, mock.Anything, mock.Anything, int32(0), mock.Anything, true, types.VerifiedCommit{}).
 		Once().
 		Return(sm.CurrentRoundState{}, errors.New("ProcessProposal abci method: client has stopped"))
 	suite.PanicsWithValue("process proposal: ProcessProposal abci method: client has stopped", func() {
@@ -260,7 +260,7 @@ func (suite *PrevoterTestSuite) TestDoProposerProTxHash() {
 			}
 			rejectBeforeProcess := tc.wrong && tc.polRound == -1
 			if !rejectBeforeProcess {
-				suite.mockExecutor.On("ProcessProposal", mock.Anything, mock.Anything, tc.round,
+				suite.mockExecutor.On("ProcessProposal", mock.Anything, mock.Anything, mock.Anything, tc.round,
 					mock.Anything, true, types.VerifiedCommit{}).Once().Return(sm.CurrentRoundState{}, nil)
 				suite.mockExecutor.On("ValidateBlockWithRoundState", mock.Anything, mock.Anything,
 					mock.Anything, mock.Anything, mock.Anything).Once().Return(nil)

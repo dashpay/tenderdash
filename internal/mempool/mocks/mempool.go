@@ -379,22 +379,33 @@ func (_c *Mempool_Lock_Call) RunAndReturn(run func()) *Mempool_Lock_Call {
 }
 
 // ReapMaxBytesMaxGas provides a mock function for the type Mempool
-func (_mock *Mempool) ReapMaxBytesMaxGas(maxBytes int64, maxGas int64) types.Txs {
-	ret := _mock.Called(maxBytes, maxGas)
+func (_mock *Mempool) ReapMaxBytesMaxGas(maxBytes int64, maxGas int64, maxWitnessBytes int64) (types.Txs, types.WitnessData) {
+	ret := _mock.Called(maxBytes, maxGas, maxWitnessBytes)
 
 	if len(ret) == 0 {
 		panic("no return value specified for ReapMaxBytesMaxGas")
 	}
 
 	var r0 types.Txs
-	if returnFunc, ok := ret.Get(0).(func(int64, int64) types.Txs); ok {
-		r0 = returnFunc(maxBytes, maxGas)
+	var r1 types.WitnessData
+	if returnFunc, ok := ret.Get(0).(func(int64, int64, int64) (types.Txs, types.WitnessData)); ok {
+		return returnFunc(maxBytes, maxGas, maxWitnessBytes)
+	}
+	if returnFunc, ok := ret.Get(0).(func(int64, int64, int64) types.Txs); ok {
+		r0 = returnFunc(maxBytes, maxGas, maxWitnessBytes)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(types.Txs)
 		}
 	}
-	return r0
+	if returnFunc, ok := ret.Get(1).(func(int64, int64, int64) types.WitnessData); ok {
+		r1 = returnFunc(maxBytes, maxGas, maxWitnessBytes)
+	} else {
+		if ret.Get(1) != nil {
+			r1 = ret.Get(1).(types.WitnessData)
+		}
+	}
+	return r0, r1
 }
 
 // Mempool_ReapMaxBytesMaxGas_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ReapMaxBytesMaxGas'
@@ -405,11 +416,12 @@ type Mempool_ReapMaxBytesMaxGas_Call struct {
 // ReapMaxBytesMaxGas is a helper method to define mock.On call
 //   - maxBytes int64
 //   - maxGas int64
-func (_e *Mempool_Expecter) ReapMaxBytesMaxGas(maxBytes any, maxGas any) *Mempool_ReapMaxBytesMaxGas_Call {
-	return &Mempool_ReapMaxBytesMaxGas_Call{Call: _e.mock.On("ReapMaxBytesMaxGas", maxBytes, maxGas)}
+//   - maxWitnessBytes int64
+func (_e *Mempool_Expecter) ReapMaxBytesMaxGas(maxBytes any, maxGas any, maxWitnessBytes any) *Mempool_ReapMaxBytesMaxGas_Call {
+	return &Mempool_ReapMaxBytesMaxGas_Call{Call: _e.mock.On("ReapMaxBytesMaxGas", maxBytes, maxGas, maxWitnessBytes)}
 }
 
-func (_c *Mempool_ReapMaxBytesMaxGas_Call) Run(run func(maxBytes int64, maxGas int64)) *Mempool_ReapMaxBytesMaxGas_Call {
+func (_c *Mempool_ReapMaxBytesMaxGas_Call) Run(run func(maxBytes int64, maxGas int64, maxWitnessBytes int64)) *Mempool_ReapMaxBytesMaxGas_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 int64
 		if args[0] != nil {
@@ -419,20 +431,25 @@ func (_c *Mempool_ReapMaxBytesMaxGas_Call) Run(run func(maxBytes int64, maxGas i
 		if args[1] != nil {
 			arg1 = args[1].(int64)
 		}
+		var arg2 int64
+		if args[2] != nil {
+			arg2 = args[2].(int64)
+		}
 		run(
 			arg0,
 			arg1,
+			arg2,
 		)
 	})
 	return _c
 }
 
-func (_c *Mempool_ReapMaxBytesMaxGas_Call) Return(txs types.Txs) *Mempool_ReapMaxBytesMaxGas_Call {
-	_c.Call.Return(txs)
+func (_c *Mempool_ReapMaxBytesMaxGas_Call) Return(txs types.Txs, witnessData types.WitnessData) *Mempool_ReapMaxBytesMaxGas_Call {
+	_c.Call.Return(txs, witnessData)
 	return _c
 }
 
-func (_c *Mempool_ReapMaxBytesMaxGas_Call) RunAndReturn(run func(maxBytes int64, maxGas int64) types.Txs) *Mempool_ReapMaxBytesMaxGas_Call {
+func (_c *Mempool_ReapMaxBytesMaxGas_Call) RunAndReturn(run func(maxBytes int64, maxGas int64, maxWitnessBytes int64) (types.Txs, types.WitnessData)) *Mempool_ReapMaxBytesMaxGas_Call {
 	_c.Call.Return(run)
 	return _c
 }

@@ -723,3 +723,81 @@ func TestTxMempool_WitnessRulesSourceError(t *testing.T) {
 	assert.Zero(t, app.calls())
 	requireNoTrace(t, txmp, tx)
 }
+
+// Reaping stays within the witness budget, counting every reaped transaction as
+// an entry of the sidecar once one of them has a witness.
+func TestTxMempool_ReapWithinWitnessBudget(t *testing.T) {
+	w1, w2 := bytes.Repeat([]byte{1}, 100), bytes.Repeat([]byte{2}, 100)
+	plain, e1, e2 := types.Tx("plain=1"), envelope(w1, "one"), envelope(w2, "two")
+	entry := types.WitnessEntrySize(w1)
+	const emptyEntry = 2
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	txmp, _ := setupWitness(ctx, t, segwitParams(1000), true)
+	_, err := submit(ctx, txmp, plain, TxInfo{})
+	require.NoError(t, err)
+	for _, pair := range []struct {
+		tx      types.Tx
+		witness []byte
+	}{{e1, w1}, {e2, w2}} {
+		_, err := submitPair(ctx, txmp, pair.tx, pair.witness)
+		require.NoError(t, err)
+	}
+
+	testCases := []struct {
+		budget        int64
+		wantTxs       types.Txs
+		wantWitnesses types.WitnessData
+	}{
+		{-1, types.Txs{plain, e1, e2}, types.WitnessData{nil, w1, w2}},
+		{emptyEntry + 2*entry, types.Txs{plain, e1, e2}, types.WitnessData{nil, w1, w2}},
+		{emptyEntry + 2*entry - 1, types.Txs{plain, e1}, types.WitnessData{nil, w1}},
+		{emptyEntry + entry - 1, types.Txs{plain}, nil},
+		{0, types.Txs{plain}, nil},
+	}
+	for _, tc := range testCases {
+		txs, witnesses := txmp.ReapMaxBytesMaxGas(-1, -1, tc.budget)
+		assert.Equal(t, tc.wantTxs, txs, "budget %d", tc.budget)
+		assert.Equal(t, tc.wantWitnesses, witnesses, "budget %d", tc.budget)
+	}
+}
+
+// A transaction whose witness would overflow the witness budget is skipped,
+// not counted, and the reap goes on; bytes and gas still stop it.
+func TestTxMempool_ReapSkipsWitnessOverBudget(t *testing.T) {
+	const budget = 200
+	big := bytes.Repeat([]byte{1}, budget-3) // its entry alone fills the budget
+	small := bytes.Repeat([]byte{2}, 10)
+	p1, a, b, p2 := types.Tx("plain=1"), envelope(big, "a"), envelope(small, "b"), types.Tx("plain=2")
+	require.EqualValues(t, budget, types.WitnessEntrySize(big))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	txmp, _ := setupWitness(ctx, t, segwitParams(budget), true)
+	_, err := submit(ctx, txmp, p1, TxInfo{})
+	require.NoError(t, err)
+	_, err = submitPair(ctx, txmp, a, big)
+	require.NoError(t, err)
+
+	txs, witnesses := txmp.ReapMaxBytesMaxGas(-1, -1, budget)
+	assert.Equal(t, types.Txs{p1}, txs)
+	assert.Nil(t, witnesses)
+
+	_, err = submit(ctx, txmp, p2, TxInfo{})
+	require.NoError(t, err)
+	txs, witnesses = txmp.ReapMaxBytesMaxGas(-1, -1, budget)
+	assert.Equal(t, types.Txs{p1, p2}, txs, "a plain transaction after a skipped witness")
+	assert.Nil(t, witnesses)
+
+	_, err = submitPair(ctx, txmp, b, small)
+	require.NoError(t, err)
+	txs, witnesses = txmp.ReapMaxBytesMaxGas(-1, -1, budget)
+	assert.Equal(t, types.Txs{p1, p2, b}, txs, "a witness that fits after a skipped one")
+	assert.Equal(t, types.WitnessData{nil, nil, small}, witnesses)
+
+	// bytes still stop the reap, at p2, before b
+	p1Size := types.ComputeProtoSizeForTxs([]types.Tx{p1})
+	txs, _ = txmp.ReapMaxBytesMaxGas(p1Size, -1, budget)
+	assert.Equal(t, types.Txs{p1}, txs)
+}

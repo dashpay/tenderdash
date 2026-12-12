@@ -145,13 +145,17 @@ tock to `EnterNewRoundEvent{Height}`. `EnterNewRoundAction.Execute`
       (block overhead, max header, max core chain lock, the last commit's
       actual size and evidence are subtracted, and 42 bytes for the witness
       part-set header while `Block.MaxWitnessBytes > 0`; `types/block.go`);
-    - `txs = mempool.ReapMaxBytesMaxGas(maxDataBytes, Block.MaxGas)`;
+    - `txs, witnesses = mempool.ReapMaxBytesMaxGas(maxDataBytes, Block.MaxGas, maxWitnessBytes)`,
+      where `maxWitnessBytes` is `Block.MaxWitnessBytes` while witnesses are
+      allowed and 0 otherwise; the witnesses, encoded as sidecar entries, fit
+      in it;
     - `state.MakeBlock(...)` with `Time = now` (genesis time at
       `InitialHeight`), `ProposerProTxHash = own`, `ProposedAppVersion`;
     - ABCI `PrepareProposal` with `MaxTxBytes`, `Txs`, `LocalLastCommit`,
       `Misbehavior`, `Height`, `Round`, `Time`, `NextValidatorsHash`,
       `CoreChainLockedHeight = state.LastCoreChainLockedBlockHeight`,
-      `ProposerProTxHash`, `ProposedAppVersion`, `Version`, `QuorumHash`.
+      `ProposerProTxHash`, `ProposedAppVersion`, `Version`, `QuorumHash`,
+      and, from consensus version 3, `Witnesses` and `MaxWitnessBytes`.
       An error from the call **panics** the node (`blockExecutor.create`); a
       response that differs for an identical request is only logged
       (`deterministicPrepareProposalHashes`);
@@ -160,7 +164,11 @@ tock to `EnterNewRoundEvent{Height}`. `EnterNewRoundAction.Execute`
       `NextConsensusHash`, `CoreChainLock`, `AppVersion` and the
       next validator set/params are written into the header and
       `CurrentRoundState` (`RoundParamsFromPrepareProposal`,
-      `CurrentRoundState.UpdateBlock`).
+      `CurrentRoundState.UpdateBlock`);
+    - from consensus version 3, the witnesses of the included records form
+      the sidecar, whose part-set header becomes `Block.WitnessPartSetHeader`,
+      and the encoded block must fit in `Block.MaxBytes`; a failure is
+      handled as an invalid response.
 2. `makeProposal(h, round, polRound, block, parts)`, where
    `polRound = ValidRound` when `ValidBlock` is re-proposed and
    `polRound = -1` when a new block was built. A new block has no polka, so

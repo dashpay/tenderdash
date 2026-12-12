@@ -32,7 +32,7 @@ func TestBlockApplierRejectsCommitExtensionsAndRetries(t *testing.T) {
 	exec.On("VerifyCommit", initial, mock.Anything, block.Height, commit).Twice().Return(types.VerifiedCommit{}, nil)
 	exec.On("ValidateBlock", mock.Anything, initial, block, types.VerifiedCommit{}).Twice().Return(nil)
 	processed := processedState(initial, block, commit.Round)
-	exec.On("ProcessProposal", mock.Anything, block, commit.Round, initial, true, types.VerifiedCommit{}).Once().
+	exec.On("ProcessProposal", mock.Anything, block, mock.Anything, commit.Round, initial, true, types.VerifiedCommit{}).Once().
 		Run(func(mock.Arguments) { calls = append(calls, "process") }).Return(processed, nil)
 	check := func(args mock.Arguments) {
 		vote := args.Get(1).(*types.Vote)
@@ -62,7 +62,7 @@ func TestBlockApplierRejectsCommitExtensionsAndRetries(t *testing.T) {
 }
 
 func TestBlockApplierInvalidatesRejectedProposal(t *testing.T) {
-	for _, change := range []string{"block", "round", "state"} {
+	for _, change := range []string{"block", "round", "state", "sidecar"} {
 		t.Run(change, func(t *testing.T) {
 			ctx := context.Background()
 			vals, keys := factory.MockValidatorSet()
@@ -76,7 +76,7 @@ func TestBlockApplierInvalidatesRejectedProposal(t *testing.T) {
 				Twice().Return(types.VerifiedCommit{}, nil)
 			exec.On("ValidateBlock", mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 				Twice().Return(nil)
-			exec.On("ProcessProposal", mock.Anything, mock.Anything, mock.Anything, mock.Anything, true, mock.Anything).
+			exec.On("ProcessProposal", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, true, mock.Anything).
 				Twice().Return(processedState(initial, block, commit.Round), nil)
 			exec.On("VerifyVoteExtension", mock.Anything, mock.Anything).
 				Twice().Return(errors.New("invalid vote extension"))
@@ -89,6 +89,9 @@ func TestBlockApplierInvalidatesRejectedProposal(t *testing.T) {
 				commit.Round++
 			case "state":
 				applier.UpdateState(initial)
+			case "sidecar":
+				// same header, another complete block ID
+				block.WitnessPartSetHeader = &types.PartSetHeader{Total: 1, Hash: make([]byte, 32)}
 			}
 			require.ErrorIs(t, applier.Apply(ctx, block, blockBytes(t, block), commit), sm.ErrCommitExtensionsRejected)
 		})
@@ -118,8 +121,8 @@ func TestBlockApplierReprocessesRoundAfterAnother(t *testing.T) {
 	exec.On("ValidateBlock", mock.Anything, initial, block, types.VerifiedCommit{}).Times(4).Return(nil)
 	var rounds []int32
 	var hashes [][]byte
-	exec.On("ProcessProposal", mock.Anything, block, mock.Anything, initial, true, types.VerifiedCommit{}).Times(3).
-		Return(func(_ context.Context, b *types.Block, round int32, _ sm.State, _ bool,
+	exec.On("ProcessProposal", mock.Anything, block, mock.Anything, mock.Anything, initial, true, types.VerifiedCommit{}).Times(3).
+		Return(func(_ context.Context, b *types.Block, _ sm.BlockWitnesses, round int32, _ sm.State, _ bool,
 			_ types.VerifiedCommit) (sm.CurrentRoundState, error) {
 			if n := len(rounds); n > 0 && rounds[n-1] == round && !bytes.Equal(hashes[n-1], b.Hash()) {
 				return sm.CurrentRoundState{}, fmt.Errorf("duplicate ProcessProposal call at height %d, round %d", b.Height, round)

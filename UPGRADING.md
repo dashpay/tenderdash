@@ -128,6 +128,21 @@ In Go, the mempool returns `types.ErrTxAlreadyCommitted`, which wraps
 **Before you upgrade:** clients that treat -32000 as "this transaction is
 already known" must also handle -32006.
 
+### ABCI: witnesses in PrepareProposal and ProcessProposal
+
+From consensus version 3 on, `RequestPrepareProposal` carries the reaped
+witnesses and `max_witness_bytes`, and `RequestProcessProposal` the sidecar's
+witnesses, `witnesses_omitted` and `witness_part_set_header`. Every
+`UNMODIFIED` or `ADDED` record of an envelope must return its witness, and the
+witnesses of the included records must fit in `max_witness_bytes`; otherwise
+the response is invalid. Below version 3 these fields are never set, also for
+blocks replayed from the store.
+
+The gRPC ABCI server and client in `abci/` receive messages up to
+`abci/types.MaxMessageSize` (100 MiB), the limit of the socket transport,
+instead of grpc-go's default of 4 MiB. An application with its own gRPC server
+must accept requests of that size before witnesses are enabled.
+
 ### RPC and mempool: transactions with witnesses
 
 `broadcast_tx`, its deprecated variants and `check_tx` take an optional

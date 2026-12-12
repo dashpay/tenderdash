@@ -43,7 +43,7 @@ func (s *GRPCServer) OnStart(ctx context.Context) error {
 		return err
 	}
 
-	s.server = grpc.NewServer()
+	s.server = grpc.NewServer(grpc.MaxRecvMsgSize(types.MaxMessageSize))
 	types.RegisterABCIApplicationServer(s.server, &gRPCApplication{Application: s.app})
 
 	s.logger.Info("Listening", "proto", s.proto, "addr", s.addr)

@@ -1,6 +1,7 @@
 package consensus
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"time"
@@ -139,6 +140,12 @@ func (p *Proposaler) Create(ctx context.Context, height int64, round int32, rs *
 
 	// Make proposal
 	proposal := makeProposal(height, round, polRound, block, blockParts)
+	if p.committedState.ConsensusParams.Version.SegregatedWitnessEnabled() && block.WitnessPartSetHeader != nil {
+		proposal.WitnessPartSetHeader = &types.PartSetHeader{
+			Total: block.WitnessPartSetHeader.Total,
+			Hash:  bytes.Clone(block.WitnessPartSetHeader.Hash),
+		}
+	}
 
 	// Sign proposal
 	err := p.signProposal(ctx, height, proposal)

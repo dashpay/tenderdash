@@ -25,9 +25,11 @@ func (emptyMempool) Size() int { return 0 }
 func (emptyMempool) CheckTx(context.Context, types.Tx, func(*abci.ResponseCheckTx), mempool.TxInfo) error {
 	return nil
 }
-func (emptyMempool) RemoveTxByKey(_txKey types.TxKey) error  { return nil }
-func (emptyMempool) ReapMaxBytesMaxGas(_, _ int64) types.Txs { return types.Txs{} }
-func (emptyMempool) ReapMaxTxs(_n int) types.Txs             { return types.Txs{} }
+func (emptyMempool) RemoveTxByKey(_txKey types.TxKey) error { return nil }
+func (emptyMempool) ReapMaxBytesMaxGas(_, _, _ int64) (types.Txs, types.WitnessData) {
+	return types.Txs{}, nil
+}
+func (emptyMempool) ReapMaxTxs(_n int) types.Txs { return types.Txs{} }
 func (emptyMempool) Update(
 	_ context.Context,
 	_ int64,
@@ -59,12 +61,12 @@ type mockMempool struct {
 	calls []types.Txs
 }
 
-func (m *mockMempool) ReapMaxBytesMaxGas(_, _ int64) types.Txs {
+func (m *mockMempool) ReapMaxBytesMaxGas(_, _, _ int64) (types.Txs, types.WitnessData) {
 	if len(m.calls) == 0 {
-		return types.Txs{}
+		return types.Txs{}, nil
 	}
 	txs := m.calls[0]
-	return txs
+	return txs, nil
 }
 
 func (m *mockMempool) Update(

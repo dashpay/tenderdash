@@ -51,11 +51,14 @@ type Mempool interface {
 
 	// ReapMaxBytesMaxGas reaps transactions from the mempool up to maxBytes
 	// bytes total with the condition that the total gasWanted must be less than
-	// maxGas.
+	// maxGas, together with their witnesses, whose sidecar must fit in
+	// maxWitnessBytes; a transaction whose witness does not fit is skipped. The
+	// witnesses are nil when no reaped transaction has one, and otherwise one
+	// entry per transaction.
 	//
-	// If both maxes are negative, there is no cap on the size of all returned
+	// If all maxes are negative, there is no cap on the size of all returned
 	// transactions (~ all available transactions).
-	ReapMaxBytesMaxGas(maxBytes, maxGas int64) types.Txs
+	ReapMaxBytesMaxGas(maxBytes, maxGas, maxWitnessBytes int64) (types.Txs, types.WitnessData)
 
 	// ReapMaxTxs reaps up to max transactions from the mempool. If max is
 	// negative, there is no cap on the size of all returned transactions

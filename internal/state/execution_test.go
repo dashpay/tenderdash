@@ -280,7 +280,7 @@ func TestProcessProposal(t *testing.T) {
 		TxResults: txResults,
 		Status:    abci.ResponseProcessProposal_ACCEPT,
 	}, nil)
-	uncommittedState, err := blockExec.ProcessProposal(ctx, block1, round, state, true, types.VerifiedCommit{})
+	uncommittedState, err := blockExec.ProcessProposal(ctx, block1, sm.BlockWitnesses{}, round, state, true, types.VerifiedCommit{})
 	require.NoError(t, err)
 	assert.NotZero(t, uncommittedState)
 	app.AssertExpectations(t)
@@ -334,7 +334,7 @@ func TestProcessProposalValidatesBlockBeforeApp(t *testing.T) {
 				tc.mutate(block)
 			}
 
-			_, err = blockExec.ProcessProposal(ctx, block, 0, tc.state, true, types.VerifiedCommit{})
+			_, err = blockExec.ProcessProposal(ctx, block, sm.BlockWitnesses{}, 0, tc.state, true, types.VerifiedCommit{})
 			require.ErrorAs(t, err, &sm.ErrInvalidBlock{})
 			app.AssertNotCalled(t, "ProcessProposal", mock.Anything, mock.Anything)
 		})
@@ -398,7 +398,7 @@ func TestProcessProposalMalformedResponse(t *testing.T) {
 			blockExec := sm.NewBlockExecutor(sm.NewStore(stateDB), proxyApp, new(mpmocks.Mempool),
 				sm.EmptyEvidencePool{}, store.NewBlockStore(dbm.NewMemDB()), eventBus)
 
-			_, err = blockExec.ProcessProposal(ctx, block, 0, state, false, types.VerifiedCommit{})
+			_, err = blockExec.ProcessProposal(ctx, block, sm.BlockWitnesses{}, 0, state, false, types.VerifiedCommit{})
 			if malform == nil {
 				require.NoError(t, err)
 				return
@@ -439,7 +439,7 @@ func TestUpdateConsensusParams(t *testing.T) {
 	require.NoError(t, eventBus.Start(ctx))
 
 	pool := new(mpmocks.Mempool)
-	pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(txs).Once()
+	pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything, mock.Anything).Return(txs, types.WitnessData(nil)).Once()
 
 	blockExec := sm.NewBlockExecutor(
 		stateStore,
@@ -461,7 +461,7 @@ func TestUpdateConsensusParams(t *testing.T) {
 		AppVersion:            1,
 	}, nil).Once()
 	prop := state.GetProposerFromState(height, round)
-	block1, _, err := blockExec.CreateProposalBlock(
+	block1, _, _, err := blockExec.CreateProposalBlock(
 		ctx,
 		height,
 		round,
@@ -478,7 +478,7 @@ func TestUpdateConsensusParams(t *testing.T) {
 		Status:                abci.ResponseProcessProposal_ACCEPT,
 		ConsensusParamUpdates: &tmtypes.ConsensusParams{Block: &tmtypes.BlockParams{MaxBytes: 1024 * 1024}},
 	}, nil).Once()
-	uncommittedState, err := blockExec.ProcessProposal(ctx, block1, round, state, true, types.VerifiedCommit{})
+	uncommittedState, err := blockExec.ProcessProposal(ctx, block1, sm.BlockWitnesses{}, round, state, true, types.VerifiedCommit{})
 	require.NoError(t, err)
 	assert.Equal(t, block1.NextConsensusHash, uncommittedState.NextConsensusParams.HashConsensusParams())
 
@@ -513,7 +513,7 @@ func TestOverrideAppVersion(t *testing.T) {
 	require.NoError(t, eventBus.Start(ctx))
 
 	pool := new(mpmocks.Mempool)
-	pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(txs).Once()
+	pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything, mock.Anything).Return(txs, types.WitnessData(nil)).Once()
 
 	blockExec := sm.NewBlockExecutor(
 		stateStore,
@@ -539,7 +539,7 @@ func TestOverrideAppVersion(t *testing.T) {
 	}, nil).Once()
 
 	proposer := state.GetProposerFromState(height, round)
-	block1, _, err := blockExec.CreateProposalBlock(
+	block1, _, _, err := blockExec.CreateProposalBlock(
 		ctx,
 		height,
 		round,
@@ -559,18 +559,18 @@ func TestOverrideAppVersion(t *testing.T) {
 		Status:    abci.ResponseProcessProposal_ACCEPT,
 	}, nil).Once()
 
-	_, err = blockExec.ProcessProposal(ctx, block1, round, state, true, types.VerifiedCommit{})
+	_, err = blockExec.ProcessProposal(ctx, block1, sm.BlockWitnesses{}, round, state, true, types.VerifiedCommit{})
 	require.NoError(t, err)
 	assert.EqualValues(t, appVersion, block1.Version.App, "App version should be overridden by PrepareProposal")
 
 	// The header takes its app version only from the response, so zero is rejected.
-	pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(txs).Once()
+	pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything, mock.Anything).Return(txs, types.WitnessData(nil)).Once()
 	app.On("PrepareProposal", mock.Anything, mock.Anything).Return(&abci.ResponsePrepareProposal{
 		TxRecords: txsToTxRecords(txs),
 		AppHash:   rand.Bytes(crypto.DefaultAppHashSize),
 		TxResults: txResults,
 	}, nil).Once()
-	_, _, err = blockExec.CreateProposalBlock(ctx, height, round, state, lastCommit, proposer.ProTxHash, 1)
+	_, _, _, err = blockExec.CreateProposalBlock(ctx, height, round, state, lastCommit, proposer.ProTxHash, 1)
 	require.ErrorContains(t, err, "app version cannot be 0")
 
 	app.AssertExpectations(t)
@@ -778,7 +778,7 @@ func TestFinalizeBlockReturnsProposeNextBlockImmediately(t *testing.T) {
 				mock.Anything,
 				mock.Anything,
 				mock.Anything).Return(nil)
-			mp.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(types.Txs{})
+			mp.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything, mock.Anything).Return(types.Txs{}, types.WitnessData(nil))
 
 			eventBus := eventbus.NewDefault(logger)
 			require.NoError(t, eventBus.Start(ctx))
@@ -792,7 +792,7 @@ func TestFinalizeBlockReturnsProposeNextBlockImmediately(t *testing.T) {
 				eventBus,
 			)
 
-			block, uncommittedState, err := blockExec.CreateProposalBlock(
+			block, _, uncommittedState, err := blockExec.CreateProposalBlock(
 				ctx,
 				1,
 				0,
@@ -842,7 +842,7 @@ func TestFinalizeBlockValidatorUpdates(t *testing.T) {
 		mock.Anything,
 		mock.Anything,
 		mock.Anything).Return(nil)
-	mp.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(types.Txs{})
+	mp.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything, mock.Anything).Return(types.Txs{}, types.WitnessData(nil))
 
 	eventBus := eventbus.NewDefault(logger)
 	require.NoError(t, eventBus.Start(ctx))
@@ -889,7 +889,7 @@ func TestFinalizeBlockValidatorUpdates(t *testing.T) {
 
 	const round = 0
 
-	block, uncommittedState, err := blockExec.CreateProposalBlock(
+	block, _, uncommittedState, err := blockExec.CreateProposalBlock(
 		ctx,
 		1,
 		round,
@@ -1029,7 +1029,7 @@ func TestEmptyPrepareProposal(t *testing.T) {
 		mock.Anything,
 		mock.Anything,
 		mock.Anything).Return(nil)
-	mp.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(types.Txs{})
+	mp.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything, mock.Anything).Return(types.Txs{}, types.WitnessData(nil))
 
 	blockExec := sm.NewBlockExecutor(
 		stateStore,
@@ -1041,7 +1041,7 @@ func TestEmptyPrepareProposal(t *testing.T) {
 	)
 	proposer := state.Validators.GetByIndex(0)
 	commit, _ := makeValidCommit(ctx, t, height, types.BlockID{}, state.Validators, privVals)
-	_, _, err = blockExec.CreateProposalBlock(ctx, height, 0, state, commit, proposer.ProTxHash, 0)
+	_, _, _, err = blockExec.CreateProposalBlock(ctx, height, 0, state, commit, proposer.ProTxHash, 0)
 	require.NoError(t, err)
 }
 
@@ -1065,7 +1065,7 @@ func TestPrepareProposalErrorOnNonExistingRemoved(t *testing.T) {
 	evpool.On("PendingEvidence", mock.Anything).Return([]types.Evidence{}, int64(0))
 
 	mp := &mpmocks.Mempool{}
-	mp.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(types.Txs{})
+	mp.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything, mock.Anything).Return(types.Txs{}, types.WitnessData(nil))
 
 	app := abcimocks.NewApplication(t)
 
@@ -1098,7 +1098,7 @@ func TestPrepareProposalErrorOnNonExistingRemoved(t *testing.T) {
 	)
 	proposer := state.Validators.GetByIndex(0)
 	commit, _ := makeValidCommit(ctx, t, height, types.BlockID{}, state.Validators, privVals)
-	block, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, proposer.ProTxHash, 0)
+	block, _, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, proposer.ProTxHash, 0)
 	require.ErrorContains(t, err, "new transaction incorrectly marked as removed")
 	require.Nil(t, block)
 
@@ -1127,7 +1127,7 @@ func TestPrepareProposalRemoveTxs(t *testing.T) {
 	// 2 first transactions will be removed, so results only contain info about 8 txs
 	txResults := factory.ExecTxResults(txs[2:])
 	mp := &mpmocks.Mempool{}
-	mp.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(txs)
+	mp.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything, mock.Anything).Return(txs, types.WitnessData(nil))
 
 	trs := txsToTxRecords(txs)
 	trs[0].Action = abci.TxRecord_REMOVED
@@ -1157,7 +1157,7 @@ func TestPrepareProposalRemoveTxs(t *testing.T) {
 	)
 	val := state.Validators.GetByIndex(0)
 	commit, _ := makeValidCommit(ctx, t, height, types.BlockID{}, state.Validators, privVals)
-	block, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, val.ProTxHash, 0)
+	block, _, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, val.ProTxHash, 0)
 	require.NoError(t, err)
 	require.Len(t, block.Data.Txs.ToSliceOfBytes(), len(trs)-2)
 
@@ -1191,7 +1191,7 @@ func TestPrepareProposalDelayedTxs(t *testing.T) {
 	// 2 first transactions will be removed, so results only contain info about 8 txs
 	txResults := factory.ExecTxResults(txs[2:])
 	mp := &mpmocks.Mempool{}
-	mp.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(txs)
+	mp.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything, mock.Anything).Return(txs, types.WitnessData(nil))
 
 	trs := txsToTxRecords(txs)
 	trs[0].Action = abci.TxRecord_DELAYED
@@ -1220,7 +1220,7 @@ func TestPrepareProposalDelayedTxs(t *testing.T) {
 	)
 	val := state.Validators.GetByIndex(0)
 	commit, _ := makeValidCommit(ctx, t, height, types.BlockID{}, state.Validators, privVals)
-	block, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, val.ProTxHash, 0)
+	block, _, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, val.ProTxHash, 0)
 	require.NoError(t, err)
 	require.Len(t, block.Data.Txs.ToSliceOfBytes(), len(trs)-2)
 
@@ -1249,7 +1249,7 @@ func TestPrepareProposalAddedTxsIncluded(t *testing.T) {
 
 	txs := factory.MakeNTxs(height, 10)
 	mp := &mpmocks.Mempool{}
-	mp.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(txs[2:])
+	mp.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything, mock.Anything).Return(txs[2:], types.WitnessData(nil))
 
 	trs := txsToTxRecords(txs)
 	trs[0].Action = abci.TxRecord_ADDED
@@ -1280,7 +1280,7 @@ func TestPrepareProposalAddedTxsIncluded(t *testing.T) {
 	)
 	proposer := state.Validators.GetByIndex(0)
 	commit, _ := makeValidCommit(ctx, t, height, types.BlockID{}, state.Validators, privVals)
-	block, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, proposer.ProTxHash, 0)
+	block, _, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, proposer.ProTxHash, 0)
 	require.NoError(t, err)
 
 	require.Equal(t, txs[0], block.Data.Txs[0])
@@ -1308,7 +1308,7 @@ func TestPrepareProposalReorderTxs(t *testing.T) {
 
 	txs := factory.MakeNTxs(height, 10)
 	mp := &mpmocks.Mempool{}
-	mp.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(txs)
+	mp.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything, mock.Anything).Return(txs, types.WitnessData(nil))
 
 	trs := txsToTxRecords(txs)
 	trs = trs[2:]
@@ -1341,7 +1341,7 @@ func TestPrepareProposalReorderTxs(t *testing.T) {
 	)
 	proposer := state.Validators.GetByIndex(0)
 	commit, _ := makeValidCommit(ctx, t, height, types.BlockID{}, state.Validators, privVals)
-	block, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, proposer.ProTxHash, 0)
+	block, _, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, proposer.ProTxHash, 0)
 	require.NoError(t, err)
 	for i, tx := range block.Data.Txs {
 		require.Equal(t, types.Tx(trs[i].Tx), tx)
@@ -1380,7 +1380,7 @@ func TestPrepareProposalErrorOnTooManyTxs(t *testing.T) {
 	require.NoError(t, err)
 	txs := factory.MakeNTxs(height, maxDataBytes/bytesPerTx+2) // +2 so that tx don't fit
 	mp := &mpmocks.Mempool{}
-	mp.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(txs)
+	mp.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything, mock.Anything).Return(txs, types.WitnessData(nil))
 
 	trs := txsToTxRecords(txs)
 
@@ -1407,7 +1407,7 @@ func TestPrepareProposalErrorOnTooManyTxs(t *testing.T) {
 	)
 	proposer := state.Validators.GetByIndex(0)
 
-	block, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, proposer.ProTxHash, 0)
+	block, _, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, proposer.ProTxHash, 0)
 	require.ErrorContains(t, err, "transaction data size exceeds maximum")
 	require.Nil(t, block, "")
 
@@ -1433,7 +1433,7 @@ func TestPrepareProposalErrorOnPrepareProposalError(t *testing.T) {
 
 	txs := factory.MakeNTxs(height, 10)
 	mp := &mpmocks.Mempool{}
-	mp.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(txs)
+	mp.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything, mock.Anything).Return(txs, types.WitnessData(nil))
 
 	cm := &abciclientmocks.Client{}
 	cm.On("IsRunning").Return(true)
@@ -1457,7 +1457,7 @@ func TestPrepareProposalErrorOnPrepareProposalError(t *testing.T) {
 	val := state.Validators.GetByIndex(0)
 	commit, _ := makeValidCommit(ctx, t, height, types.BlockID{}, state.Validators, privVals)
 
-	block, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, val.ProTxHash, 0)
+	block, _, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, val.ProTxHash, 0)
 	require.Nil(t, block)
 	require.ErrorContains(t, err, "an injected error")
 
@@ -1844,7 +1844,7 @@ func TestEvidenceModeChangesOnlyOnCommit(t *testing.T) {
 			require.NoError(t, evpool.Start(state))
 			defer evpool.Close()
 			mp := &mpmocks.Mempool{}
-			mp.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(types.Txs{})
+			mp.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything, mock.Anything).Return(types.Txs{}, types.WitnessData(nil))
 			mp.On("Lock").Return()
 			mp.On("Unlock").Return()
 			mp.On("FlushAppConn", mock.Anything).Return(nil)
@@ -1866,7 +1866,7 @@ func TestEvidenceModeChangesOnlyOnCommit(t *testing.T) {
 				Once()
 			proposer := state.Validators.Validators[0].ProTxHash
 			ctx = dash.ContextWithProTxHash(ctx, proposer)
-			block, _, err := executor.CreateProposalBlock(
+			block, _, _, err := executor.CreateProposalBlock(
 				ctx,
 				1,
 				0,
@@ -1884,7 +1884,7 @@ func TestEvidenceModeChangesOnlyOnCommit(t *testing.T) {
 				Once()
 			candidate, err := executor.ProcessProposal(
 				ctx,
-				block,
+				block, sm.BlockWitnesses{},
 				0,
 				state,
 				true,
@@ -1982,7 +1982,7 @@ func TestProcessProposalValidatesChainLockHeightBeforeApp(t *testing.T) {
 	require.Nil(t, block.CoreChainLock)
 	block.CoreChainLockedHeight = state.LastCoreChainLockedBlockHeight + 1000
 
-	_, err = blockExec.ProcessProposal(ctx, block, 0, state, true, types.VerifiedCommit{})
+	_, err = blockExec.ProcessProposal(ctx, block, sm.BlockWitnesses{}, 0, state, true, types.VerifiedCommit{})
 	require.ErrorAs(t, err, &sm.ErrInvalidBlock{})
 	app.AssertNotCalled(t, "ProcessProposal", mock.Anything, mock.Anything)
 }
@@ -2023,7 +2023,7 @@ func TestProcessProposalRevalidatesUncoveredPartsOfCachedBlock(t *testing.T) {
 			require.Equal(t, f.block.Hash(), altered.Hash(), "the header must not change")
 
 			calls := f.app.ProcessProposalCalls.Load()
-			_, err = f.blockExec.ProcessProposal(f.ctx, altered, 0, f.state, true, types.VerifiedCommit{})
+			_, err = f.blockExec.ProcessProposal(f.ctx, altered, sm.BlockWitnesses{}, 0, f.state, true, types.VerifiedCommit{})
 			require.ErrorAs(t, err, &sm.ErrInvalidBlock{})
 			assert.Equal(t, calls, f.app.ProcessProposalCalls.Load(), "the application was asked")
 		})

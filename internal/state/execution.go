@@ -31,6 +31,8 @@ type VoteExtender interface {
 
 type Executor interface {
 	VoteExtender
+	// CreateProposalBlock returns the block to propose, the part set of its
+	// witness sidecar, nil when it has none, and the application's result.
 	CreateProposalBlock(
 		ctx context.Context,
 		height int64,
@@ -39,11 +41,12 @@ type Executor interface {
 		commit *types.Commit,
 		proposerProTxHash []byte,
 		proposedAppVersion uint64,
-	) (*types.Block, CurrentRoundState, error)
+	) (*types.Block, *types.PartSet, CurrentRoundState, error)
 
 	ProcessProposal(
 		ctx context.Context,
 		block *types.Block,
+		witnesses BlockWitnesses,
 		round int32,
 		state State,
 		verify bool,
@@ -218,7 +221,9 @@ func (blockExec *BlockExecutor) Store() Store {
 // CreateProposalBlock calls state.MakeBlock with evidence from the evpool
 // and txs from the mempool. The max bytes must be big enough to fit the commit.
 // Up to 1/10th of the block space is allocated for maximum sized evidence.
-// The rest is given to txs, up to the max gas.
+// The rest is given to txs, up to the max gas. Their witnesses get
+// Block.MaxWitnessBytes; the proposer builds the sidecar from the witnesses
+// that PrepareProposal returns and returns its part set.
 //
 // Contract: application will not return more bytes than are sent over the wire.
 func (blockExec *BlockExecutor) CreateProposalBlock(
@@ -229,19 +234,24 @@ func (blockExec *BlockExecutor) CreateProposalBlock(
 	commit *types.Commit,
 	proposerProTxHash []byte,
 	proposedAppVersion uint64,
-) (*types.Block, CurrentRoundState, error) {
-	maxBytes := state.ConsensusParams.Block.MaxBytes
-	maxGas := state.ConsensusParams.Block.MaxGas
+) (*types.Block, *types.PartSet, CurrentRoundState, error) {
+	params := state.ConsensusParams
+	maxBytes := params.Block.MaxBytes
+	maxGas := params.Block.MaxGas
 
-	evidence, evSize := blockExec.evpool.PendingEvidence(state.ConsensusParams.Evidence.MaxBytes)
+	evidence, evSize := blockExec.evpool.PendingEvidence(params.Evidence.MaxBytes)
 
 	// Fetch a limited amount of valid txs
-	maxDataBytes, err := types.MaxDataBytes(maxBytes, commit, evSize, state.ConsensusParams.Block.MaxWitnessBytes)
+	maxDataBytes, err := types.MaxDataBytes(maxBytes, commit, evSize, params.Block.MaxWitnessBytes)
 	if err != nil {
-		return nil, CurrentRoundState{}, fmt.Errorf("create proposal block: %w", err)
+		return nil, nil, CurrentRoundState{}, fmt.Errorf("create proposal block: %w", err)
+	}
+	var maxWitnessBytes int64
+	if params.WitnessesAllowed() {
+		maxWitnessBytes = params.Block.MaxWitnessBytes
 	}
 
-	txs := blockExec.mempool.ReapMaxBytesMaxGas(maxDataBytes, maxGas)
+	txs, witnesses := blockExec.mempool.ReapMaxBytesMaxGas(maxDataBytes, maxGas, maxWitnessBytes)
 	numRequestedTxs := txs.Len()
 	block := state.MakeBlock(height, txs, commit, evidence, proposerProTxHash, proposedAppVersion)
 
@@ -263,6 +273,8 @@ func (blockExec *BlockExecutor) CreateProposalBlock(
 		ProposedAppVersion:    block.ProposedAppVersion,
 		Version:               &version,
 		QuorumHash:            state.Validators.QuorumHash,
+		Witnesses:             witnesses,
+		MaxWitnessBytes:       maxWitnessBytes,
 	}
 	start := time.Now()
 	response, err := blockExec.appClient.PrepareProposal(ctx, &request)
@@ -275,7 +287,7 @@ func (blockExec *BlockExecutor) CreateProposalBlock(
 		// Either way, we cannot recover in a meaningful way, unless we skip proposing
 		// this block, repair what caused the error and try again. Hence, we return an
 		// error for now (the production code calling this function is expected to panic).
-		return nil, CurrentRoundState{}, err
+		return nil, nil, CurrentRoundState{}, err
 	}
 
 	// ensure that the proposal response is deterministic
@@ -299,13 +311,13 @@ func (blockExec *BlockExecutor) CreateProposalBlock(
 	}
 
 	if err := response.Validate(); err != nil {
-		return nil, CurrentRoundState{}, fmt.Errorf("PrepareProposal responded with invalid response: %w", err)
+		return nil, nil, CurrentRoundState{}, fmt.Errorf("PrepareProposal responded with invalid response: %w", err)
 	}
 
 	txrSet := types.NewTxRecordSet(response.TxRecords)
 
 	if err := txrSet.Validate(maxDataBytes, block.Txs); err != nil {
-		return nil, CurrentRoundState{}, err
+		return nil, nil, CurrentRoundState{}, err
 	}
 
 	for _, rtx := range txrSet.RemovedTxs() {
@@ -316,28 +328,47 @@ func (blockExec *BlockExecutor) CreateProposalBlock(
 	itxs := txrSet.IncludedTxs()
 
 	if err := validateExecTxResults(response.TxResults, itxs); err != nil {
-		return nil, CurrentRoundState{}, fmt.Errorf("invalid tx results: %w", err)
+		return nil, nil, CurrentRoundState{}, fmt.Errorf("invalid tx results: %w", err)
+	}
+
+	witnessParts, err := makeWitnessParts(itxs, txrSet.IncludedWitnesses(), params)
+	if err != nil {
+		return nil, nil, CurrentRoundState{}, fmt.Errorf("PrepareProposal responded with invalid witnesses: %w", err)
 	}
 
 	block.SetTxs(itxs)
+	if witnessParts != nil {
+		header := witnessParts.Header()
+		block.WitnessPartSetHeader = &header
+	}
 
 	block.Version.App = response.GetAppVersion()
 
 	rp, err := RoundParamsFromPrepareProposal(response, round)
 	if err != nil {
-		return nil, CurrentRoundState{}, err
+		return nil, nil, CurrentRoundState{}, err
 	}
 	// update some round state data
 	stateChanges, err := state.NewStateChangeset(ctx, rp)
 	if err != nil {
-		return nil, CurrentRoundState{}, err
+		return nil, nil, CurrentRoundState{}, err
 	}
 	err = stateChanges.UpdateBlock(block)
 	if err != nil {
-		return nil, CurrentRoundState{}, err
+		return nil, nil, CurrentRoundState{}, err
+	}
+	// The response's limit sums raw transaction lengths, not the block's encoding.
+	if params.Version.SegregatedWitnessEnabled() {
+		pb, err := block.ToProto()
+		if err != nil {
+			return nil, nil, CurrentRoundState{}, fmt.Errorf("encode proposal block: %w", err)
+		}
+		if size := int64(pb.Size()); size > maxBytes {
+			return nil, nil, CurrentRoundState{}, fmt.Errorf("proposal block of %d bytes exceeds the maximum %d", size, maxBytes)
+		}
 	}
 
-	return block, stateChanges, nil
+	return block, witnessParts, stateChanges, nil
 }
 
 func deterministicPrepareProposalHashes(request *abci.RequestPrepareProposal, response *abci.ResponsePrepareProposal) (requestHash, responseHash []byte) {
@@ -363,10 +394,12 @@ func deterministicPrepareProposalHashes(request *abci.RequestPrepareProposal, re
 // A status other than ACCEPT or REJECT, a response failing its own validation
 // (e.g. an app hash of the wrong size), tx results not matching the
 // transactions or an invalid consensus-parameter or validator-set update return
-// an error wrapping ErrMalformedResponse.
+// an error wrapping ErrMalformedResponse. witnesses is the block's sidecar (see
+// BlockWitnesses); an invalid sidecar returns ErrInvalidBlock.
 func (blockExec *BlockExecutor) ProcessProposal(
 	ctx context.Context,
 	block *types.Block,
+	witnesses BlockWitnesses,
 	round int32,
 	state State,
 	verify bool,
@@ -380,6 +413,10 @@ func (blockExec *BlockExecutor) ProcessProposal(
 			return CurrentRoundState{}, ErrInvalidBlock{fmt.Errorf("validate block before ProcessProposal: %w", err)}
 		}
 		stages.done("process_proposal_prevalidate")
+	}
+	witnessFields, err := proposalWitnesses(block, witnesses, state.ConsensusParams)
+	if err != nil {
+		return CurrentRoundState{}, err
 	}
 	version := block.Version.ToProto()
 	resp, err := blockExec.appClient.ProcessProposal(ctx, &abci.RequestProcessProposal{
@@ -399,6 +436,9 @@ func (blockExec *BlockExecutor) ProcessProposal(
 		ProposedAppVersion:    block.ProposedAppVersion,
 		Version:               &version,
 		QuorumHash:            state.Validators.QuorumHash,
+		Witnesses:             witnessFields.witnesses,
+		WitnessesOmitted:      witnessFields.omitted,
+		WitnessPartSetHeader:  witnessFields.header,
 	})
 	if err != nil {
 		return CurrentRoundState{}, fmt.Errorf("ProcessProposal abci method: %w", err)
@@ -427,6 +467,7 @@ func (blockExec *BlockExecutor) ProcessProposal(
 	if err != nil {
 		return stateChanges, fmt.Errorf("%w: invalid state changes: %w", ErrMalformedResponse, err)
 	}
+	stateChanges.WitnessesOmitted = witnessFields.omitted
 	// we force the abci app to return only 32 byte app hashes (set to 20 temporarily)
 	if resp.AppHash != nil && len(resp.AppHash) != blockExec.appHashSize {
 		blockExec.logger.Error(
@@ -487,14 +528,20 @@ func (blockExec *BlockExecutor) ValidateBlock(
 
 // validationCacheKey identifies the block content ValidateBlock checks: the
 // block hash, which covers the data and evidence, and in full the header, the
-// last commit and the chain lock, which the hash covers only in part.
+// last commit, the chain lock and the witness part set header, which the hash
+// covers only in part or not at all.
 func validationCacheKey(block *types.Block) (string, error) {
 	hash := block.Hash() // fills the header's data, evidence and commit hashes
-	uncovered, err := (&tmproto.Block{
+	pb := tmproto.Block{
 		Header:        *block.Header.ToProto(),
 		LastCommit:    block.LastCommit.ToProto(),
 		CoreChainLock: block.CoreChainLock.ToProto(),
-	}).Marshal()
+	}
+	if block.WitnessPartSetHeader != nil {
+		psh := block.WitnessPartSetHeader.ToProto()
+		pb.WitnessPartSetHeader = &psh
+	}
+	uncovered, err := pb.Marshal()
 	if err != nil {
 		return "", fmt.Errorf("encode block for validation cache: %w", err)
 	}
@@ -618,7 +665,7 @@ func (blockExec *BlockExecutor) FinalizeBlock(
 	stages.done("finalize_save_abci_responses")
 
 	startTime := time.Now().UnixNano()
-	fbResp, err := execBlockWithoutState(ctx, blockExec.appClient, block, commit, blockExec.logger)
+	fbResp, err := execBlockWithoutState(ctx, blockExec.appClient, block, commit, state.ConsensusParams, blockExec.logger)
 	if err != nil {
 		return state, nil, ErrInvalidBlock{err}
 	}
@@ -685,7 +732,7 @@ func (blockExec *BlockExecutor) ApplyBlock(
 	// with the same arguments and wraps failures in the same ErrInvalidBlock.
 	// Verifying here as well would validate every block twice, and each pass costs
 	// a threshold signature verification of block.LastCommit.
-	uncommittedState, err := blockExec.ProcessProposal(ctx, block, commit.Round, state, false, lastCommit)
+	uncommittedState, err := blockExec.ProcessProposal(ctx, block, BlockWitnesses{}, commit.Round, state, false, lastCommit)
 	if err != nil {
 		return state, err
 	}
@@ -870,11 +917,14 @@ func (blockExec *BlockExecutor) SetAppHashSize(size int) {
 	blockExec.appHashSize = size
 }
 
+// execBlock sends block to FinalizeBlock under params, the consensus parameters
+// in force at its height.
 func execBlock(
 	ctx context.Context,
 	appConn abciclient.Client,
 	block *types.Block,
 	commit *types.Commit,
+	params types.ConsensusParams,
 	logger log.Logger,
 ) (*abci.ResponseFinalizeBlock, error) {
 	blockHash := block.Hash()
@@ -882,6 +932,11 @@ func execBlock(
 	protoBlock, err := block.ToProto()
 	if err != nil {
 		return nil, err
+	}
+	// A stored block can carry the field before activation; the request is
+	// sent as earlier releases send it.
+	if !params.Version.SegregatedWitnessEnabled() {
+		protoBlock.WitnessPartSetHeader = nil
 	}
 	// The commit's block ID, not block.BlockID(nil): the block may have been
 	// committed with parts that re-encoding it does not reproduce.
@@ -913,15 +968,18 @@ func execBlock(
 // ExecReplayedCommitBlock executes and commits a block on the proxyApp without validating or mutating the state.
 // It returns the application root hash (apphash - result of abci.flushMempool).
 //
+// params are the consensus parameters in force at the block's height.
+//
 // CONTRACT: Block should already be delivered to the app with PrepareProposal or ProcessProposal
 func ExecReplayedCommitBlock(
 	ctx context.Context,
 	appConn abciclient.Client,
 	block *types.Block,
 	commit *types.Commit,
+	params types.ConsensusParams,
 	logger log.Logger,
 ) (*abci.ResponseFinalizeBlock, error) {
-	fbResp, err := execBlockWithoutState(ctx, appConn, block, commit, logger)
+	fbResp, err := execBlockWithoutState(ctx, appConn, block, commit, params, logger)
 	if err != nil {
 		return nil, err
 	}
@@ -934,9 +992,10 @@ func execBlockWithoutState(
 	appConn abciclient.Client,
 	block *types.Block,
 	commit *types.Commit,
+	params types.ConsensusParams,
 	logger log.Logger,
 ) (*abci.ResponseFinalizeBlock, error) {
-	return execBlock(ctx, appConn, block, commit, logger)
+	return execBlock(ctx, appConn, block, commit, params, logger)
 }
 
 func (blockExec *BlockExecutor) pruneBlocks(retainHeight int64) {

@@ -643,7 +643,7 @@ func TestParkedCommitsAreTriedRoundByRound(t *testing.T) {
 				require.NoError(t, f.sendCommit(ctx, send.commit, send.peer))
 			}
 			if tc.processedFirst {
-				crs, err := f.checker.ProcessProposal(ctx, f.block, 1, f.stateData.state, true, types.VerifiedCommit{})
+				crs, err := f.checker.ProcessProposal(ctx, f.block, sm.BlockWitnesses{}, 1, f.stateData.state, true, types.VerifiedCommit{})
 				require.NoError(t, err)
 				f.stateData.CurrentRoundState = crs
 				f.stateData.ProcessedBlockID = f.block.BlockID(f.parts)
@@ -760,7 +760,7 @@ func TestSameRoundReprocessedAfterHandover(t *testing.T) {
 	f := newCommitExtFixture(ctx, t)
 	ctx = dash.ContextWithProTxHash(ctx, f.node.privValidator.ProTxHash)
 	f.checker.rejectReprocess = true
-	_, err := f.checker.ProcessProposal(ctx, f.block, 0, f.stateData.state, true, types.VerifiedCommit{})
+	_, err := f.checker.ProcessProposal(ctx, f.block, sm.BlockWitnesses{}, 0, f.stateData.state, true, types.VerifiedCommit{})
 	require.NoError(t, err)
 	require.Error(t, f.checker.VerifyVoteExtension(ctx, &types.Vote{Height: f.block.Height, Round: 0,
 		BlockID: f.commit.BlockID}), "block sync's commit is rejected")
@@ -1157,8 +1157,9 @@ func (e *commitCheckingExecutor) ExtendVote(_ context.Context, vote *types.Vote)
 	vote.VoteExtensions = extensions
 }
 
-func (e *commitCheckingExecutor) ProcessProposal(ctx context.Context, block *types.Block, round int32,
-	state sm.State, verify bool, last types.VerifiedCommit) (sm.CurrentRoundState, error) {
+func (e *commitCheckingExecutor) ProcessProposal(ctx context.Context, block *types.Block,
+	witnesses sm.BlockWitnesses, round int32, state sm.State, verify bool, last types.VerifiedCommit,
+) (sm.CurrentRoundState, error) {
 	e.calls = append(e.calls, "process")
 	e.processedRounds = append(e.processedRounds, round)
 	if err := e.processErr[round]; err != nil {
@@ -1173,7 +1174,7 @@ func (e *commitCheckingExecutor) ProcessProposal(ctx context.Context, block *typ
 	if crs, ok := e.processed[round]; ok {
 		return crs, nil
 	}
-	crs, err := e.Executor.ProcessProposal(ctx, block, round, state, verify, last)
+	crs, err := e.Executor.ProcessProposal(ctx, block, witnesses, round, state, verify, last)
 	if err == nil {
 		if e.processed == nil {
 			e.processed = map[int32]sm.CurrentRoundState{}
@@ -1184,7 +1185,7 @@ func (e *commitCheckingExecutor) ProcessProposal(ctx context.Context, block *typ
 }
 
 func (e *commitCheckingExecutor) CreateProposalBlock(ctx context.Context, height int64, round int32, state sm.State,
-	commit *types.Commit, proposer []byte, appVersion uint64) (*types.Block, sm.CurrentRoundState, error) {
+	commit *types.Commit, proposer []byte, appVersion uint64) (*types.Block, *types.PartSet, sm.CurrentRoundState, error) {
 	e.calls = append(e.calls, "prepare")
 	return e.Executor.CreateProposalBlock(ctx, height, round, state, commit, proposer, appVersion)
 }

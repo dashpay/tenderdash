@@ -334,3 +334,16 @@ func assertBadProof(t *testing.T, root []byte, bad []byte, good TxProof) {
 func randInt(low, high int) int {
 	return rand.Intn(high-low) + low
 }
+
+func TestTxRecordSetIncludedWitnesses(t *testing.T) {
+	trs := []*abci.TxRecord{
+		{Action: abci.TxRecord_UNMODIFIED, Tx: Tx("a"), Witness: []byte("wa")},
+		{Action: abci.TxRecord_REMOVED, Tx: Tx("b"), Witness: []byte("wb")},
+		{Action: abci.TxRecord_ADDED, Tx: Tx("c")},
+		{Action: abci.TxRecord_DELAYED, Tx: Tx("d"), Witness: []byte("wd")},
+		{Action: abci.TxRecord_ADDED, Tx: Tx("e"), Witness: []byte("we")},
+	}
+	set := NewTxRecordSet(trs)
+	require.Equal(t, []Tx{Tx("a"), Tx("c"), Tx("e")}, set.IncludedTxs())
+	require.Equal(t, WitnessData{[]byte("wa"), nil, []byte("we")}, set.IncludedWitnesses())
+}

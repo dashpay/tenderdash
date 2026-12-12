@@ -161,6 +161,7 @@ RETRY_LOOP:
 			grpc.WithContextDialer(dialerFunc),
 			grpc.WithChainUnaryInterceptor(cli.unaryClientInterceptor),
 			grpc.WithChainStreamInterceptor(cli.streamClientInterceptor),
+			grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(types.MaxMessageSize)),
 		)
 		if err != nil {
 			if cli.mustConnect {
