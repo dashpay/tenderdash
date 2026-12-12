@@ -358,7 +358,7 @@ func TestProcessProposalMalformedResponse(t *testing.T) {
 		},
 		"unknown consensus version": func(r *abci.ResponseProcessProposal) {
 			r.ConsensusParamUpdates = &tmtypes.ConsensusParams{Version: &tmtypes.VersionParams{
-				ConsensusVersion: tmtypes.VersionParams_CONSENSUS_VERSION_2 + 1}}
+				ConsensusVersion: tmtypes.VersionParams_ConsensusVersion(types.MaxConsensusVersion + 1)}}
 		},
 		"validator set update": func(r *abci.ResponseProcessProposal) {
 			r.ValidatorSetUpdate = &abci.ValidatorSetUpdate{ValidatorUpdates: []abci.ValidatorUpdate{{Power: 100}}}
@@ -371,7 +371,7 @@ func TestProcessProposalMalformedResponse(t *testing.T) {
 		"unknown status":            "status UNKNOWN",
 		"undefined status":          "status 7",
 		"consensus params update":   "block.MaxBytes must be greater than 0",
-		"unknown consensus version": "unknown consensus version 3",
+		"unknown consensus version": "unknown consensus version 4",
 		"validator set update":      "without a threshold public key",
 	}
 	for name, malform := range testCases {

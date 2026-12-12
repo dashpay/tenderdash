@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -69,15 +70,69 @@ func NewApplication(cfg kvstore.Config, opts ...kvstore.OptFunc) (*Application, 
 		if err != nil {
 			return nil, fmt.Errorf("consensus_version_updates: failed to parse height %s: %w", h, err)
 		}
-		params := types1.ConsensusParams{
-			Version: &types1.VersionParams{
-				ConsensusVersion: types1.VersionParams_ConsensusVersion(ver),
-			},
+		var params types1.ConsensusParams
+		if ver >= int32(types1.VersionParams_CONSENSUS_VERSION_3) {
+			full, err := genesisConsensusParams(cfg.GenesisConsensusParams)
+			if err != nil {
+				return nil, fmt.Errorf("consensus_version_updates: height %s: %w", h, err)
+			}
+			full.Version.ConsensusVersion = ver
+			full.Timeout.ProposerHeartbeat = 2 * time.Second
+			full.Timeout.ProposerSilence = 9 * time.Second
+			full.Block.MaxWitnessBytes = cfg.MaxWitnessBytes
+			full.Block.WitnessRetention = cfg.WitnessRetention
+			params = full.ToProto()
+		} else {
+			params = types1.ConsensusParams{
+				Version: &types1.VersionParams{
+					ConsensusVersion: types1.VersionParams_ConsensusVersion(ver),
+				},
+			}
 		}
 		app.AddConsensusParamsUpdate(params, int64(height))
 	}
 
 	return &app, nil
+}
+
+// genesisConsensusParams decodes the genesis_consensus_params setting: a complete
+// version-3 update built from it changes no parameter that activation does not need.
+func genesisConsensusParams(encoded string) (types.ConsensusParams, error) {
+	if encoded == "" {
+		return types.ConsensusParams{}, errors.New("a version-3 update needs genesis_consensus_params")
+	}
+	bz, err := base64.StdEncoding.DecodeString(encoded)
+	if err != nil {
+		return types.ConsensusParams{}, fmt.Errorf("genesis_consensus_params: %w", err)
+	}
+	var pb types1.ConsensusParams
+	if err := pb.Unmarshal(bz); err != nil {
+		return types.ConsensusParams{}, fmt.Errorf("genesis_consensus_params: %w", err)
+	}
+	return types.ConsensusParamsFromProto(pb), nil
+}
+
+// CheckTx rejects transactions carrying non-empty witnesses when witness_mode is "reject".
+func (app *Application) CheckTx(ctx context.Context, req *abci.RequestCheckTx) (*abci.ResponseCheckTx, error) {
+	if app.cfg != nil && app.cfg.WitnessMode == "reject" && len(req.Witness) > 0 {
+		return &abci.ResponseCheckTx{
+			Code: code.CodeTypeEncodingError,
+			Info: "witnesses are rejected in witness_mode=reject",
+		}, nil
+	}
+	return app.Application.CheckTx(ctx, req)
+}
+
+// ProcessProposal rejects blocks with a witness sidecar when witness_mode is
+// "reject". It decides on the witness header, which is present whether the
+// witnesses are supplied or omitted, so both answers match (ADR-D002 D9).
+func (app *Application) ProcessProposal(ctx context.Context, req *abci.RequestProcessProposal) (*abci.ResponseProcessProposal, error) {
+	if app.cfg != nil && app.cfg.WitnessMode == "reject" && req.WitnessPartSetHeader != nil {
+		return &abci.ResponseProcessProposal{
+			Status: abci.ResponseProcessProposal_REJECT,
+		}, nil
+	}
+	return app.Application.ProcessProposal(ctx, req)
 }
 
 // ExtendVote will produce vote extensions in the form of random numbers to

@@ -166,6 +166,11 @@ func (candidate *CurrentRoundState) populateChainlock() error {
 func (candidate *CurrentRoundState) populateConsensusParams() error {
 	updates := candidate.Params.ConsensusParamUpdates
 	if updates == nil || updates.Equal(&tmtypes.ConsensusParams{}) {
+		if candidate.Params.Source == InitChainSource {
+			if err := candidate.Base.ConsensusParams.ValidateInitialWitnessLimits(); err != nil {
+				return fmt.Errorf("error updating consensus params: %w", err)
+			}
+		}
 		candidate.NextConsensusParams = candidate.Base.ConsensusParams
 		candidate.LastHeightConsensusParamsChanged = candidate.Base.LastHeightConsensusParamsChanged
 		return nil
@@ -184,6 +189,9 @@ func (candidate *CurrentRoundState) populateConsensusParams() error {
 	}
 	if err == nil {
 		err = current.ValidateUpdate(nextParams)
+	}
+	if err == nil && candidate.Params.Source == InitChainSource {
+		err = nextParams.ValidateInitialWitnessLimits()
 	}
 	if err != nil {
 		return fmt.Errorf("error updating consensus params: %w", err)

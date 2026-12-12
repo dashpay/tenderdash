@@ -10,6 +10,8 @@ import (
 	"github.com/dashpay/tenderdash/libs/log"
 	tmrand "github.com/dashpay/tenderdash/libs/rand"
 	rpchttp "github.com/dashpay/tenderdash/rpc/client/http"
+	"github.com/dashpay/tenderdash/rpc/coretypes"
+	jsonrpcclient "github.com/dashpay/tenderdash/rpc/jsonrpc/client"
 	e2e "github.com/dashpay/tenderdash/test/e2e/pkg"
 	"github.com/dashpay/tenderdash/types"
 )
@@ -167,6 +169,9 @@ func loadProcess(ctx context.Context, testnet *e2e.Testnet, chTx <-chan types.Tx
 		clientRing = clientRing.Next()
 	}
 
+	// Every other transaction carries a witness when the testnet loads them.
+	sendWitness := false
+	witnessClients := map[string]*jsonrpcclient.Client{}
 	successes := 0
 	for {
 		select {
@@ -182,7 +187,20 @@ func loadProcess(ctx context.Context, testnet *e2e.Testnet, chTx <-chan types.Tx
 				continue
 			}
 
-			if _, err := client.BroadcastTxSync(ctx, tx); err != nil {
+			sendWitness = testnet.LoadsWitnesses() && !sendWitness
+			if sendWitness {
+				rpc, ok := witnessClients[client.Remote()]
+				if !ok {
+					var err error
+					if rpc, err = jsonrpcclient.New(client.Remote()); err != nil {
+						continue
+					}
+					witnessClients[client.Remote()] = rpc
+				}
+				if err := broadcastWitnessTx(ctx, rpc, tx); err != nil {
+					continue
+				}
+			} else if _, err := client.BroadcastTxSync(ctx, tx); err != nil {
 				continue
 			}
 			successes++
@@ -198,4 +216,20 @@ func loadProcess(ctx context.Context, testnet *e2e.Testnet, chTx <-chan types.Tx
 
 		}
 	}
+}
+
+// broadcastWitnessTx sends tx wrapped in a witness envelope together with its
+// witness. The typed RPC client has no witness parameter, so it calls
+// broadcast_tx_sync directly. A transaction refused by CheckTx is an error.
+func broadcastWitnessTx(ctx context.Context, rpc *jsonrpcclient.Client, tx types.Tx) error {
+	witness := tx.Hash()
+	var res coretypes.ResultBroadcastTx
+	req := &coretypes.RequestBroadcastTx{Tx: e2e.WitnessEnvelope(witness, tx), Witness: witness}
+	if err := rpc.Call(ctx, "broadcast_tx_sync", req, &res); err != nil {
+		return err
+	}
+	if res.Code != 0 {
+		return fmt.Errorf("witness transaction refused with code %d: %s", res.Code, res.Info)
+	}
+	return nil
 }

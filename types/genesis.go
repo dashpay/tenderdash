@@ -215,13 +215,16 @@ func (genDoc *GenesisDoc) ValidateAndComplete() error {
 	genDoc.ConsensusParams.Complete()
 
 	// A genesis at consensus version 3 or later names the liveness pair, so
-	// InitChain carries every duration. Checked before the version range, so the
-	// rule stays testable while this binary rejects version 3.
+	// InitChain carries every duration.
 	cp := genDoc.ConsensusParams
 	if cp.Version.ConsensusVersion >= int32(tmproto.VersionParams_CONSENSUS_VERSION_3) &&
 		(cp.Timeout.ProposerHeartbeat == 0 || cp.Timeout.ProposerSilence == 0) {
 		return fmt.Errorf("a genesis at consensus version %d must set proposer_heartbeat and proposer_silence",
 			cp.Version.ConsensusVersion)
+	}
+	// It also activates segregated witnesses, so it states both witness limits.
+	if err := cp.ValidateInitialWitnessLimits(); err != nil {
+		return err
 	}
 
 	if err := genDoc.ConsensusParams.ValidateConsensusParams(); err != nil {

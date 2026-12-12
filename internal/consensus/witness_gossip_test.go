@@ -631,7 +631,6 @@ func TestAnnounceWitnessSetFromBlock(t *testing.T) {
 // of two parts.
 func makeWitnessNetwork(ctx context.Context, t *testing.T, nodes int, testName string) []*State {
 	t.Helper()
-	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	genDoc, privVals := factory.RandGenesisDoc(nodes, factory.ConsensusParams(version3Params))
 	logger := consensusLogger(t)
 	states := make([]*State, nodes)
@@ -654,7 +653,6 @@ func makeWitnessNetwork(ctx context.Context, t *testing.T, nodes int, testName s
 		states[i] = newStateWithConfigAndBlockStore(dash.ContextWithProTxHash(ctx, proTxHash), t,
 			logger.With("validator", i), cfg, state, privVals[i], app, store.NewBlockStore(dbm.NewMemDB()),
 			WithTimeoutTicker(newTickerFunc()()))
-		allowWitnesses(t, states[i])
 	}
 	return states
 }

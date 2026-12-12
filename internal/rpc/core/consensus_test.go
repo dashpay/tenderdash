@@ -19,7 +19,6 @@ import (
 // of their own version, so a client can check them against the block headers.
 // The proposer liveness pair, unset here, is reported filled in.
 func TestConsensusParamsHashAcrossVersion3(t *testing.T) {
-	tmtypes.SetMaxConsensusVersionForTesting(t, int32(types.VersionParams_CONSENSUS_VERSION_3))
 	const activation = 10
 	threshold := uint64(7)
 	legacy := *tmtypes.DefaultConsensusParams()

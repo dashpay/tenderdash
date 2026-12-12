@@ -693,7 +693,8 @@ func TestConsensusParamsValidationConsensusVersion(t *testing.T) {
 		{version: int32(tmproto.VersionParams_CONSENSUS_VERSION_0), valid: true},
 		{version: int32(tmproto.VersionParams_CONSENSUS_VERSION_1), valid: true},
 		{version: int32(tmproto.VersionParams_CONSENSUS_VERSION_2), valid: true},
-		{version: int32(tmproto.VersionParams_CONSENSUS_VERSION_2) + 1, valid: false},
+		{version: int32(tmproto.VersionParams_CONSENSUS_VERSION_3), valid: true},
+		{version: int32(tmproto.VersionParams_CONSENSUS_VERSION_3) + 1, valid: false},
 		{version: math.MaxInt32, valid: false},
 	} {
 		t.Run(strconv.Itoa(int(tc.version)), func(t *testing.T) {
@@ -709,29 +710,9 @@ func TestConsensusParamsValidationConsensusVersion(t *testing.T) {
 	}
 }
 
-// The test-only override admits a defined version above MaxConsensusVersion for
-// the rest of the test and restores the production limit afterwards.
-func TestSetMaxConsensusVersionForTesting(t *testing.T) {
-	v3 := int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
-	params := DefaultConsensusParams()
-	params.Version.ConsensusVersion = v3
-	require.ErrorContains(t, params.ValidateConsensusParams(), "unknown consensus version 3")
-
-	t.Run("override", func(t *testing.T) {
-		SetMaxConsensusVersionForTesting(t, v3)
-		assert.NoError(t, params.ValidateConsensusParams())
-		params.Version.ConsensusVersion = v3 + 1
-		assert.ErrorContains(t, params.ValidateConsensusParams(), "unknown consensus version 4")
-		params.Version.ConsensusVersion = v3
-	})
-
-	assert.ErrorContains(t, params.ValidateConsensusParams(), "unknown consensus version 3")
-}
-
 // A consensus version never decreases: a present version group with 0 is a
 // decrease, because protobuf cannot tell it from an omitted value.
 func TestConsensusParamsValidateUpdateConsensusVersion(t *testing.T) {
-	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	for _, tc := range []struct {
 		name    string
 		current int32
@@ -763,18 +744,21 @@ func TestConsensusParamsValidateUpdateConsensusVersion(t *testing.T) {
 }
 
 // completeVersion3Update returns an update that raises the consensus version to
-// 3 and names every parameter group and duration, without a voting threshold.
+// 3 and names every parameter group, duration and witness limit, without a
+// voting threshold.
 func completeVersion3Update() *tmproto.ConsensusParams {
 	params := *DefaultConsensusParams()
 	params.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
 	params.Timeout.ProposerHeartbeat, params.Timeout.ProposerSilence = time.Second, 5*time.Second
+	params.Block.MaxWitnessBytes, params.Block.WitnessRetention = 1<<20, 100
 	pb := params.ToProto()
 	return &pb
 }
 
 // An update raising the consensus version from below 3 to 3 or later names every
-// group and duration itself; an absent voting threshold is the one allowed
-// omission. Other updates are not checked for completeness.
+// group and duration itself, and both witness limits with positive values; an
+// absent voting threshold is the one allowed omission. Other updates are not
+// checked for completeness.
 func TestConsensusParamsValidateActivation(t *testing.T) {
 	const missing = "must name every parameter group and duration"
 	v := func(n tmproto.VersionParams_ConsensusVersion) *tmproto.VersionParams {
@@ -806,6 +790,9 @@ func TestConsensusParamsValidateActivation(t *testing.T) {
 		{"not activating: already 3", 3, func(u *tmproto.ConsensusParams) {
 			*u = tmproto.ConsensusParams{Block: u.Block}
 		}, nil},
+		{"not activating: already 3, witnesses forbidden", 3, func(u *tmproto.ConsensusParams) {
+			*u = tmproto.ConsensusParams{Block: &tmproto.BlockParams{MaxBytes: u.Block.MaxBytes, MaxGas: -1}}
+		}, nil},
 		{"not activating: raises below 3", 0, func(u *tmproto.ConsensusParams) {
 			*u = tmproto.ConsensusParams{Version: v(2)}
 		}, nil},
@@ -816,6 +803,13 @@ func TestConsensusParamsValidateActivation(t *testing.T) {
 		{"synchrony", 2, func(u *tmproto.ConsensusParams) { u.Synchrony = nil }, []string{"synchrony"}},
 		{"timeout", 2, func(u *tmproto.ConsensusParams) { u.Timeout = nil }, []string{"timeout"}},
 		{"abci", 2, func(u *tmproto.ConsensusParams) { u.Abci = nil }, []string{"abci"}},
+		{"block.max_witness_bytes zero", 2, func(u *tmproto.ConsensusParams) { u.Block.MaxWitnessBytes = 0 },
+			[]string{"block.max_witness_bytes"}},
+		{"block.witness_retention zero", 2, func(u *tmproto.ConsensusParams) { u.Block.WitnessRetention = 0 },
+			[]string{"block.witness_retention"}},
+		{"both witness limits zero", 0, func(u *tmproto.ConsensusParams) {
+			u.Block.MaxWitnessBytes, u.Block.WitnessRetention = 0, 0
+		}, []string{"block.max_witness_bytes, block.witness_retention"}},
 		{"evidence.max_age_duration zero", 2, func(u *tmproto.ConsensusParams) { u.Evidence.MaxAgeDuration = 0 },
 			[]string{"evidence.max_age_duration"}},
 		{"evidence.max_age_duration negative", 2, func(u *tmproto.ConsensusParams) { u.Evidence.MaxAgeDuration = -1 },
@@ -858,6 +852,44 @@ func TestConsensusParamsValidateActivation(t *testing.T) {
 		})
 	}
 	assert.NoError(t, DefaultConsensusParams().ValidateActivation(nil))
+}
+
+func TestConsensusParamsValidateInitialWitnessLimits(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		version    int32
+		maxWitness int64
+		retention  int64
+		wantErr    string
+		forbidErr  string
+	}{
+		{"v0 allows zero limits", 0, 0, 0, "", ""},
+		{"v2 allows zero limits", 2, 0, 0, "", ""},
+		{"v3 positive limits", 3, 1 << 20, 100, "", ""},
+		{"v3 both zero", 3, 0, 0, "missing: block.max_witness_bytes, block.witness_retention", ""},
+		{"v3 zero max_witness_bytes", 3, 0, 100, "missing: block.max_witness_bytes", "block.witness_retention"},
+		{"v3 zero witness_retention", 3, 1 << 20, 0, "missing: block.witness_retention", "block.max_witness_bytes"},
+		{"v3 negative max_witness_bytes", 3, -1, 100, "missing: block.max_witness_bytes", "block.witness_retention"},
+		{"v3 negative witness_retention", 3, 1 << 20, -1, "missing: block.witness_retention", "block.max_witness_bytes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			params := *DefaultConsensusParams()
+			params.Version.ConsensusVersion = tc.version
+			params.Block.MaxWitnessBytes = tc.maxWitness
+			params.Block.WitnessRetention = tc.retention
+
+			err := params.ValidateInitialWitnessLimits()
+			if tc.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, "must set block witness limits above 0")
+			assert.ErrorContains(t, err, tc.wantErr)
+			if tc.forbidErr != "" {
+				assert.NotContains(t, err.Error(), tc.forbidErr)
+			}
+		})
+	}
 }
 
 // The witness parameters (BlockParams fields 4 and 5) survive every
@@ -905,37 +937,48 @@ func TestConsensusParamsUpdateBlockWitnessFields(t *testing.T) {
 	assert.Equal(t, current.Block, untouched.Block)
 }
 
-// Until segregated witness is implemented, validation rejects any non-zero
-// witness parameter, at every consensus version.
+// Witness parameters follow the CONSENSUS_VERSION_3 rules: non-negative,
+// positive values require version 3, max_witness_bytes > 0 requires
+// witness_retention > 0 and max_bytes + max_witness_bytes <= MaxBlockSizeBytes - 1 MiB.
 func TestConsensusParamsValidationWitnessFields(t *testing.T) {
-	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
-	for _, version := range []int32{0, 2, 3} {
-		for _, tc := range []struct {
-			name                  string
-			maxWitness, retention int64
-			valid                 bool
-		}{
-			{"zero", 0, 0, true},
-			{"max witness bytes", 1000, 20, false},
-			{"retention only", 0, 20, false},
-			{"negative max witness bytes", -1, 0, false},
-			{"negative retention", 0, -1, false},
-		} {
-			t.Run(strconv.Itoa(int(version))+"/"+tc.name, func(t *testing.T) {
-				params := DefaultConsensusParams()
-				params.Version.ConsensusVersion = version
-				params.Timeout.ProposerHeartbeat = time.Second
-				params.Timeout.ProposerSilence = 5 * time.Second
-				params.Block.MaxWitnessBytes = tc.maxWitness
-				params.Block.WitnessRetention = tc.retention
-				err := params.ValidateConsensusParams()
-				if tc.valid {
-					assert.NoError(t, err)
-				} else {
-					assert.ErrorContains(t, err, "segregated witness")
-				}
-			})
-		}
+	const maxCombined = MaxBlockSizeBytes - (1 << 20)
+	for _, tc := range []struct {
+		name                            string
+		version                         int32
+		maxBytes, maxWitness, retention int64
+		valid                           bool
+	}{
+		{"v0 zero", 0, 22020096, 0, 0, true},
+		{"v0 max witness", 0, 22020096, 1000, 20, false},
+		{"v0 retention only", 0, 22020096, 0, 20, false},
+		{"v2 zero at max block size", 2, MaxBlockSizeBytes, 0, 0, true},
+		{"v2 max witness", 2, 22020096, 1000, 20, false},
+		{"v2 retention only", 2, 22020096, 0, 20, false},
+		{"v3 zero at max block size", 3, MaxBlockSizeBytes, 0, 0, true},
+		{"v3 retention only", 3, MaxBlockSizeBytes, 0, 20, true},
+		{"v3 max witness without retention", 3, 22020096, 1000, 0, false},
+		{"v3 valid witness params", 3, 22020096, 1000, 20, true},
+		{"v3 exact combined limit", 3, maxCombined - 1024, 1024, 1, true},
+		{"v3 over combined limit", 3, maxCombined - 1024, 1025, 1, false},
+		{"v3 max witness overflow", 3, 1024, math.MaxInt64, 1, false},
+		{"v3 negative max witness", 3, 22020096, -1, 0, false},
+		{"v3 negative retention", 3, 22020096, 0, -1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			params := DefaultConsensusParams()
+			params.Version.ConsensusVersion = tc.version
+			params.Timeout.ProposerHeartbeat = time.Second
+			params.Timeout.ProposerSilence = 5 * time.Second
+			params.Block.MaxBytes = tc.maxBytes
+			params.Block.MaxWitnessBytes = tc.maxWitness
+			params.Block.WitnessRetention = tc.retention
+			err := params.ValidateConsensusParams()
+			if tc.valid {
+				assert.NoError(t, err)
+			} else {
+				assert.Error(t, err)
+			}
+		})
 	}
 }
 
@@ -1018,7 +1061,6 @@ func TestConsensusParamsUpdateVotingPowerThreshold(t *testing.T) {
 // ValidateUpdate rejects. Below 3 an update naming either sets the pair from
 // the update alone, so the other is derived again, as history was built.
 func TestConsensusParamsUpdateProposerLivenessPair(t *testing.T) {
-	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	dur := func(d time.Duration) *time.Duration { return &d }
 	v3 := &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_CONSENSUS_VERSION_3}
 	const heartbeat, silence = 2 * time.Second, 10 * time.Second
@@ -1109,7 +1151,6 @@ func TestConsensusParamsUpdateProposerLivenessPair(t *testing.T) {
 
 // Different patches that reach the same state give equal params and hashes.
 func TestConsensusParamsUpdateSameStateFromDifferentPatches(t *testing.T) {
-	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	threshold := func(v uint64) *tmproto.ValidatorParams_VotingPowerThreshold {
 		return &tmproto.ValidatorParams_VotingPowerThreshold{VotingPowerThreshold: v}
 	}

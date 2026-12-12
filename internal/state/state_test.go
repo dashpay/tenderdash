@@ -794,7 +794,7 @@ func TestStateFromProtoIgnoresStoredAppVersion(t *testing.T) {
 }
 
 func TestStateRejectsUnsupportedConsensusVersion(t *testing.T) {
-	const v3 = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+	const vUnsupported = types.MaxConsensusVersion + 1
 
 	tearDown, stateDB, state := setupTestCase(t)
 	defer tearDown(t)
@@ -803,11 +803,11 @@ func TestStateRejectsUnsupportedConsensusVersion(t *testing.T) {
 	state.LastBlockHeight = 1
 	state.LastValidators = state.Validators
 	state.LastHeightConsensusParamsChanged = 2
-	state.ConsensusParams.Version.ConsensusVersion = v3
+	state.ConsensusParams.Version.ConsensusVersion = vUnsupported
 	require.NoError(t, stateStore.Save(state))
 
 	wantErr := fmt.Sprintf("consensus version %d is not supported; this binary implements 0 to %d",
-		v3, types.MaxConsensusVersion)
+		vUnsupported, types.MaxConsensusVersion)
 
 	t.Run("Load rejects persisted unsupported version", func(t *testing.T) {
 		_, err := stateStore.Load()
@@ -832,8 +832,10 @@ func TestStateRejectsUnsupportedConsensusVersion(t *testing.T) {
 		require.ErrorContains(t, err, wantErr)
 	})
 
-	t.Run("admitted when test limit is raised", func(t *testing.T) {
-		types.SetMaxConsensusVersionForTesting(t, v3)
+	t.Run("admits version 3", func(t *testing.T) {
+		const v3 = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+		state.ConsensusParams.Version.ConsensusVersion = v3
+		require.NoError(t, stateStore.Save(state))
 
 		loaded, err := stateStore.Load()
 		require.NoError(t, err)

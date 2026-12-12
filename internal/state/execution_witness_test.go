@@ -54,9 +54,6 @@ type witnessExecFixture struct {
 // consensus parameters have the given version and Block.MaxWitnessBytes.
 func newWitnessExecFixture(t *testing.T, version int32, maxWitnessBytes int64) *witnessExecFixture {
 	t.Helper()
-	if version >= version3 {
-		types.SetMaxConsensusVersionForTesting(t, version3)
-	}
 	ctx := t.Context()
 	logger := log.NewNopLogger()
 	app := abcimocks.NewApplication(t)
@@ -478,10 +475,10 @@ func TestValidateBlockIgnoresWitnessHeaderBeforeActivation(t *testing.T) {
 // activates version 3: the parameters in force at the block's height decide.
 func TestFinalizeBlockStripsWitnessHeaderBeforeActivation(t *testing.T) {
 	f := newWitnessExecFixture(t, 2, 0)
-	types.SetMaxConsensusVersionForTesting(t, version3)
 	activation := *types.DefaultConsensusParams()
 	activation.Version.ConsensusVersion = version3
 	activation.Timeout.ProposerHeartbeat, activation.Timeout.ProposerSilence = time.Second, 5*time.Second
+	activation.Block.MaxWitnessBytes, activation.Block.WitnessRetention = 1<<20, 100
 	update := activation.ToProto()
 
 	f.pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything, mock.Anything).

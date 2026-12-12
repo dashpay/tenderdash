@@ -346,7 +346,6 @@ func TestStoreLoadConsensusParams(t *testing.T) {
 // the presence of their voting threshold, so a restarted node reproduces the
 // full hash its blocks committed.
 func TestStoreConsensusParamsVersion3RoundTrip(t *testing.T) {
-	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	const height = 5
 	zero, positive := uint64(0), uint64(7)
 	for name, threshold := range map[string]*uint64{"absent": nil, "zero": &zero, "positive": &positive} {

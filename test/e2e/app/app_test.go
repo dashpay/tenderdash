@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/base64"
 	"os"
 	"path/filepath"
@@ -19,6 +20,8 @@ import (
 	abci "github.com/dashpay/tenderdash/abci/types"
 	"github.com/dashpay/tenderdash/crypto"
 	tmtypes "github.com/dashpay/tenderdash/proto/tendermint/types"
+	tmversion "github.com/dashpay/tenderdash/proto/tendermint/version"
+	"github.com/dashpay/tenderdash/types"
 )
 
 func newApp(t *testing.T) *Application {
@@ -232,4 +235,149 @@ func TestPrepareProposalKeepsWitnesses(t *testing.T) {
 	require.Len(t, resp.TxRecords, 2)
 	assert.Empty(t, resp.TxRecords[0].Witness)
 	assert.Equal(t, witness, resp.TxRecords[1].Witness)
+}
+
+// genesisParamsConfig returns the genesis_consensus_params value of a CONSENSUS_VERSION_2
+// genesis with non-default evidence and block limits, as the runner writes it.
+func genesisParamsConfig(t *testing.T) (types.ConsensusParams, string) {
+	genesis := *types.DefaultConsensusParams()
+	genesis.Validator.PubKeyTypes = append(genesis.Validator.PubKeyTypes, types.ABCIPubKeyTypeBLS12381)
+	genesis.Version.ConsensusVersion = 2
+	genesis.Evidence.MaxAgeNumBlocks = 7
+	genesis.Evidence.MaxAgeDuration = 500 * time.Millisecond
+	genesis.Evidence.MaxBytes = 52428
+	genesis.Block.MaxBytes = 262144
+	pb := genesis.ToProto()
+	bz, err := pb.Marshal()
+	require.NoError(t, err)
+	return genesis, base64.StdEncoding.EncodeToString(bz)
+}
+
+func TestConsensusVersion3UpdateIsComplete(t *testing.T) {
+	genesis, encoded := genesisParamsConfig(t)
+	cfg := kvstore.DefaultConfig(t.TempDir())
+	cfg.ConsensusVersionUpdates = map[string]int32{"1": 3}
+	cfg.GenesisConsensusParams = encoded
+	cfg.MaxWitnessBytes = 1048576
+	cfg.WitnessRetention = 5
+	app, err := NewApplication(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = app.Close() })
+
+	resp, err := app.PrepareProposal(context.Background(), &abci.RequestPrepareProposal{
+		Height:     1,
+		Time:       time.Now(),
+		MaxTxBytes: 1024,
+	})
+	require.NoError(t, err)
+	require.NotNil(t, resp.ConsensusParamUpdates)
+	require.NotNil(t, resp.ConsensusParamUpdates.Version)
+	assert.EqualValues(t, 3, resp.ConsensusParamUpdates.Version.ConsensusVersion)
+	require.NotNil(t, resp.ConsensusParamUpdates.Block)
+	assert.EqualValues(t, 1048576, resp.ConsensusParamUpdates.Block.MaxWitnessBytes)
+	assert.EqualValues(t, 5, resp.ConsensusParamUpdates.Block.WitnessRetention)
+
+	merged := genesis.UpdateConsensusParams(resp.ConsensusParamUpdates)
+	require.NoError(t, merged.ValidateConsensusParams())
+	require.NoError(t, genesis.ValidateUpdate(merged))
+	// Activation changes only the version, the durations and the witness fields.
+	assert.Equal(t, genesis.Evidence, merged.Evidence)
+	assert.Equal(t, genesis.Block.MaxBytes, merged.Block.MaxBytes)
+	assert.Equal(t, genesis.Validator, merged.Validator)
+}
+
+func TestConsensusVersion3UpdateRequiresGenesisParams(t *testing.T) {
+	cfg := kvstore.DefaultConfig(t.TempDir())
+	cfg.ConsensusVersionUpdates = map[string]int32{"1": 3}
+	_, err := NewApplication(cfg)
+	require.ErrorContains(t, err, "genesis_consensus_params")
+}
+
+// witnessEnvelope returns a version-1 envelope of body committing to witness.
+func witnessEnvelope(witness []byte, body string) []byte {
+	hash := sha256.Sum256(witness)
+	tx := append([]byte{types.EnvelopeMarker, types.EnvelopeVersion1}, hash[:]...)
+	return append(tx, body...)
+}
+
+// witnessProposal returns a ProcessProposal request for a block with a sidecar:
+// one envelope and its witness.
+func witnessProposal(t *testing.T) abci.RequestProcessProposal {
+	witness := []byte("witness-bytes")
+	tx := witnessEnvelope(witness, "a=1")
+	require.NoError(t, types.ValidateWitnessPair(tx, witness))
+	return abci.RequestProcessProposal{
+		Height:               1,
+		Time:                 time.Now().UTC(),
+		Version:              &tmversion.Consensus{Block: 14, App: kvstore.ProtocolVersion},
+		Txs:                  [][]byte{tx},
+		Witnesses:            [][]byte{witness},
+		WitnessPartSetHeader: &tmtypes.PartSetHeader{Total: 1, Hash: crypto.Checksum(witness)},
+	}
+}
+
+func newAppFactory(t *testing.T, mode string) func() (abci.Application, error) {
+	return func() (abci.Application, error) {
+		cfg := kvstore.DefaultConfig(t.TempDir())
+		cfg.WitnessMode = mode
+		a, err := NewApplication(cfg)
+		if err != nil {
+			return nil, err
+		}
+		t.Cleanup(func() { _ = a.Close() })
+		return a, nil
+	}
+}
+
+func TestWitnessRejectMode(t *testing.T) {
+	app, err := newAppFactory(t, "reject")()
+	require.NoError(t, err)
+	req := witnessProposal(t)
+
+	// Plain tx without witness is accepted.
+	checkPlain, err := app.CheckTx(context.Background(), &abci.RequestCheckTx{Tx: []byte("a=1")})
+	require.NoError(t, err)
+	assert.Zero(t, checkPlain.Code)
+
+	// An envelope with its witness is explicitly rejected.
+	checkWitness, err := app.CheckTx(context.Background(), &abci.RequestCheckTx{
+		Tx:      req.Txs[0],
+		Witness: req.Witnesses[0],
+	})
+	require.NoError(t, err)
+	assert.NotZero(t, checkWitness.Code)
+
+	// A block with a sidecar is rejected alike with witnesses supplied or omitted.
+	err = VerifyWitnessOmissionDeterminism(context.Background(), newAppFactory(t, "reject"), req,
+		&abci.RequestExtendVote{Height: 1}, [][]byte{nil})
+	require.NoError(t, err)
+	procResp, err := app.ProcessProposal(context.Background(), &req)
+	require.NoError(t, err)
+	assert.Equal(t, abci.ResponseProcessProposal_REJECT, procResp.Status)
+}
+
+// witnessIgnoringApp answers every ProcessProposal as if witnesses were omitted.
+type witnessIgnoringApp struct{ abci.Application }
+
+func (a witnessIgnoringApp) ProcessProposal(ctx context.Context, req *abci.RequestProcessProposal) (*abci.ResponseProcessProposal, error) {
+	r := *req
+	r.Witnesses, r.WitnessesOmitted = nil, true
+	return a.Application.ProcessProposal(ctx, &r)
+}
+
+func TestVerifyWitnessOmissionDeterminism(t *testing.T) {
+	req := witnessProposal(t)
+	extReq := &abci.RequestExtendVote{Height: 1}
+	// The envelope without its witness does not match.
+	mismatched := [][]byte{nil}
+
+	err := VerifyWitnessOmissionDeterminism(context.Background(), newAppFactory(t, "allow"), req, extReq, mismatched)
+	require.NoError(t, err)
+
+	ignoring := func() (abci.Application, error) {
+		a, err := newAppFactory(t, "allow")()
+		return witnessIgnoringApp{a}, err
+	}
+	err = VerifyWitnessOmissionDeterminism(context.Background(), ignoring, req, extReq, mismatched)
+	require.ErrorContains(t, err, "did not reject mismatched witnesses")
 }

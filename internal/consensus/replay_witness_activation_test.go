@@ -23,10 +23,7 @@ import (
 // Replay across a CONSENSUS_VERSION_3 activation whose first heights carry
 // sidecars: heights below the activation replay without witness fields, heights
 // from it with the stored sidecar (or omitted when pruned), on every replay path.
-// The parameter guard still refuses MaxWitnessBytes > 0 in an update, so the
-// witness parameters are set on both nodes' state after the activating block.
 func TestReplayAcrossVersion3ActivationWithSidecars(t *testing.T) {
-	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	ctx := t.Context()
 	const (
 		chainSize   = 6
@@ -37,6 +34,7 @@ func TestReplayAcrossVersion3ActivationWithSidecars(t *testing.T) {
 	full := *params
 	full.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
 	full.Timeout.ProposerHeartbeat, full.Timeout.ProposerSilence = 2e9, 9e9
+	full.Block.MaxWitnessBytes, full.Block.WitnessRetention = 1<<20, 10
 	updates := map[int64]tmproto.ConsensusParams{
 		raiseHeight:    {Version: &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_CONSENSUS_VERSION_2}},
 		activation - 1: full.ToProto(),
@@ -103,11 +101,6 @@ func TestReplayAcrossVersion3ActivationWithSidecars(t *testing.T) {
 			step.node.state, _, err = step.node.exec.FinalizeBlock(ctx, step.node.state, step.changes, blockID, block,
 				commit, types.VerifiedCommit{})
 			require.NoError(t, err, "height %d", height)
-			if height == activation-1 {
-				step.node.state.ConsensusParams.Block.MaxWitnessBytes = 1 << 20
-				step.node.state.ConsensusParams.Block.WitnessRetention = 10
-				require.NoError(t, step.node.stateStore.Save(step.node.state))
-			}
 		}
 		states = append(states, validator.state)
 		blocks = append(blocks, block)

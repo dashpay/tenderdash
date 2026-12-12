@@ -5,10 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strconv"
 	"strings"
-	"sync/atomic"
-	"testing"
 	"time"
 
 	"github.com/dashpay/tenderdash/crypto/bls12381"
@@ -88,42 +85,15 @@ type VersionParams struct {
 }
 
 // MaxConsensusVersion is the highest consensus version this binary implements.
-const MaxConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_2)
-
-// maxConsensusVersionForTesting, when above MaxConsensusVersion, is the highest
-// consensus version validation accepts. Only SetMaxConsensusVersionForTesting
-// sets it, and only in a test binary.
-var maxConsensusVersionForTesting atomic.Int32
-
-func maxConsensusVersion() int32 {
-	return max(MaxConsensusVersion, maxConsensusVersionForTesting.Load())
-}
+const MaxConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
 
 // ValidateSupported reports an error if the consensus version is outside the
 // range this binary implements.
 func (v VersionParams) ValidateSupported() error {
-	if maxV := maxConsensusVersion(); v.ConsensusVersion < 0 || v.ConsensusVersion > maxV {
-		return fmt.Errorf("consensus version %d is not supported; this binary implements 0 to %d", v.ConsensusVersion, maxV)
+	if v.ConsensusVersion < 0 || v.ConsensusVersion > MaxConsensusVersion {
+		return fmt.Errorf("consensus version %d is not supported; this binary implements 0 to %d", v.ConsensusVersion, MaxConsensusVersion)
 	}
 	return nil
-}
-
-// SetMaxConsensusVersionForTesting makes validation accept consensus versions up
-// to v, a defined version above MaxConsensusVersion, until tb ends, so tests can
-// exercise a version this binary does not release yet. It panics outside a test
-// binary, and in a parallel test, as the limit is global.
-func SetMaxConsensusVersionForTesting(tb testing.TB, v int32) {
-	if !testing.Testing() {
-		panic("SetMaxConsensusVersionForTesting should only be used in tests")
-	}
-	tb.Helper()
-	if _, ok := tmproto.VersionParams_ConsensusVersion_name[v]; !ok || v <= MaxConsensusVersion {
-		tb.Fatalf("consensus version %d is not a defined version above %d", v, MaxConsensusVersion)
-	}
-	// Setenv refuses parallel tests; nothing reads the variable.
-	tb.Setenv("TENDERDASH_MAX_CONSENSUS_VERSION_FOR_TESTING", strconv.Itoa(int(v)))
-	prev := maxConsensusVersionForTesting.Swap(v)
-	tb.Cleanup(func() { maxConsensusVersionForTesting.Store(prev) })
 }
 
 // FullCommitmentEnabled reports whether the parameters are FULL, which
@@ -434,10 +404,30 @@ func (params ConsensusParams) ValidateConsensusParams() error {
 			params.Block.MaxGas)
 	}
 
-	if params.Block.MaxWitnessBytes != 0 || params.Block.WitnessRetention != 0 {
-		return fmt.Errorf("block.MaxWitnessBytes (%d) and block.WitnessRetention (%d) must be 0: "+
-			"this binary does not implement segregated witness",
-			params.Block.MaxWitnessBytes, params.Block.WitnessRetention)
+	if params.Block.MaxWitnessBytes < 0 {
+		return fmt.Errorf("block.MaxWitnessBytes must be greater or equal to 0. Got %d",
+			params.Block.MaxWitnessBytes)
+	}
+	if params.Block.WitnessRetention < 0 {
+		return fmt.Errorf("block.WitnessRetention must be greater or equal to 0. Got %d",
+			params.Block.WitnessRetention)
+	}
+	if !params.Version.SegregatedWitnessEnabled() &&
+		(params.Block.MaxWitnessBytes > 0 || params.Block.WitnessRetention > 0) {
+		return fmt.Errorf("block.MaxWitnessBytes (%d) and block.WitnessRetention (%d) require consensus version >= %d",
+			params.Block.MaxWitnessBytes, params.Block.WitnessRetention,
+			tmproto.VersionParams_CONSENSUS_VERSION_3)
+	}
+	if params.Block.MaxWitnessBytes > 0 {
+		if params.Block.WitnessRetention <= 0 {
+			return fmt.Errorf("block.WitnessRetention must be greater than 0 while block.MaxWitnessBytes > 0. Got %d",
+				params.Block.WitnessRetention)
+		}
+		const maxCombinedBlockAndWitnessBytes = MaxBlockSizeBytes - (1 << 20)
+		if params.Block.MaxWitnessBytes > maxCombinedBlockAndWitnessBytes-params.Block.MaxBytes {
+			return fmt.Errorf("block.MaxBytes (%d) + block.MaxWitnessBytes (%d) exceeds limit %d",
+				params.Block.MaxBytes, params.Block.MaxWitnessBytes, maxCombinedBlockAndWitnessBytes)
+		}
 	}
 
 	if params.Evidence.MaxAgeNumBlocks <= 0 {
@@ -506,8 +496,8 @@ func (params ConsensusParams) ValidateConsensusParams() error {
 			tp.ProposerSilence, tp.ProposerHeartbeat)
 	}
 
-	if v, maxV := params.Version.ConsensusVersion, maxConsensusVersion(); v < 0 || v > maxV {
-		return fmt.Errorf("unknown consensus version %d; this binary implements 0 to %d", v, maxV)
+	if v := params.Version.ConsensusVersion; v < 0 || v > MaxConsensusVersion {
+		return fmt.Errorf("unknown consensus version %d; this binary implements 0 to %d", v, MaxConsensusVersion)
 	}
 
 	if len(params.Validator.PubKeyTypes) == 0 {
@@ -590,8 +580,9 @@ func (params ConsensusParams) ValidateUpdate(next ConsensusParams) error {
 // itself. Values kept from legacy params are not committed by their hash, so
 // they must not reach the first full commitment; only the voting power
 // threshold may be left out. evidence.max_age_duration and the proposer
-// liveness durations count as named only when positive. It checks update
-// itself, which the merge into params cannot complete.
+// liveness durations count as named only when positive, and so do both witness
+// limits, since segregated witness activates with it. It checks update itself,
+// which the merge into params cannot complete.
 func (params ConsensusParams) ValidateActivation(update *tmproto.ConsensusParams) error {
 	next := VersionParams{ConsensusVersion: int32(update.GetVersion().GetConsensusVersion())}
 	if params.Version.FullCommitmentEnabled() || update.GetVersion() == nil || !next.FullCommitmentEnabled() {
@@ -604,7 +595,13 @@ func (params ConsensusParams) ValidateActivation(update *tmproto.ConsensusParams
 			missing = append(missing, name)
 		}
 	}
-	need(update.Block != nil, "block")
+	if b := update.Block; b == nil {
+		need(false, "block")
+	} else {
+		// Not nullable: zero counts as not named.
+		need(b.MaxWitnessBytes > 0, "block.max_witness_bytes")
+		need(b.WitnessRetention > 0, "block.witness_retention")
+	}
 	if e := update.Evidence; e == nil {
 		need(false, "evidence")
 	} else {
@@ -633,8 +630,30 @@ func (params ConsensusParams) ValidateActivation(update *tmproto.ConsensusParams
 
 	if len(missing) > 0 {
 		return fmt.Errorf("an update raising the consensus version from %d to %d must name every parameter group "+
-			"and duration, each duration positive; missing: %s", params.Version.ConsensusVersion, next.ConsensusVersion,
+			"and duration, each duration and both block witness limits positive; missing: %s", params.Version.ConsensusVersion, next.ConsensusVersion,
 			strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// ValidateInitialWitnessLimits checks that initial consensus parameters at
+// CONSENSUS_VERSION_3 or later set both witness limits above 0. Genesis and the
+// merged InitChain result activate segregated witnesses before the first block,
+// whereas later block updates may set MaxWitnessBytes to 0 to forbid witnesses.
+func (params ConsensusParams) ValidateInitialWitnessLimits() error {
+	if !params.Version.SegregatedWitnessEnabled() {
+		return nil
+	}
+	var missing []string
+	if params.Block.MaxWitnessBytes <= 0 {
+		missing = append(missing, "block.max_witness_bytes")
+	}
+	if params.Block.WitnessRetention <= 0 {
+		missing = append(missing, "block.witness_retention")
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("initial consensus parameters at consensus version %d must set block witness limits above 0; missing: %s",
+			params.Version.ConsensusVersion, strings.Join(missing, ", "))
 	}
 	return nil
 }

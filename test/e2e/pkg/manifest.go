@@ -60,6 +60,10 @@ type Manifest struct {
 	// not specified are not changed.
 	ValidatorUpdates map[string]map[string]int64 `toml:"validator_update"`
 
+	// InitialConsensusVersion sets the initial consensus_params.version.consensus
+	// in genesis. Defaults to 0.
+	InitialConsensusVersion int32 `toml:"initial_consensus_version"`
+
 	// ConsensusVersionUpdates is a map of heights to consensus versions, and
 	// will be sent by the ABCI application as a consensus params update.
 	// For example, the following sets the consensus version to 1 at height 1000:
@@ -67,6 +71,15 @@ type Manifest struct {
 	// [consensus_version_updates]
 	// 1000 = 1
 	ConsensusVersionUpdates map[string]int32 `toml:"consensus_version_updates"`
+
+	// MaxWitnessBytes and WitnessRetention configure BlockParams witness limits
+	// for consensus version 3 genesis and activating updates.
+	MaxWitnessBytes  int64 `toml:"max_witness_bytes"`
+	WitnessRetention int64 `toml:"witness_retention"`
+
+	// WitnessMode selects how the e2e application handles witnesses:
+	// "" or "allow" accepts witnesses; "reject" explicitly rejects them.
+	WitnessMode string `toml:"witness_mode"`
 	// ChainLockUpdates is a map of heights at which a new chain lock should be proposed
 	// The first number is the tendermint height, and the second is the
 	//
@@ -198,6 +211,11 @@ type ManifestNode struct {
 	// 0, which retains all blocks. Must be greater that PersistInterval,
 	// SnapshotInterval and EvidenceAgeHeight.
 	RetainBlocks uint64 `toml:"retain_blocks"`
+
+	// SidecarPruning enables witness sidecar pruning on this node (off by default).
+	SidecarPruning bool `toml:"sidecar_pruning"`
+	// SidecarRetention sets the node-local sidecar retention count when SidecarPruning is true.
+	SidecarRetention int64 `toml:"sidecar_retention"`
 
 	P2PMaxConnections            uint16        `toml:"p2p_max_connections"`
 	P2PMaxOutgoingConnections    uint16        `toml:"p2p_max_outgoing_connections"`

@@ -406,8 +406,11 @@ func TestNodeSetAppVersion(t *testing.T) {
 	// default config uses the kvstore app
 	appVersion := kvstore.ProtocolVersion
 
-	// node info reports the version returned by the handshake
+	// node info reports the version returned by the handshake, while P2P and
+	// block protocol versions stay unchanged.
 	assert.Equal(t, appVersion, n.nodeInfo.ProtocolVersion.App)
+	assert.Equal(t, uint64(11), n.nodeInfo.ProtocolVersion.P2P)
+	assert.Equal(t, uint64(14), n.nodeInfo.ProtocolVersion.Block)
 }
 
 // A seed runs no application, so it reports application version 0.
