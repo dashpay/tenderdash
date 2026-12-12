@@ -646,6 +646,65 @@ func (_c *BlockStore_LoadSeenCommitAt_Call) RunAndReturn(run func(height int64) 
 	return _c
 }
 
+// LoadWitnessPart provides a mock function for the type BlockStore
+func (_mock *BlockStore) LoadWitnessPart(height int64, index int) *types.Part {
+	ret := _mock.Called(height, index)
+
+	if len(ret) == 0 {
+		panic("no return value specified for LoadWitnessPart")
+	}
+
+	var r0 *types.Part
+	if returnFunc, ok := ret.Get(0).(func(int64, int) *types.Part); ok {
+		r0 = returnFunc(height, index)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*types.Part)
+		}
+	}
+	return r0
+}
+
+// BlockStore_LoadWitnessPart_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'LoadWitnessPart'
+type BlockStore_LoadWitnessPart_Call struct {
+	*mock.Call
+}
+
+// LoadWitnessPart is a helper method to define mock.On call
+//   - height int64
+//   - index int
+func (_e *BlockStore_Expecter) LoadWitnessPart(height any, index any) *BlockStore_LoadWitnessPart_Call {
+	return &BlockStore_LoadWitnessPart_Call{Call: _e.mock.On("LoadWitnessPart", height, index)}
+}
+
+func (_c *BlockStore_LoadWitnessPart_Call) Run(run func(height int64, index int)) *BlockStore_LoadWitnessPart_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 int64
+		if args[0] != nil {
+			arg0 = args[0].(int64)
+		}
+		var arg1 int
+		if args[1] != nil {
+			arg1 = args[1].(int)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *BlockStore_LoadWitnessPart_Call) Return(part *types.Part) *BlockStore_LoadWitnessPart_Call {
+	_c.Call.Return(part)
+	return _c
+}
+
+func (_c *BlockStore_LoadWitnessPart_Call) RunAndReturn(run func(height int64, index int) *types.Part) *BlockStore_LoadWitnessPart_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // PruneBlocks provides a mock function for the type BlockStore
 func (_mock *BlockStore) PruneBlocks(height int64) (uint64, error) {
 	ret := _mock.Called(height)

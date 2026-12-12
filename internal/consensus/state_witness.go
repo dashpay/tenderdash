@@ -79,27 +79,30 @@ func collectProposalWitness(rs *cstypes.RoundState, header types.PartSetHeader) 
 // adoptBlockWitness points the round's sidecar at the one the assembled
 // ProposalBlock commits to: the parts collected for that header are kept,
 // any others dropped. A block whose commitment is not valid gets the invalid
-// verdict at once, with nothing allocated for it.
-func (s *StateData) adoptBlockWitness() {
+// verdict at once, with nothing allocated for it. It reports whether it began
+// collecting a sidecar, which peers then have to be told of.
+func (s *StateData) adoptBlockWitness() bool {
 	block := s.ProposalBlock
 	header := block.WitnessPartSetHeader
 	if header == nil {
 		s.ProposalWitness = nil
-		return
+		return false
 	}
 	w := s.ProposalWitness
 	if err := block.ValidateWitnessCommitment(s.state.ConsensusParams); err != nil {
 		s.ProposalWitness = &cstypes.BlockWitness{Header: *header, Verdict: cstypes.WitnessInvalid, FromBlock: true, Fault: err}
-		return
+		return false
 	}
-	if w.Holds(*header) {
+	created := !w.Holds(*header)
+	if created {
+		s.ProposalWitness = &cstypes.BlockWitness{Header: *header, Parts: types.NewPartSetFromHeader(*header), FromBlock: true}
+	} else {
 		adopted := *w
 		adopted.FromBlock = true
 		s.updateProposalWitness(&adopted)
-	} else {
-		s.ProposalWitness = &cstypes.BlockWitness{Header: *header, Parts: types.NewPartSetFromHeader(*header), FromBlock: true}
 	}
 	s.validateSidecar()
+	return created
 }
 
 // validateSidecar checks the sidecar against ProposalBlock once both are held,

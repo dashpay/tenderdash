@@ -33,7 +33,8 @@ func TestStaleWitnessPartNotPassedOn(t *testing.T) {
 	ps.SetLaneAdmission(0, cs.msgInfoQueue.admitPeer(peer))
 	synced := make(chan struct{})
 	close(synced)
-	r := &Reactor{logger: log.NewNopLogger(), state: cs, peers: map[types.NodeID]*PeerState{peer: ps}, readySignal: synced}
+	r := &Reactor{logger: log.NewNopLogger(), state: cs, peers: map[types.NodeID]*PeerState{peer: ps}, readySignal: synced,
+		Metrics: NopMetrics()}
 	send := func(height int64) error {
 		return r.handleMessage(ctx, &p2p.Envelope{
 			From:      peer,

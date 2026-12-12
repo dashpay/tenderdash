@@ -124,6 +124,10 @@ type NewValidBlockMessage struct {
 	BlockPartSetHeader types.PartSetHeader
 	BlockParts         *bits.BitArray
 	IsCommit           bool
+	// The witness part set header and parts of the block's sidecar, nil when
+	// the block has none or the sender does not know it yet.
+	WitnessPartSetHeader *types.PartSetHeader
+	WitnessParts         *bits.BitArray
 }
 
 func (*NewValidBlockMessage) TypeTag() string { return "tendermint/NewValidBlockMessage" }
@@ -149,6 +153,29 @@ func (m *NewValidBlockMessage) ValidateBasic() error {
 	}
 	if m.BlockParts.Size() > int(types.MaxBlockPartsCount) {
 		return fmt.Errorf("blockParts bit array is too big: %d, max: %d", m.BlockParts.Size(), types.MaxBlockPartsCount)
+	}
+	return m.validateWitnessParts()
+}
+
+// validateWitnessParts checks that the witness fields are absent together, or
+// name a part set and which of its parts the sender holds.
+func (m *NewValidBlockMessage) validateWitnessParts() error {
+	header := m.WitnessPartSetHeader
+	if header == nil {
+		if m.WitnessParts != nil {
+			return errors.New("witnessParts without witnessPartSetHeader")
+		}
+		return nil
+	}
+	if err := header.ValidateBasic(); err != nil {
+		return fmt.Errorf("wrong WitnessPartSetHeader: %w", err)
+	}
+	if header.Total == 0 || header.Total > types.MaxBlockPartsCount {
+		return fmt.Errorf("witnessPartSetHeader total %d, want 1 to %d", header.Total, types.MaxBlockPartsCount)
+	}
+	if m.WitnessParts.Size() != int(header.Total) {
+		return fmt.Errorf("witnessParts bit array size %d not equal to WitnessPartSetHeader.Total %d",
+			m.WitnessParts.Size(), header.Total)
 	}
 	return nil
 }
@@ -502,17 +529,19 @@ func MsgToProto(msg Message) (*tmcons.Message, error) {
 	case *NewValidBlockMessage:
 		pbPartSetHeader := msg.BlockPartSetHeader.ToProto()
 		pbBits := msg.BlockParts.ToProto()
-		pb = tmcons.Message{
-			Sum: &tmcons.Message_NewValidBlock{
-				NewValidBlock: &tmcons.NewValidBlock{
-					Height:             msg.Height,
-					Round:              msg.Round,
-					BlockPartSetHeader: pbPartSetHeader,
-					BlockParts:         pbBits,
-					IsCommit:           msg.IsCommit,
-				},
-			},
+		nvb := &tmcons.NewValidBlock{
+			Height:             msg.Height,
+			Round:              msg.Round,
+			BlockPartSetHeader: pbPartSetHeader,
+			BlockParts:         pbBits,
+			IsCommit:           msg.IsCommit,
 		}
+		if msg.WitnessPartSetHeader != nil {
+			witnessHeader := msg.WitnessPartSetHeader.ToProto()
+			nvb.WitnessPartSetHeader = &witnessHeader
+			nvb.WitnessParts = msg.WitnessParts.ToProto()
+		}
+		pb = tmcons.Message{Sum: &tmcons.Message_NewValidBlock{NewValidBlock: nvb}}
 	case *ProposalMessage:
 		pbP := msg.Proposal.ToProto()
 		pb = tmcons.Message{
@@ -737,13 +766,25 @@ func MsgFromProto(msg proto.Message) (Message, error) {
 			return nil, fmt.Errorf("parts to proto error: %w", err)
 		}
 
-		pb = &NewValidBlockMessage{
+		nvb := &NewValidBlockMessage{
 			Height:             msg.Height,
 			Round:              msg.Round,
 			BlockPartSetHeader: *pbPartSetHeader,
 			BlockParts:         pbBits,
 			IsCommit:           msg.IsCommit,
 		}
+		if msg.WitnessPartSetHeader != nil {
+			if nvb.WitnessPartSetHeader, err = types.PartSetHeaderFromProto(msg.WitnessPartSetHeader); err != nil {
+				return nil, fmt.Errorf("witness parts header to proto error: %w", err)
+			}
+		}
+		if msg.WitnessParts != nil {
+			nvb.WitnessParts = new(bits.BitArray)
+			if err = nvb.WitnessParts.FromProto(msg.WitnessParts); err != nil {
+				return nil, fmt.Errorf("witness parts to proto error: %w", err)
+			}
+		}
+		pb = nvb
 	case *tmcons.Proposal:
 		pbP, err := types.ProposalFromProto(&msg.Proposal)
 		if err != nil {

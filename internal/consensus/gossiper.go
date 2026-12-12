@@ -36,6 +36,12 @@ type Gossiper interface {
 	GossipVote(ctx context.Context, rs cstypes.RoundState, prs *cstypes.PeerRoundState)
 	GossipVoteSetMaj23(ctx context.Context, rs cstypes.RoundState, prs *cstypes.PeerRoundState)
 	GossipCommit(ctx context.Context, rs cstypes.RoundState, prs *cstypes.PeerRoundState)
+	// GossipWitnessPart sends the peer one part of parts, the sidecar it
+	// collects, that it is not known to hold.
+	GossipWitnessPart(ctx context.Context, rs cstypes.RoundState, prs *cstypes.PeerRoundState, parts *types.PartSet)
+	// GossipWitnessPartForCatchup sends a peer behind this node one part it
+	// lacks of the stored sidecar it collects at its height.
+	GossipWitnessPartForCatchup(ctx context.Context, rs cstypes.RoundState, prs *cstypes.PeerRoundState)
 }
 
 // catchupResendInterval is the quiet gap enforced once a catch-up pass ends —
@@ -484,6 +490,67 @@ func (g *msgGossiper) settleCatchupPass(sticky bool) {
 	g.catchupRetrySticky = sticky
 }
 
+// GossipWitnessPart sends the peer a part of parts it lacks, marked as the
+// peer's under its own round, as GossipProposalBlockParts marks block parts.
+func (g *msgGossiper) GossipWitnessPart(
+	ctx context.Context,
+	rs cstypes.RoundState,
+	prs *cstypes.PeerRoundState,
+	parts *types.PartSet,
+) {
+	index, ok := parts.BitArray().Sub(prs.WitnessParts).PickRandom()
+	if !ok {
+		return
+	}
+	if err := g.syncWitnessPart(ctx, parts.GetPart(index), rs.Height, rs.Round, prs.Round); err != nil {
+		g.logger.Error("failed to sync witness part to the peer",
+			"height", rs.Height, "round", rs.Round, "part_index", index, "error", err)
+	}
+}
+
+// GossipWitnessPartForCatchup sends a peer at a stored height one part of the
+// sidecar it collects there, read from the store. The peer announced the part
+// set, so it accepts the part, which is marked as the peer's: its next
+// announcement offers again a part that was lost. A part is sent only for the
+// stored block the peer collects, and only if it belongs to the sidecar the
+// peer collects.
+func (g *msgGossiper) GossipWitnessPartForCatchup(
+	ctx context.Context,
+	_ cstypes.RoundState,
+	prs *cstypes.PeerRoundState,
+) {
+	if prs.WitnessPartSetHeader == nil {
+		return
+	}
+	index, ok := prs.WitnessParts.Not().PickRandom()
+	if !ok {
+		return
+	}
+	meta, err := g.blockStore.loadMeta(prs.Height)
+	if err != nil || !meta.BlockID.PartSetHeader.Equals(prs.ProposalBlockPartSetHeader) {
+		return
+	}
+	part := g.blockStore.LoadWitnessPart(prs.Height, index)
+	if part == nil || types.VerifyWitnessPart(*prs.WitnessPartSetHeader, part) != nil {
+		return
+	}
+	if err := g.syncWitnessPart(ctx, part, prs.Height, meta.Round, prs.Round); err != nil {
+		g.logger.Error("failed to send catch-up witness part to the peer",
+			"height", prs.Height, "part_index", index, "error", err)
+	}
+}
+
+// syncWitnessPart sends part, of the sidecar of the block at height, under
+// round, and marks it as the peer's under peerRound.
+func (g *msgGossiper) syncWitnessPart(ctx context.Context, part *types.Part, height int64, round, peerRound int32) error {
+	protoPart, err := part.ToProto()
+	if err != nil {
+		return fmt.Errorf("failed to convert witness part to proto, error: %w", err)
+	}
+	msg := &tmcons.WitnessPart{Height: height, Round: round, Part: *protoPart}
+	return g.sync(ctx, msg, updatePeerWitnessPart(g.ps, height, peerRound, int(part.Index)))
+}
+
 // GossipCommit sends a commit message to the peer
 func (g *msgGossiper) GossipCommit(ctx context.Context, rs cstypes.RoundState, prs *cstypes.PeerRoundState) {
 	if prs.HasCommit {
@@ -705,6 +772,13 @@ func updatePeerVote(ps *PeerState, vote *types.Vote) func() error {
 func updatePeerProposalBlockPart(ps *PeerState, height int64, round int32, index int) func() error {
 	return func() error {
 		ps.SetHasProposalBlockPart(height, round, index)
+		return nil
+	}
+}
+
+func updatePeerWitnessPart(ps *PeerState, height int64, round int32, index int) func() error {
+	return func() error {
+		ps.SetHasWitnessPart(height, round, index)
 		return nil
 	}
 }
