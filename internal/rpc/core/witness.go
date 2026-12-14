@@ -5,10 +5,14 @@ import (
 	"errors"
 	"fmt"
 
+	sm "github.com/dashpay/tenderdash/internal/state"
 	"github.com/dashpay/tenderdash/internal/store"
+	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	"github.com/dashpay/tenderdash/rpc/coretypes"
 	"github.com/dashpay/tenderdash/types"
 )
+
+const segregatedWitnessVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
 
 // witnessStore is the part of the block store that serves witness sidecars.
 // A block store that does not implement it holds no sidecar.
@@ -34,28 +38,54 @@ type RPCWitness interface {
 	BlockWitness(ctx context.Context, req *coretypes.RequestBlockInfo) (*coretypes.ResultBlockWitness, error)
 }
 
-// witnessesInForce reports whether the segregated witness rules apply, or may
-// apply, to the block at height. Pruning a block prunes the consensus params
-// of its height; the consensus version never decreases, so the version at the
-// lowest stored block, or at the latest one if a later prune removed those
-// params, bounds it then: below 3 there means below 3 at height, and 3 or
-// higher means the rules may have applied.
+// witnessesInForce reports whether the segregated witness rules are known to
+// apply at height. When the state store records the non-pruned consensus
+// version 3 activation height, height is compared directly against it, so
+// pruning blocks and consensus parameters past activation never loses the
+// boundary. Otherwise, it checks the stored consensus parameters at height and,
+// if those are absent, any non-pruned post-v3 state-sync bootstrap lower bound,
+// never inferring a pruned height's version from later base or tip parameters
+// and never backdating a bootstrap bound to heights before bootstrap.
 func (env *Environment) witnessesInForce(height int64) bool {
 	if env.StateStore == nil {
 		return false
 	}
-	params, err := env.StateStore.LoadConsensusParams(height)
-	for _, later := range []int64{env.BlockStore.Base(), env.BlockStore.Height()} {
-		if err != nil && later > height {
-			params, err = env.StateStore.LoadConsensusParams(later)
+	as, hasActivationStore := env.StateStore.(sm.ConsensusVersionActivationStore)
+	if hasActivationStore {
+		activationHeight, found, err := as.LoadConsensusVersionActivationHeight(segregatedWitnessVersion)
+		if err != nil {
+			if env.Logger != nil {
+				env.Logger.Debug("witness fields hidden: failed to load consensus version activation height",
+					"height", height, "err", err)
+			}
+			return false
+		}
+		if found {
+			return height >= activationHeight
 		}
 	}
-	if err != nil {
-		env.Logger.Debug("witness fields hidden: no consensus params at or above the height",
-			"height", height, "err", err)
-		return false
+	params, err := env.StateStore.LoadConsensusParams(height)
+	if err == nil {
+		return params.Version.SegregatedWitnessEnabled()
 	}
-	return params.Version.SegregatedWitnessEnabled()
+	if hasActivationStore {
+		knownFrom, found, knownErr := as.LoadConsensusVersionKnownFromHeight(segregatedWitnessVersion)
+		if knownErr != nil {
+			if env.Logger != nil {
+				env.Logger.Debug("witness fields hidden: failed to load known consensus version height",
+					"height", height, "err", knownErr)
+			}
+			return false
+		}
+		if found {
+			return height >= knownFrom
+		}
+	}
+	if env.Logger != nil {
+		env.Logger.Debug("witness fields hidden: no consensus params for height",
+			"height", height, "err", err)
+	}
+	return false
 }
 
 // blockView returns block without the witness fields that the rules in force
