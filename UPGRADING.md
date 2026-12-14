@@ -45,16 +45,17 @@ one keeps its value, and an update setting either to 0 is refused. Below
 version 3 an update naming either still sets the pair from the update alone,
 deriving the one it omits.
 
-A genesis at consensus version 3 or later, any non-empty
+A genesis at consensus version 3 or later, any explicitly supplied
 `ResponseInitChain.consensus_params` update resulting in version 3 or later
 (including when genesis is already at version 3), and any block update
 activating version 3 must set `validator.threshold` explicitly (`0` for the
 quorum default or a positive override); omitting `validator` or
-`validator.threshold` cannot inherit the previous value and is refused. Leaving
-`ResponseInitChain.consensus_params` unset retains the threshold from a valid
-version 3 genesis. Subsequent version 3 partial block updates preserve the
-effective threshold when the `validator` group or `threshold` field is omitted.
-Lower consensus versions are unchanged.
+`validator.threshold` cannot inherit the previous value and is refused. An
+explicitly empty `ResponseInitChain.consensus_params` object is therefore
+rejected, while an omitted message retains the threshold from a valid version 3
+genesis. Subsequent version 3 partial block updates preserve the effective
+threshold when the `validator` group or `threshold` field is omitted. Lower
+consensus versions are unchanged.
 
 ### Service lifecycle
 
