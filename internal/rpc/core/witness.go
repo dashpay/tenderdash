@@ -38,18 +38,21 @@ type RPCWitness interface {
 	BlockWitness(ctx context.Context, req *coretypes.RequestBlockInfo) (*coretypes.ResultBlockWitness, error)
 }
 
-// witnessesInForce reports whether the segregated witness rules are known to
-// apply at height. When the state store records the non-pruned consensus
+// checkWitnessesInForce reports whether the segregated witness rules are known
+// to apply at height. When the state store records the non-pruned consensus
 // version 3 activation height, height is compared directly against it, so
 // pruning blocks and consensus parameters past activation never loses the
 // boundary. Otherwise, including if reading the activation record fails, it
 // checks the stored consensus parameters at height and, if those are absent,
 // any non-pruned post-v3 state-sync bootstrap lower bound, never inferring a
 // pruned height's version from later base or tip parameters and never
-// backdating a bootstrap bound to heights before bootstrap.
-func (env *Environment) witnessesInForce(height int64) bool {
+// backdating a bootstrap bound to heights before bootstrap. When consensus
+// parameters for height are absent and reading activation or bootstrap history
+// fails without a bootstrap bound covering height, it returns a wrapped error
+// instead of treating the height as legacy.
+func (env *Environment) checkWitnessesInForce(height int64) (bool, error) {
 	if env.StateStore == nil {
-		return false
+		return false, nil
 	}
 	as, hasActivationStore := env.StateStore.(sm.ConsensusVersionActivationStore)
 	var activationErr error
@@ -58,7 +61,7 @@ func (env *Environment) witnessesInForce(height int64) bool {
 		if err != nil {
 			activationErr = err
 		} else if found {
-			return height >= activationHeight
+			return height >= activationHeight, nil
 		}
 	}
 	params, paramsErr := env.StateStore.LoadConsensusParams(height)
@@ -67,40 +70,50 @@ func (env *Environment) witnessesInForce(height int64) bool {
 			env.Logger.Warn("failed to load consensus version activation height; using consensus params for height",
 				"height", height, "err", activationErr)
 		}
-		return params.Version.SegregatedWitnessEnabled()
+		return params.Version.SegregatedWitnessEnabled(), nil
 	}
 	if hasActivationStore {
 		knownFrom, found, knownErr := as.LoadConsensusVersionKnownFromHeight(segregatedWitnessVersion)
 		if knownErr != nil {
-			if env.Logger != nil {
-				if activationErr != nil {
-					env.Logger.Error("witness fields hidden: failed to load consensus version activation and known-from heights",
-						"height", height, "activation_err", activationErr, "known_from_err", knownErr, "params_err", paramsErr)
-				} else {
-					env.Logger.Error("witness fields hidden: failed to load known consensus version height",
-						"height", height, "err", knownErr, "params_err", paramsErr)
-				}
+			if activationErr != nil {
+				return false, fmt.Errorf(
+					"load consensus version activation height: %w; known-from height: %w",
+					activationErr, knownErr,
+				)
 			}
-			return false
+			return false, fmt.Errorf("load consensus version known-from height: %w", knownErr)
 		}
-		if found {
+		if found && height >= knownFrom {
 			if activationErr != nil && env.Logger != nil {
 				env.Logger.Warn("failed to load consensus version activation height; using known consensus version height",
 					"height", height, "known_from", knownFrom, "err", activationErr)
 			}
-			return height >= knownFrom
+			return true, nil
 		}
+	}
+	if activationErr != nil {
+		return false, fmt.Errorf("load consensus version activation height: %w", activationErr)
 	}
 	if env.Logger != nil {
-		if activationErr != nil {
-			env.Logger.Error("witness fields hidden: failed to load consensus version activation height",
-				"height", height, "err", activationErr, "params_err", paramsErr)
-		} else {
-			env.Logger.Debug("witness fields hidden: no consensus params for height",
-				"height", height, "err", paramsErr)
-		}
+		env.Logger.Debug("witness fields hidden: no consensus params for height",
+			"height", height, "err", paramsErr)
 	}
-	return false
+	return false, nil
+}
+
+// witnessesInForce reports whether the segregated witness rules are known to
+// apply at height for callers that degrade best-effort rather than failing the
+// request on activation-history read errors.
+func (env *Environment) witnessesInForce(height int64) bool {
+	inForce, err := env.checkWitnessesInForce(height)
+	if err != nil {
+		if env.Logger != nil {
+			env.Logger.Error("witness fields hidden: failed to determine segregated witness applicability",
+				"height", height, "err", err)
+		}
+		return false
+	}
+	return inForce
 }
 
 // blockView returns block without the witness fields that the rules in force
@@ -127,7 +140,14 @@ func (env *Environment) loadSidecar(height int64) []byte {
 // stored sidecar of its block, or marks it as not held. Only an envelope has a
 // witness, and only where the rules are in force.
 func (env *Environment) setTxWitness(res *coretypes.ResultTx) error {
-	if !types.IsEnvelope(res.Tx) || !env.witnessesInForce(res.Height) {
+	if !types.IsEnvelope(res.Tx) {
+		return nil
+	}
+	inForce, err := env.checkWitnessesInForce(res.Height)
+	if err != nil {
+		return fmt.Errorf("segregated witness applicability at height %d: %w", res.Height, err)
+	}
+	if !inForce {
 		return nil
 	}
 	meta := env.BlockStore.LoadBlockMeta(res.Height)
