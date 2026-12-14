@@ -48,8 +48,9 @@ Entered through `EnterCommitAction` → `TryFinalizeCommitAction`
 
 - **Precondition:** `Step == ApplyCommit`, `maj23(Precommits(CommitRound))`
   is a non-nil `B`.
-- If the node does not hold `B` (`!ProposalBlock.HashesTo(B.Hash)`) the
-  action returns quietly; `EnterCommit` has already retargeted the part set
+- If the node does not hold `B`
+  (`!ProposalBlock.BlockID(ProposalBlockParts).Equals(B)`) the action
+  returns quietly; `EnterCommit` has already retargeted the part set
   to `B` and published a `ValidBlock` event, so peers send `B`'s parts; when
   the last part arrives `ProposalCompletedAction` (step `ApplyCommit`)
   dispatches `TryFinalizeCommit` again.
@@ -106,8 +107,9 @@ flowchart TD
 3. `verifyCommitSignatures(commit.BlockID, commit)` — the threshold
    signature check, charged to the sender's verification budget.
 4. If a **complete** block is held whose part set has the commit's header but
-   whose hash differs → error ("retained block does not hash to commit
-   hash"): parts determine the block, so waiting cannot resolve it.
+   whose complete BlockID differs → error ("retained block <field> does not
+   match the commit BlockID", naming the disagreeing field: hash, state ID or
+   part set): parts determine the block, so waiting cannot resolve it.
 5. With `ignoreProposalBlock` (future round): `adoptCommit` and return ready.
 6. If `holdsProposalBlock(commit.BlockID)` → ready.
 7. Else `adoptCommit(commit)`: `retargetTo(commit.BlockID, park)` — drops a

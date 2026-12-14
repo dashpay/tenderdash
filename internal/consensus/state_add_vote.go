@@ -155,7 +155,7 @@ func addVoteUpdateValidBlockMw(ep *EventPublisher, blockExec *blockExecutor) Add
 				return added, err
 			}
 			logger := log.FromCtxOrNop(ctx)
-			if stateData.ProposalBlock.BlockID(stateData.ProposalBlockParts).Equals(blockID) {
+			if stateData.ProposalBlockHasID(blockID) {
 				logger.Debug("updating valid block because of POL",
 					"valid_round", stateData.ValidRound,
 					"pol_round", vote.Round)
