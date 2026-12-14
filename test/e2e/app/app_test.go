@@ -277,13 +277,17 @@ func TestConsensusVersion3UpdateIsComplete(t *testing.T) {
 	assert.EqualValues(t, 1048576, resp.ConsensusParamUpdates.Block.MaxWitnessBytes)
 	assert.EqualValues(t, 5, resp.ConsensusParamUpdates.Block.WitnessRetention)
 
+	require.NoError(t, genesis.ValidateActivation(resp.ConsensusParamUpdates))
 	merged := genesis.UpdateConsensusParams(resp.ConsensusParamUpdates)
 	require.NoError(t, merged.ValidateConsensusParams())
 	require.NoError(t, genesis.ValidateUpdate(merged))
-	// Activation changes only the version, the durations and the witness fields.
+	// Activation changes only the version, the durations, the witness fields and
+	// an unset voting threshold (explicit 0 for the quorum default).
 	assert.Equal(t, genesis.Evidence, merged.Evidence)
 	assert.Equal(t, genesis.Block.MaxBytes, merged.Block.MaxBytes)
-	assert.Equal(t, genesis.Validator, merged.Validator)
+	assert.Equal(t, genesis.Validator.PubKeyTypes, merged.Validator.PubKeyTypes)
+	require.NotNil(t, merged.Validator.VotingPowerThreshold)
+	assert.Zero(t, *merged.Validator.VotingPowerThreshold)
 }
 
 func TestConsensusVersion3UpdateRequiresGenesisParams(t *testing.T) {

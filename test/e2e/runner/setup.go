@@ -184,6 +184,10 @@ func MakeGenesis(testnet *e2e.Testnet, genesisTime time.Time) (types.GenesisDoc,
 		genesis.ConsensusParams.Version.ConsensusVersion = testnet.InitialConsensusVersion
 	}
 	if genesis.ConsensusParams.Version.SegregatedWitnessEnabled() {
+		if genesis.ConsensusParams.Validator.VotingPowerThreshold == nil {
+			zero := uint64(0)
+			genesis.ConsensusParams.Validator.VotingPowerThreshold = &zero
+		}
 		genesis.ConsensusParams.Timeout.ProposerHeartbeat = 2 * time.Second
 		genesis.ConsensusParams.Timeout.ProposerSilence = 9 * time.Second
 		genesis.ConsensusParams.Block.MaxWitnessBytes = testnet.MaxWitnessBytes

@@ -55,6 +55,10 @@ func mockActivatingConsensusParamsUpdate(t *testing.T, base types.ConsensusParam
 	t.Log("using mock activating consensus-params update bytes (TODO(PL-8))")
 	full := base
 	full.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+	if full.Validator.VotingPowerThreshold == nil {
+		zero := uint64(0)
+		full.Validator.VotingPowerThreshold = &zero
+	}
 	full.Block.MaxWitnessBytes = 1 << 20
 	full.Block.WitnessRetention = 10
 	full.Timeout.ProposerHeartbeat = 2 * time.Second

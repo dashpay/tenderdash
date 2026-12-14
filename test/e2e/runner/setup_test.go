@@ -49,6 +49,8 @@ func TestSetupConsensusV3Manifests(t *testing.T) {
 			require.NoError(t, err)
 			require.Equal(t, tn.InitialConsensusVersion, genDoc.ConsensusParams.Version.ConsensusVersion)
 			if tn.InitialConsensusVersion >= 3 {
+				require.NotNil(t, genDoc.ConsensusParams.Validator.VotingPowerThreshold)
+				require.Equal(t, tn.VotingPowerThreshold, *genDoc.ConsensusParams.Validator.VotingPowerThreshold)
 				require.Positive(t, genDoc.ConsensusParams.Timeout.ProposerHeartbeat)
 				require.Positive(t, genDoc.ConsensusParams.Timeout.ProposerSilence)
 				require.Equal(t, tn.MaxWitnessBytes, genDoc.ConsensusParams.Block.MaxWitnessBytes)
