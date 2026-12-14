@@ -39,7 +39,11 @@ const testMaxWitnessBytes = 1 << 20
 func enableWitnesses(t *testing.T) func(*sm.State) {
 	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	return func(state *sm.State) {
+		zero := uint64(0)
 		state.ConsensusParams.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+		state.ConsensusParams.Validator.VotingPowerThreshold = &zero
+		state.ConsensusParams.Timeout.ProposerHeartbeat, state.ConsensusParams.Timeout.ProposerSilence =
+			2*time.Second, 9*time.Second
 		state.ConsensusParams.Block.MaxWitnessBytes = testMaxWitnessBytes
 	}
 }
