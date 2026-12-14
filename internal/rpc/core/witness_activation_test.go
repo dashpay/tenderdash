@@ -430,15 +430,25 @@ func TestBlockAndStatusAtActivationBoundary(t *testing.T) {
 type activationErrStore struct {
 	sm.Store
 	activationErr error
+	knownFromErr  error
 }
 
 var _ sm.ConsensusVersionActivationStore = activationErrStore{}
 
-func (s activationErrStore) LoadConsensusVersionActivationHeight(int32) (int64, bool, error) {
-	return 0, false, s.activationErr
+func (s activationErrStore) LoadConsensusVersionActivationHeight(version int32) (int64, bool, error) {
+	if s.activationErr != nil {
+		return 0, false, s.activationErr
+	}
+	if as, ok := s.Store.(sm.ConsensusVersionActivationStore); ok {
+		return as.LoadConsensusVersionActivationHeight(version)
+	}
+	return 0, false, nil
 }
 
 func (s activationErrStore) LoadConsensusVersionKnownFromHeight(version int32) (int64, bool, error) {
+	if s.knownFromErr != nil {
+		return 0, false, s.knownFromErr
+	}
 	if as, ok := s.Store.(sm.ConsensusVersionActivationStore); ok {
 		return as.LoadConsensusVersionKnownFromHeight(version)
 	}
@@ -447,9 +457,10 @@ func (s activationErrStore) LoadConsensusVersionKnownFromHeight(version int32) (
 
 // TestWitnessesVisibleOnActivationReadErrorWithExactV3Params checks that when
 // reading the persisted activation record fails, stored witnesses remain
-// visible at heights with exact retained v3 consensus parameters, while pruned
-// earlier heights are not inferred from the later v3 tip and log the read error
-// distinctly from missing history.
+// visible at heights with exact retained v3 consensus parameters, while /tx on
+// pruned post-activation (and pruned pre-activation) heights returns a wrapped
+// read error instead of silently publishing legacy fields, and best-effort
+// witnessesInForce hides witnesses and logs the error.
 func TestWitnessesVisibleOnActivationReadErrorWithExactV3Params(t *testing.T) {
 	types.SetMaxConsensusVersionForTesting(t, consensusVersion3)
 
@@ -470,22 +481,41 @@ func TestWitnessesVisibleOnActivationReadErrorWithExactV3Params(t *testing.T) {
 	st.LastHeightConsensusParamsChanged = 2
 	require.NoError(t, stateStore.Save(st))
 
-	// Block 2 runs under v3 with a held witness sidecar.
+	// Block 2 runs under v3 (activation boundary) and updates MaxBytes effective
+	// at height 3 so PruneStates(3) prunes both height 1 and height 2 params.
 	w2 := []byte("witness-height-2")
 	env2 := witnessEnvelope(w2)
 	saveSingleTxBlock(t, blockStore, sink, 2, validatedHeld, env2, w2)
 	st.LastBlockHeight = 2
+	st.ConsensusParams.Block.MaxBytes -= 1024
+	st.LastHeightConsensusParamsChanged = 3
 	require.NoError(t, stateStore.Save(st))
 
-	// Prune height 1 so only height 2 retains exact v3 consensus parameters.
-	_, err := blockStore.PruneBlocks(2)
+	// Block 3 runs under v3 with retained exact params and a held witness sidecar.
+	w3 := []byte("witness-height-3")
+	env3 := witnessEnvelope(w3)
+	saveSingleTxBlock(t, blockStore, sink, 3, validatedHeld, env3, w3)
+	st.LastBlockHeight = 3
+	require.NoError(t, stateStore.Save(st))
+
+	// Prune heights 1..2 so only height 3 retains exact v3 consensus parameters.
+	_, err := blockStore.PruneBlocks(3)
 	require.NoError(t, err)
-	require.NoError(t, stateStore.PruneStates(2))
+	require.NoError(t, stateStore.PruneStates(3))
 	_, err = stateStore.LoadConsensusParams(1)
 	require.Error(t, err)
-	params2, err := stateStore.LoadConsensusParams(2)
+	_, err = stateStore.LoadConsensusParams(2)
+	require.Error(t, err)
+	params3, err := stateStore.LoadConsensusParams(3)
 	require.NoError(t, err)
-	require.True(t, params2.Version.SegregatedWitnessEnabled())
+	require.True(t, params3.Version.SegregatedWitnessEnabled())
+
+	// Control: with healthy activation history, pruned height 2 reports witness_not_held
+	// and pruned height 1 stays legacy.
+	healthyEnv := newActivationRPCEnv(t, stateStore, blockStore, sink)
+	assertTxWitness(t, healthyEnv, preTx1, false, nil, false)
+	assertTxWitness(t, healthyEnv, env2, false, nil, true)
+	assertTxWitness(t, healthyEnv, env3, false, w3, false)
 
 	var logBuf bytes.Buffer
 	logger, err := log.NewLogger(log.LogLevelDebug, &logBuf)
@@ -495,31 +525,199 @@ func TestWitnessesVisibleOnActivationReadErrorWithExactV3Params(t *testing.T) {
 	env := newActivationRPCEnv(t, activationErrStore{Store: stateStore, activationErr: readErr}, blockStore, sink)
 	env.Logger = logger
 
-	// Retained height 2 keeps stored witnesses visible via exact v3 params.
-	assertTxWitness(t, env, env2, false, w2, false)
+	// Retained height 3 keeps stored witnesses visible via exact v3 params.
+	assertTxWitness(t, env, env3, false, w3, false)
 	assert.Contains(t, logBuf.String(), `"level":"warn"`)
 	assert.Contains(t, logBuf.String(), readErr.Error())
 
-	h2 := coretypes.Int64(2)
-	blk2, err := env.Block(t.Context(), &coretypes.RequestBlockInfo{Height: &h2})
+	h3 := coretypes.Int64(3)
+	blk3, err := env.Block(t.Context(), &coretypes.RequestBlockInfo{Height: &h3})
 	require.NoError(t, err)
-	require.NotNil(t, blk2.Block)
-	assert.NotNil(t, blk2.Block.WitnessPartSetHeader)
+	require.NotNil(t, blk3.Block)
+	assert.NotNil(t, blk3.Block.WitnessPartSetHeader)
 
-	bw2, err := env.BlockWitness(t.Context(), &coretypes.RequestBlockInfo{Height: &h2})
+	bw3, err := env.BlockWitness(t.Context(), &coretypes.RequestBlockInfo{Height: &h3})
 	require.NoError(t, err)
-	assert.Equal(t, int64(2), bw2.Height)
-	assert.Equal(t, types.WitnessData{w2}.Encode(), bw2.Sidecar)
+	assert.Equal(t, int64(3), bw3.Height)
+	assert.Equal(t, types.WitnessData{w3}.Encode(), bw3.Sidecar)
 
 	status, err := env.Status(t.Context())
 	require.NoError(t, err)
-	assert.Equal(t, int64(2), status.SyncInfo.LatestBlockHeight)
-	assert.Equal(t, int64(2), status.SyncInfo.WitnessBase)
-	assert.Equal(t, int64(2), status.SyncInfo.ValidatedBase)
+	assert.Equal(t, int64(3), status.SyncInfo.LatestBlockHeight)
+	assert.Equal(t, int64(3), status.SyncInfo.WitnessBase)
+	assert.Equal(t, int64(3), status.SyncInfo.ValidatedBase)
 
-	// Pruned height 1 is never inferred from the later v3 tip and logs the read error at error level.
+	// Pruned post-activation height 2 must return the wrapped read error rather
+	// than silently publishing legacy fields.
+	res2, err := env.Tx(t.Context(), &coretypes.RequestTx{Hash: env2.Hash()})
+	require.ErrorIs(t, err, readErr)
+	assert.Nil(t, res2)
+
+	// Pruned pre-activation height 1 is also indeterminate without activation history.
+	res1, err := env.Tx(t.Context(), &coretypes.RequestTx{Hash: preTx1.Hash()})
+	require.ErrorIs(t, err, readErr)
+	assert.Nil(t, res1)
+
+	// Best-effort wrapper still hides witnesses and logs the error at error level.
 	logBuf.Reset()
-	assertTxWitness(t, env, preTx1, false, nil, false)
+	assert.False(t, env.witnessesInForce(2))
 	assert.Contains(t, logBuf.String(), `"level":"error"`)
 	assert.Contains(t, logBuf.String(), readErr.Error())
+}
+
+// TestTxPrunedActivationReadErrorVsMissingKeys verifies that /tx distinguishes
+// genuine missing activation keys (old pre-v3 indexes and pre-bootstrap heights
+// on a healthy store) from storage read errors, and that a state-sync bootstrap
+// lower bound still serves known post-bootstrap heights while never establishing
+// legacy for heights below the bound when activation history failed to load.
+func TestTxPrunedActivationReadErrorVsMissingKeys(t *testing.T) {
+	types.SetMaxConsensusVersionForTesting(t, consensusVersion3)
+
+	t.Run("genuine missing keys on pre-v3 index", func(t *testing.T) {
+		stateStore := sm.NewStore(dbm.NewMemDB())
+		blockStore := store.NewBlockStore(dbm.NewMemDB())
+		sink := kv.NewEventSink(dbm.NewMemDB())
+
+		// Pure v2 chain: neither v3 activation nor bootstrap bound is recorded.
+		st := makeRPCState(t, 1, 0, 1, consensusVersion2)
+		require.NoError(t, stateStore.Save(st))
+
+		preTx1 := witnessEnvelope([]byte("pre-v3-only-1"))
+		saveSingleTxBlock(t, blockStore, sink, 1, legacyCommitment, preTx1, []byte("unused-1"))
+		st.LastBlockHeight = 1
+		st.ConsensusParams.Block.MaxBytes -= 1024
+		st.LastHeightConsensusParamsChanged = 2
+		require.NoError(t, stateStore.Save(st))
+
+		saveSingleTxBlock(t, blockStore, sink, 2, noSidecar, types.Tx("plain-2"), nil)
+		st.LastBlockHeight = 2
+		require.NoError(t, stateStore.Save(st))
+
+		_, err := blockStore.PruneBlocks(2)
+		require.NoError(t, err)
+		require.NoError(t, stateStore.PruneStates(2))
+		_, err = stateStore.LoadConsensusParams(1)
+		require.Error(t, err)
+
+		as, ok := stateStore.(sm.ConsensusVersionActivationStore)
+		require.True(t, ok)
+		_, found, err := as.LoadConsensusVersionActivationHeight(consensusVersion3)
+		require.NoError(t, err)
+		require.False(t, found)
+		_, found, err = as.LoadConsensusVersionKnownFromHeight(consensusVersion3)
+		require.NoError(t, err)
+		require.False(t, found)
+
+		// Plain missing keys succeed with legacy fields (no witness, not held false).
+		plainEnv := newActivationRPCEnv(t, stateStore, blockStore, sink)
+		assertTxWitness(t, plainEnv, preTx1, false, nil, false)
+
+		// Storage read error on activation key fails /tx with the wrapped error.
+		actErr := errors.New("activation db read failure")
+		actErrEnv := newActivationRPCEnv(t, activationErrStore{Store: stateStore, activationErr: actErr}, blockStore, sink)
+		res, err := actErrEnv.Tx(t.Context(), &coretypes.RequestTx{Hash: preTx1.Hash()})
+		require.ErrorIs(t, err, actErr)
+		assert.Nil(t, res)
+
+		// Storage read error on bootstrap bound key fails /tx with the wrapped error.
+		knownErr := errors.New("known-from db read failure")
+		knownErrEnv := newActivationRPCEnv(t, activationErrStore{Store: stateStore, knownFromErr: knownErr}, blockStore, sink)
+		res, err = knownErrEnv.Tx(t.Context(), &coretypes.RequestTx{Hash: preTx1.Hash()})
+		require.ErrorIs(t, err, knownErr)
+		assert.Nil(t, res)
+
+		// Storage read errors on both keys wrap both errors.
+		bothErrEnv := newActivationRPCEnv(t, activationErrStore{
+			Store:         stateStore,
+			activationErr: actErr,
+			knownFromErr:  knownErr,
+		}, blockStore, sink)
+		res, err = bothErrEnv.Tx(t.Context(), &coretypes.RequestTx{Hash: preTx1.Hash()})
+		require.ErrorIs(t, err, actErr)
+		require.ErrorIs(t, err, knownErr)
+		assert.Nil(t, res)
+	})
+
+	t.Run("state-sync bootstrap bound on activation read error", func(t *testing.T) {
+		stateStore := sm.NewStore(dbm.NewMemDB())
+		blockStore := store.NewBlockStore(dbm.NewMemDB())
+		sink := kv.NewEventSink(dbm.NewMemDB())
+
+		const snapHeight = int64(10)
+		boot := makeRPCState(t, 1, snapHeight, snapHeight+1, consensusVersion3)
+		require.NoError(t, stateStore.Bootstrap(boot))
+
+		// Height 9 precedes the bootstrap bound (knownFrom = 11) and has no params.
+		preTx9 := witnessEnvelope([]byte("pre-bootstrap-9"))
+		require.NoError(t, sink.IndexTxEvents([]*abci.TxResult{{
+			Height: 9,
+			Index:  0,
+			Tx:     preTx9,
+			Result: abci.ExecTxResult{Code: abci.CodeTypeOK, Data: []byte("ok")},
+		}}))
+
+		w11 := []byte("witness-11")
+		env11 := witnessEnvelope(w11)
+		saveSingleTxBlock(t, blockStore, sink, 11, validatedHeld, env11, w11)
+		st := boot.Copy()
+		st.LastBlockHeight = 11
+		require.NoError(t, stateStore.Save(st))
+
+		saveSingleTxBlock(t, blockStore, sink, 12, noSidecar, types.Tx("plain-12"), nil)
+		st.LastBlockHeight = 12
+		st.ConsensusParams.Block.MaxBytes -= 1024
+		st.LastHeightConsensusParamsChanged = 13
+		require.NoError(t, stateStore.Save(st))
+
+		w13 := []byte("witness-13")
+		env13 := witnessEnvelope(w13)
+		saveSingleTxBlock(t, blockStore, sink, 13, validatedHeld, env13, w13)
+		st.LastBlockHeight = 13
+		require.NoError(t, stateStore.Save(st))
+
+		_, err := blockStore.PruneBlocks(13)
+		require.NoError(t, err)
+		require.NoError(t, stateStore.PruneStates(13))
+		_, err = stateStore.LoadConsensusParams(11)
+		require.Error(t, err)
+
+		// Healthy store: height 9 has genuine missing activation key (legacy),
+		// pruned height 11 uses bootstrap bound (witness_not_held).
+		healthyEnv := newActivationRPCEnv(t, stateStore, blockStore, sink)
+		assertTxWitness(t, healthyEnv, preTx9, false, nil, false)
+		assertTxWitness(t, healthyEnv, env11, false, nil, true)
+		assertTxWitness(t, healthyEnv, env13, false, w13, false)
+
+		// Activation read error: known post-bootstrap height 11 still succeeds via
+		// bootstrap bound, retained height 13 succeeds via exact params, while height 9
+		// below the bootstrap bound must return the activation read error rather than
+		// establishing legacy.
+		var logBuf bytes.Buffer
+		logger, err := log.NewLogger(log.LogLevelDebug, &logBuf)
+		require.NoError(t, err)
+
+		actErr := errors.New("corrupt activation entry")
+		actErrEnv := newActivationRPCEnv(t, activationErrStore{Store: stateStore, activationErr: actErr}, blockStore, sink)
+		actErrEnv.Logger = logger
+
+		assertTxWitness(t, actErrEnv, env11, false, nil, true)
+		assert.Contains(t, logBuf.String(), `"level":"warn"`)
+		assert.Contains(t, logBuf.String(), actErr.Error())
+
+		assertTxWitness(t, actErrEnv, env13, false, w13, false)
+
+		res9, err := actErrEnv.Tx(t.Context(), &coretypes.RequestTx{Hash: preTx9.Hash()})
+		require.ErrorIs(t, err, actErr)
+		assert.Nil(t, res9)
+
+		// Bootstrap bound read error (with genuine missing activation key): pruned
+		// post-bootstrap height 11 must fail with the wrapped read error, while
+		// retained height 13 still succeeds via exact params.
+		knownErr := errors.New("corrupt bootstrap bound")
+		knownErrEnv := newActivationRPCEnv(t, activationErrStore{Store: stateStore, knownFromErr: knownErr}, blockStore, sink)
+		res11, err := knownErrEnv.Tx(t.Context(), &coretypes.RequestTx{Hash: env11.Hash()})
+		require.ErrorIs(t, err, knownErr)
+		assert.Nil(t, res11)
+		assertTxWitness(t, knownErrEnv, env13, false, w13, false)
+	})
 }
