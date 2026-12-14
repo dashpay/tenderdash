@@ -96,11 +96,11 @@ func TestHashedParamsV2RejectsLegacyParams(t *testing.T) {
 // Expected bytes are derived by hand from the wire format, not from the
 // generated marshaler.
 func TestHashedParamsV2CanonicalBytes(t *testing.T) {
-	zero := uint64(0)
+	threshold := uint64(150)
 	params := ConsensusParams{
 		Block:     BlockParams{MaxBytes: 1, MaxGas: -1, WitnessRetention: 1},
 		Evidence:  EvidenceParams{MaxAgeNumBlocks: 2, MaxAgeDuration: 3},
-		Validator: ValidatorParams{PubKeyTypes: []string{ABCIPubKeyTypeBLS12381, ABCIPubKeyTypeEd25519}, VotingPowerThreshold: &zero},
+		Validator: ValidatorParams{PubKeyTypes: []string{ABCIPubKeyTypeBLS12381, ABCIPubKeyTypeEd25519}, VotingPowerThreshold: &threshold},
 		Version:   VersionParams{ConsensusVersion: consensusVersion3},
 		Synchrony: SynchronyParams{MessageDelay: 4, Precision: 5},
 		Timeout:   TimeoutParams{Propose: 6, ProposeDelta: 7, Vote: 8, VoteDelta: 9, ProposerHeartbeat: 10, ProposerSilence: 300},
@@ -111,7 +111,7 @@ func TestHashedParamsV2CanonicalBytes(t *testing.T) {
 		"18ffffffffffffffffff01" + // block_max_gas -1: two's complement, ten bytes, no zigzag
 		"2002" + "2803" + // evidence age; evidence_max_bytes 0 omitted
 		"3a08" + hex.EncodeToString([]byte("bls12381")) + "3a07" + hex.EncodeToString([]byte("ed25519")) +
-		"4000" + // present threshold 0
+		"409601" + // positive threshold 150
 		"4804" + "5005" + "5806" + "6007" + "6808" + "7009" +
 		"7801" + // recheck_tx true
 		"80010a" + "8801ac02" + // proposer heartbeat 10 ns, silence 300 ns
@@ -121,17 +121,26 @@ func TestHashedParamsV2CanonicalBytes(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, want, hex.EncodeToString(got))
 
-	t.Run("zero values, false and an absent threshold are omitted", func(t *testing.T) {
-		params := params
-		params.Block = BlockParams{MaxBytes: 1}
-		params.Validator.VotingPowerThreshold = nil
-		params.ABCI.RecheckTx = false
-		got, err := params.encodeHashedParamsV2()
-		require.NoError(t, err)
+	t.Run("zero values, false and zero or nil threshold are omitted", func(t *testing.T) {
+		zero := uint64(0)
 		want := "0803" + "1001" + "2002" + "2803" +
 			"3a08" + hex.EncodeToString([]byte("bls12381")) + "3a07" + hex.EncodeToString([]byte("ed25519")) +
 			"4804" + "5005" + "5806" + "6007" + "6808" + "7009" + "80010a" + "8801ac02"
-		assert.Equal(t, want, hex.EncodeToString(got))
+
+		paramsZero := params
+		paramsZero.Block = BlockParams{MaxBytes: 1}
+		paramsZero.Validator.VotingPowerThreshold = &zero
+		paramsZero.ABCI.RecheckTx = false
+		gotZero, err := paramsZero.encodeHashedParamsV2()
+		require.NoError(t, err)
+		assert.Equal(t, want, hex.EncodeToString(gotZero))
+
+		paramsNil := paramsZero
+		paramsNil.Validator.VotingPowerThreshold = nil
+		gotNil, err := paramsNil.encodeHashedParamsV2()
+		require.NoError(t, err)
+		assert.Equal(t, gotZero, gotNil)
+		assert.Equal(t, fullHashOf(t, paramsZero), fullHashOf(t, paramsNil))
 	})
 
 	t.Run("duration boundaries", func(t *testing.T) {
@@ -178,7 +187,6 @@ func TestHashedParamsV2CoversEveryParameter(t *testing.T) {
 			}},
 		},
 		"Validator.VotingPowerThreshold": {
-			{"nil", func(p *ConsensusParams) { p.Validator.VotingPowerThreshold = nil }},
 			{"zero", func(p *ConsensusParams) { p.Validator.VotingPowerThreshold = ptr(0) }},
 			{"other positive", func(p *ConsensusParams) { p.Validator.VotingPowerThreshold = ptr(151) }},
 		},
@@ -223,6 +231,38 @@ func TestHashedParamsV2CoversEveryParameter(t *testing.T) {
 			assert.Equal(t, baseHash, fullHashOf(t, base), "hashing must not modify the params")
 		}
 	}
+}
+
+// Value 0 for validator_voting_power_threshold uses the quorum default and
+// omits tag 8; nil and explicit 0 hash identically, while positive values are
+// encoded normally and an explicit zero varint is non-canonical.
+func TestHashedParamsV2ThresholdZeroAndNil(t *testing.T) {
+	ptr := func(v uint64) *uint64 { return &v }
+	withThreshold := func(threshold *uint64) ([]byte, []byte) {
+		params := fullParams()
+		params.Validator.VotingPowerThreshold = threshold
+		encoding, err := params.encodeHashedParamsV2()
+		require.NoError(t, err)
+		hash, err := params.Hash()
+		require.NoError(t, err)
+		return encoding, hash
+	}
+
+	encNil, hashNil := withThreshold(nil)
+	encZero, hashZero := withThreshold(ptr(0))
+	assert.Equal(t, encNil, encZero, "nil and explicit 0 must encode identically")
+	assert.Equal(t, hashNil, hashZero, "nil and explicit 0 must hash identically")
+
+	encOne, hashOne := withThreshold(ptr(1))
+	assert.NotEqual(t, hashZero, hashOne)
+	assert.Contains(t, hex.EncodeToString(encOne), "4001")
+
+	encMax, hashMax := withThreshold(ptr(math.MaxUint64))
+	assert.NotEqual(t, hashOne, hashMax)
+	assert.Contains(t, hex.EncodeToString(encMax), "40ffffffffffffffffff01")
+
+	_, err := decodeCanonicalHashedParamsV2([]byte{0x08, 0x03, 0x40, 0x00})
+	assert.Error(t, err, "explicit zero threshold varint must be rejected as non-canonical")
 }
 
 // The proposer liveness pair is committed as it is in effect: an unset value

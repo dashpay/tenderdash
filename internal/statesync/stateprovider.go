@@ -504,8 +504,13 @@ func authenticateStateSyncValidatorSetWithQuorumInfo(
 }
 
 // verifyConsensusParams checks peer-supplied consensus params before Bootstrap
-// persists them. The legacy consensus hash covers only block and version fields,
-// so the validator threshold must match the value stored from local genesis.
+// persists them. For every version it validates the params and checks their
+// commitment against the signed header hash. Below CONSENSUS_VERSION_3, the
+// legacy hash does not cover Validator.VotingPowerThreshold, so the threshold
+// must also match the value stored from local genesis. From CONSENSUS_VERSION_3
+// onward (FullCommitmentEnabled), the full consensus params hash commits
+// Validator.VotingPowerThreshold, so a threshold that changed on-chain after
+// genesis is accepted when the authenticated hash matches.
 func verifyConsensusParams(
 	params types.ConsensusParams,
 	expectedHash tmbytes.HexBytes,
@@ -519,7 +524,8 @@ func verifyConsensusParams(
 		return fmt.Errorf("consensus params hash mismatch at height %d. Expected %v, got %v",
 			height, expectedHash, params.HashConsensusParams())
 	}
-	if !equalUint64Ptr(params.Validator.VotingPowerThreshold, trustedVotingPowerThreshold) {
+	if !params.Version.FullCommitmentEnabled() &&
+		!equalUint64Ptr(params.Validator.VotingPowerThreshold, trustedVotingPowerThreshold) {
 		return fmt.Errorf("consensus params voting power threshold at height %d does not match trusted local state", height)
 	}
 	return nil

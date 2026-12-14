@@ -535,6 +535,10 @@ func TestValidateBlockConsensusHashesAcrossVersion3(t *testing.T) {
 	setup := func(t *testing.T, version int32, update *tmproto.ConsensusParams) (sm.State, sm.CurrentRoundState, *types.Block, *sm.BlockExecutor) {
 		state, stateDB, _ := makeState(t, 3, 1)
 		state.ConsensusParams.Version.ConsensusVersion = version
+		if state.ConsensusParams.Version.FullCommitmentEnabled() {
+			zero := uint64(0)
+			state.ConsensusParams.Validator.VotingPowerThreshold = &zero
+		}
 		blockExec := sm.NewBlockExecutor(sm.NewStore(stateDB), nil, nil, sm.EmptyEvidencePool{}, nil, nil)
 		changes, err := state.NewStateChangeset(ctx, sm.RoundParams{
 			AppHash:               tmrand.Bytes(crypto.DefaultAppHashSize),
@@ -550,6 +554,10 @@ func TestValidateBlockConsensusHashesAcrossVersion3(t *testing.T) {
 
 	t.Run("activating block", func(t *testing.T) {
 		state, changes, block, blockExec := setup(t, 2, &tmproto.ConsensusParams{
+			Validator: &tmproto.ValidatorParams{
+				PubKeyTypes:           []string{types.ABCIPubKeyTypeBLS12381},
+				XVotingPowerThreshold: &tmproto.ValidatorParams_VotingPowerThreshold{VotingPowerThreshold: 0},
+			},
 			Version: &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_CONSENSUS_VERSION_3},
 		})
 		next := changes.NextConsensusParams

@@ -1,11 +1,12 @@
 {
-  "description": "Cross-language vectors for the HashedParamsV2 snapshot (tags 1-19) of consensus version 3 parameters; see consensus-params-commitment.md. Encodings and hashes are lowercase hex.",
+  "description": "Cross-language vectors for the HashedParamsV2 snapshot (tags 1-19; tag 8 validator_voting_power_threshold is plain uint64 where 0 uses the quorum default and omits the canonical zero varint) of consensus version 3 parameters; see consensus-params-commitment.md. Encodings and hashes are lowercase hex.",
   "domain": "tenderdash/consensus-params/v2",
   "hash": "SHA256(ASCII(domain) || 0x00 || encoding)",
-  "params": "Tenderdash genesis consensus_params JSON; durations in nanoseconds",
+  "params": "Tenderdash genesis consensus_params JSON; durations in nanoseconds; valid FULL cases explicitly state validator.threshold (0 uses the quorum default)",
   "valid": [
     {
       "name": "defaults, liveness pair named in neither field",
+      "note": "threshold 0 uses the quorum default and omits tag 8",
       "params": {
         "block": {
           "max_bytes": "22020096",
@@ -21,7 +22,8 @@
         "validator": {
           "pub_key_types": [
             "bls12381"
-          ]
+          ],
+          "threshold": 0
         },
         "version": {
           "consensus": "3"
@@ -62,7 +64,8 @@
         "validator": {
           "pub_key_types": [
             "bls12381"
-          ]
+          ],
+          "threshold": 0
         },
         "version": {
           "consensus": "3"
@@ -104,7 +107,8 @@
         "validator": {
           "pub_key_types": [
             "bls12381"
-          ]
+          ],
+          "threshold": 0
         },
         "version": {
           "consensus": "3"
@@ -146,7 +150,8 @@
         "validator": {
           "pub_key_types": [
             "bls12381"
-          ]
+          ],
+          "threshold": 0
         },
         "version": {
           "consensus": "3"
@@ -188,7 +193,8 @@
         "validator": {
           "pub_key_types": [
             "bls12381"
-          ]
+          ],
+          "threshold": 0
         },
         "version": {
           "consensus": "3"
@@ -230,7 +236,8 @@
         "validator": {
           "pub_key_types": [
             "bls12381"
-          ]
+          ],
+          "threshold": 0
         },
         "version": {
           "consensus": "3"
@@ -272,7 +279,8 @@
         "validator": {
           "pub_key_types": [
             "bls12381"
-          ]
+          ],
+          "threshold": 0
         },
         "version": {
           "consensus": "3"
@@ -314,7 +322,8 @@
         "validator": {
           "pub_key_types": [
             "bls12381"
-          ]
+          ],
+          "threshold": 0
         },
         "version": {
           "consensus": "3"
@@ -337,48 +346,6 @@
       },
       "encoding": "0803108080c00a18ffffffffffffffffff0120a08d06288080f89492a527308080403a08626c7331323338314880f085da2c50c0e0e6f0015880bcc1960b6080cab5ee01688094ebdc037080cab5ee01780180019ab3e6cc99b3e6cc198801ffffffffffffffff7f",
       "hash": "365d9806139fa0513ad216a25930ef934c14376c5502fdf5f693a8c308800a14"
-    },
-    {
-      "name": "threshold present zero",
-      "params": {
-        "block": {
-          "max_bytes": "22020096",
-          "max_gas": "-1",
-          "max_witness_bytes": "0",
-          "witness_retention": "0"
-        },
-        "evidence": {
-          "max_age_num_blocks": "100000",
-          "max_age_duration": "172800000000000",
-          "max_bytes": "1048576"
-        },
-        "validator": {
-          "pub_key_types": [
-            "bls12381"
-          ],
-          "threshold": 0
-        },
-        "version": {
-          "consensus": "3"
-        },
-        "synchrony": {
-          "precision": "505000000",
-          "message_delay": "12000000000"
-        },
-        "timeout": {
-          "propose": "3000000000",
-          "propose_delta": "500000000",
-          "vote": "1000000000",
-          "vote_delta": "500000000",
-          "proposer_heartbeat": "2000000000",
-          "proposer_silence": "10000000000"
-        },
-        "abci": {
-          "recheck_tx": true
-        }
-      },
-      "encoding": "0803108080c00a18ffffffffffffffffff0120a08d06288080f89492a527308080403a08626c73313233383140004880f085da2c50c0e0e6f0015880bcc1960b6080cab5ee01688094ebdc037080cab5ee017801800180a8d6b907880180c8afa025",
-      "hash": "f515b4e81606d526441e046145b075b148aa676e3755d87baafaea8bb17c6f10"
     },
     {
       "name": "threshold positive",
@@ -439,7 +406,8 @@
         "validator": {
           "pub_key_types": [
             "bls12381"
-          ]
+          ],
+          "threshold": 0
         },
         "version": {
           "consensus": "3"
@@ -480,7 +448,8 @@
         "validator": {
           "pub_key_types": [
             "bls12381"
-          ]
+          ],
+          "threshold": 0
         },
         "version": {
           "consensus": "3"
@@ -521,7 +490,8 @@
         "validator": {
           "pub_key_types": [
             "bls12381"
-          ]
+          ],
+          "threshold": 0
         },
         "version": {
           "consensus": "3"
@@ -562,7 +532,8 @@
         "validator": {
           "pub_key_types": [
             "bls12381"
-          ]
+          ],
+          "threshold": 0
         },
         "version": {
           "consensus": "3"
@@ -604,7 +575,8 @@
           "pub_key_types": [
             "bls12381",
             "ed25519"
-          ]
+          ],
+          "threshold": 0
         },
         "version": {
           "consensus": "3"
@@ -646,7 +618,8 @@
           "pub_key_types": [
             "ed25519",
             "bls12381"
-          ]
+          ],
+          "threshold": 0
         },
         "version": {
           "consensus": "3"
@@ -689,7 +662,8 @@
             "bls12381",
             "ed25519",
             "secp256k1"
-          ]
+          ],
+          "threshold": 0
         },
         "version": {
           "consensus": "3"
@@ -730,7 +704,8 @@
         "validator": {
           "pub_key_types": [
             "bls12381"
-          ]
+          ],
+          "threshold": 0
         },
         "version": {
           "consensus": "3"
@@ -814,7 +789,8 @@
         "validator": {
           "pub_key_types": [
             "bls12381"
-          ]
+          ],
+          "threshold": 0
         },
         "version": {
           "consensus": "3"
@@ -856,7 +832,8 @@
         "validator": {
           "pub_key_types": [
             "é"
-          ]
+          ],
+          "threshold": 0
         },
         "version": {
           "consensus": "3"
@@ -898,7 +875,8 @@
         "validator": {
           "pub_key_types": [
             "é"
-          ]
+          ],
+          "threshold": 0
         },
         "version": {
           "consensus": "3"
@@ -941,7 +919,8 @@
           "pub_key_types": [
             "bls12381",
             ""
-          ]
+          ],
+          "threshold": 0
         },
         "version": {
           "consensus": "3"
@@ -982,7 +961,8 @@
         "validator": {
           "pub_key_types": [
             "bls12381"
-          ]
+          ],
+          "threshold": 0
         },
         "version": {
           "consensus": "3"
@@ -1057,6 +1037,11 @@
       "name": "explicit zero scalar",
       "encoding": "08031000",
       "reason": "block_max_bytes 0 encoded"
+    },
+    {
+      "name": "explicit zero threshold",
+      "encoding": "08034000",
+      "reason": "validator_voting_power_threshold 0 encoded"
     },
     {
       "name": "explicit false",

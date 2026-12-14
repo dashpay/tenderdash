@@ -44,8 +44,10 @@ func (params ConsensusParams) fullHash() (tmbytes.HexBytes, error) {
 }
 
 // encodeHashedParamsV2 returns the canonical encoding of the snapshot of params:
-// fields in ascending tag order, minimal varints, zero scalars, false and an
-// absent threshold omitted. The stable marshaler of the schema produces it.
+// fields in ascending tag order, minimal varints, zero scalars and false
+// omitted. Value 0 for validator_voting_power_threshold uses the quorum default
+// and omits the canonical zero varint. The stable marshaler of the schema
+// produces it.
 func (params ConsensusParams) encodeHashedParamsV2() ([]byte, error) {
 	snapshot, err := params.hashedParamsV2()
 	if err != nil {
@@ -60,7 +62,8 @@ func (params ConsensusParams) encodeHashedParamsV2() ([]byte, error) {
 
 // hashedParamsV2 maps every effective parameter of FULL params to the frozen
 // HashedParamsV2 schema. params must be valid; the snapshot keeps the order of
-// the public key types and whether the voting threshold is set.
+// the public key types and maps both a nil and a zero voting threshold to 0
+// (quorum default).
 func (params ConsensusParams) hashedParamsV2() (*tmproto.HashedParamsV2, error) {
 	if !params.Version.FullCommitmentEnabled() {
 		return nil, fmt.Errorf("consensus version %d params have no full snapshot", params.Version.ConsensusVersion)
@@ -93,9 +96,7 @@ func (params ConsensusParams) hashedParamsV2() (*tmproto.HashedParamsV2, error) 
 		BlockWitnessRetention:      params.Block.WitnessRetention,
 	}
 	if threshold := params.Validator.VotingPowerThreshold; threshold != nil {
-		snapshot.XValidatorVotingPowerThreshold = &tmproto.HashedParamsV2_ValidatorVotingPowerThreshold{
-			ValidatorVotingPowerThreshold: *threshold,
-		}
+		snapshot.ValidatorVotingPowerThreshold = *threshold
 	}
 	return snapshot, nil
 }

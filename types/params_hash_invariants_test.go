@@ -29,6 +29,10 @@ func TestConsensusParamsValidatedVersionsHaveHashRule(t *testing.T) {
 	for v := int32(-1); v <= maxDefined+1; v++ {
 		params := *DefaultConsensusParams()
 		params.Version.ConsensusVersion = v
+		if params.Version.FullCommitmentEnabled() {
+			zero := uint64(0)
+			params.Validator.VotingPowerThreshold = &zero
+		}
 		if params.ValidateConsensusParams() != nil {
 			continue
 		}
@@ -56,5 +60,6 @@ func TestHashedParamsV2VectorsUseKnownFieldNames(t *testing.T) {
 		var params ConsensusParams
 		assert.NoError(t, dec.Decode(&params), v.Name)
 		assert.EqualValues(t, tmproto.VersionParams_CONSENSUS_VERSION_3, params.Version.ConsensusVersion, v.Name)
+		assert.NotNil(t, params.Validator.VotingPowerThreshold, "%s must explicitly state validator.threshold", v.Name)
 	}
 }

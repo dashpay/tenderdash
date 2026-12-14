@@ -160,3 +160,68 @@ func TestVerifyConsensusParamsVersion3RequiresVotingPowerThreshold(t *testing.T)
 		require.NoError(t, verifyConsensusParams(params, params.HashConsensusParams(), 10, ptr(threshold)))
 	}
 }
+
+// From CONSENSUS_VERSION_3 (FullCommitmentEnabled), the full consensus params
+// hash commits Validator.VotingPowerThreshold, so a validated snapshot whose
+// threshold differs from local genesis is accepted with a matching
+// authenticated hash and rejected when the hash is stale or mismatched.
+func TestVerifyConsensusParamsFullCommitmentVotingPowerThreshold(t *testing.T) {
+	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
+
+	const height = int64(10)
+	localThreshold := uint64(100)
+	peerThreshold := uint64(200)
+
+	peerParams := *types.DefaultConsensusParams()
+	peerParams.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+	peerParams.Validator.VotingPowerThreshold = ptr(peerThreshold)
+	require.NoError(t, peerParams.ValidateConsensusParams())
+	authenticatedHash := peerParams.HashConsensusParams()
+
+	staleParams := peerParams
+	staleParams.Validator.VotingPowerThreshold = ptr(localThreshold)
+	staleHash := staleParams.HashConsensusParams()
+	require.NotEqual(t, authenticatedHash, staleHash)
+
+	testCases := []struct {
+		name             string
+		hash             tmbytes.HexBytes
+		trustedThreshold *uint64
+		expectOK         bool
+	}{
+		{
+			name:             "accepted with different local threshold and matching hash",
+			hash:             authenticatedHash,
+			trustedThreshold: ptr(localThreshold),
+			expectOK:         true,
+		},
+		{
+			name:             "accepted with nil local threshold and matching hash",
+			hash:             authenticatedHash,
+			trustedThreshold: nil,
+			expectOK:         true,
+		},
+		{
+			name:             "rejected with stale local threshold hash",
+			hash:             staleHash,
+			trustedThreshold: ptr(localThreshold),
+		},
+		{
+			name:             "rejected with mismatched hash",
+			hash:             tmbytes.HexBytes("not the params hash"),
+			trustedThreshold: ptr(localThreshold),
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := verifyConsensusParams(peerParams, tc.hash, height, tc.trustedThreshold)
+			if tc.expectOK {
+				require.NoError(t, err)
+				return
+			}
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), "consensus params hash mismatch")
+		})
+	}
+}
