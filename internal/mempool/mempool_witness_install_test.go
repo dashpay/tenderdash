@@ -185,7 +185,7 @@ func TestTxMempool_InstallTimePreCheck(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, 2, app.calls())
 		assert.Equal(t, 1, txmp.Size())
-		assert.Equal(t, tx, txmp.GetTxByHash(tx.Key()))
+		assert.Equal(t, tx, heldTx(txmp, tx.Key()))
 		assert.True(t, txmp.cache.Has(tx))
 	})
 
@@ -216,7 +216,7 @@ func TestTxMempool_InstallTimePreCheck(t *testing.T) {
 		var preCheckErr types.ErrPreCheck
 		require.ErrorAs(t, <-done, &preCheckErr)
 		assert.True(t, txmp.cache.Has(tx), "the entry made after the clear stays")
-		assert.Nil(t, txmp.GetTxByHash(tx.Key()))
+		assert.Nil(t, heldTx(txmp, tx.Key()))
 		assert.Zero(t, txmp.Size())
 	})
 
@@ -287,7 +287,7 @@ func TestTxMempool_InstallTimePreCheck(t *testing.T) {
 		assert.False(t, types.IsPreCheckError(err))
 		assert.Equal(t, 2, app.calls())
 		assert.Equal(t, 1, txmp.Size())
-		assert.Equal(t, tx, txmp.GetTxByHash(tx.Key()))
+		assert.Equal(t, tx, heldTx(txmp, tx.Key()))
 		assert.True(t, txmp.cache.Has(tx))
 	})
 

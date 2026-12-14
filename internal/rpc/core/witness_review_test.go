@@ -40,19 +40,8 @@ func prunedWitnessChain(t *testing.T, retainHeight int64) *witnessChain {
 	c := newWitnessChain(t, chain)
 
 	stateStore := sm.NewStore(dbm.NewMemDB())
-	vals, _ := types.RandValidatorSet(1)
-	params := *types.DefaultConsensusParams()
-	params.Version.ConsensusVersion = consensusVersion3
-	params.Block.MaxWitnessBytes = 1 << 20
-	state := sm.State{
-		ChainID:                          "rpc-vector",
-		InitialHeight:                    1,
-		Validators:                       vals,
-		LastValidators:                   vals,
-		LastHeightValidatorsChanged:      1,
-		ConsensusParams:                  params,
-		LastHeightConsensusParamsChanged: 1,
-	}
+	state := makeRPCState(t, 1, 0, 1, consensusVersion3)
+	state.ChainID = "rpc-vector"
 	for h := int64(0); h <= int64(len(chain)); h++ {
 		state.LastBlockHeight = h
 		require.NoError(t, stateStore.Save(state))

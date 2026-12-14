@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -30,14 +31,22 @@ func activationStore(t *testing.T, s sm.Store) sm.ConsensusVersionActivationStor
 	return as
 }
 
+func applyActivationConsensusVersion(params *types.ConsensusParams, version int32) {
+	params.Version.ConsensusVersion = version
+	if version >= testConsensusV3 {
+		params.Block.MaxWitnessBytes = 1 << 20
+		zero := uint64(0)
+		params.Validator.VotingPowerThreshold = &zero
+		params.Timeout.ProposerHeartbeat = time.Second
+		params.Timeout.ProposerSilence = 5 * time.Second
+	}
+}
+
 func makeActivationState(t *testing.T, initialHeight, lastBlockHeight, paramsChanged int64, version int32) sm.State {
 	t.Helper()
 	vals, _ := types.RandValidatorSet(1)
 	params := *types.DefaultConsensusParams()
-	params.Version.ConsensusVersion = version
-	if version >= testConsensusV3 {
-		params.Block.MaxWitnessBytes = 1 << 20
-	}
+	applyActivationConsensusVersion(&params, version)
 	valChanged := max(initialHeight, 1)
 	if lastBlockHeight > 0 {
 		valChanged = lastBlockHeight + 1
@@ -95,8 +104,7 @@ func TestConsensusVersionActivationGenesisAndInitChain(t *testing.T) {
 
 		// InitChain overrides consensus version to v3 for the initial height.
 		initOverride := gen.Copy()
-		initOverride.ConsensusParams.Version.ConsensusVersion = testConsensusV3
-		initOverride.ConsensusParams.Block.MaxWitnessBytes = 1 << 20
+		applyActivationConsensusVersion(&initOverride.ConsensusParams, testConsensusV3)
 		initOverride.LastHeightConsensusParamsChanged = initialHeight
 		require.NoError(t, store.Save(initOverride))
 		require.Equal(t, 2, db.SyncWrites, "InitChain save must commit in one batch")
@@ -177,8 +185,7 @@ func TestConsensusVersionActivationOrdinaryChangesIdempotenceAndPruning(t *testi
 
 	// Block 4 commits upgrade v2 -> v3 (effective at height 5).
 	st.LastBlockHeight = 4
-	st.ConsensusParams.Version.ConsensusVersion = testConsensusV3
-	st.ConsensusParams.Block.MaxWitnessBytes = 1 << 20
+	applyActivationConsensusVersion(&st.ConsensusParams, testConsensusV3)
 	st.LastHeightConsensusParamsChanged = 5
 	writesBefore := db.SyncWrites
 	require.NoError(t, store.Save(st))
@@ -303,8 +310,7 @@ func TestConsensusVersionActivationBootstrap(t *testing.T) {
 
 		// Block 102 upgrades v2 -> v3, effective at 103.
 		st.LastBlockHeight = 102
-		st.ConsensusParams.Version.ConsensusVersion = testConsensusV3
-		st.ConsensusParams.Block.MaxWitnessBytes = 1 << 20
+		applyActivationConsensusVersion(&st.ConsensusParams, testConsensusV3)
 		st.LastHeightConsensusParamsChanged = 103
 		require.NoError(t, store.Save(st))
 
@@ -342,8 +348,7 @@ func TestConsensusVersionActivationRollbackClearsFutureEntry(t *testing.T) {
 	// Block 3 upgrades v2 -> v3 effective at height 4.
 	v2Params := st.ConsensusParams
 	st.LastBlockHeight = 3
-	st.ConsensusParams.Version.ConsensusVersion = testConsensusV3
-	st.ConsensusParams.Block.MaxWitnessBytes = 1 << 20
+	applyActivationConsensusVersion(&st.ConsensusParams, testConsensusV3)
 	st.LastHeightConsensusParamsChanged = 4
 	require.NoError(t, store.Save(st))
 
@@ -427,8 +432,7 @@ func TestConsensusVersionActivationPropagatesDBReadError(t *testing.T) {
 			// Block 2 upgrades v2 -> v3 effective at height 3 while the DB read fails.
 			upgrade := st.Copy()
 			upgrade.LastBlockHeight = 2
-			upgrade.ConsensusParams.Version.ConsensusVersion = testConsensusV3
-			upgrade.ConsensusParams.Block.MaxWitnessBytes = 1 << 20
+			applyActivationConsensusVersion(&upgrade.ConsensusParams, testConsensusV3)
 			upgrade.LastHeightConsensusParamsChanged = 3
 
 			db.onGet = func(key []byte) error {

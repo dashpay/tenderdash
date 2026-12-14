@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -58,16 +59,23 @@ func (s versionsStore) LoadConsensusVersionKnownFromHeight(version int32) (int64
 	return h, ok, nil
 }
 
+func applyWitnessConsensusVersion(params *types.ConsensusParams, version int32) {
+	params.Version.ConsensusVersion = version
+	if version >= consensusVersion3 {
+		params.Block.MaxWitnessBytes = 1 << 20
+		params.Validator.VotingPowerThreshold = ptr(uint64(0))
+		params.Timeout.ProposerHeartbeat = time.Second
+		params.Timeout.ProposerSilence = 5 * time.Second
+	}
+}
+
 func (s versionsStore) LoadConsensusParams(height int64) (types.ConsensusParams, error) {
 	v, ok := s.versions[height]
 	if !ok {
 		return types.ConsensusParams{}, errors.New("no consensus params")
 	}
 	params := *types.DefaultConsensusParams()
-	params.Version.ConsensusVersion = v
-	if v >= consensusVersion3 {
-		params.Block.MaxWitnessBytes = 1 << 20
-	}
+	applyWitnessConsensusVersion(&params, v)
 	return params, nil
 }
 
