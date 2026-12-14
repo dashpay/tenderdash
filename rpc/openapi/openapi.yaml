@@ -1597,11 +1597,13 @@ paths:
         witness, read from the stored sidecar of its block. If the node does
         not hold that sidecar (omitted in sync, pruned, or deleted with its
         block), the result has `witness_not_held: true` and no witness. A
-        transaction without a witness has neither field. For a pruned block
-        whose consensus parameters are pruned too, the node cannot tell whether
-        segregated witness was in force: once it is in force at the node's
-        earliest block, a transaction that starts with the envelope marker is
-        answered as not held. The witness is not
+        transaction without a witness has neither field. Witness applicability
+        at the transaction's indexed height is determined against the
+        non-pruned consensus version 3 activation height (or, on a node
+        state-synced after version 3 was already active, its bootstrap height
+        lower bound), so pre-activation transactions remain without witness
+        fields even after their blocks and consensus parameters are pruned. The
+        witness is not
         authenticated by the node, and `prove` covers only the transaction:
         check the witness against the witness hash of the envelope. When the
         transaction's block has been pruned while the index entry survives,

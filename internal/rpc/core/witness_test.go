@@ -31,10 +31,31 @@ const (
 )
 
 // versionsStore answers LoadConsensusParams with the consensus version of each
-// height in versions, and with an error for any other height.
+// height in versions, and ConsensusVersionActivationStore queries from the
+// non-pruned activations and knownFrom maps.
 type versionsStore struct {
 	sm.Store
-	versions map[int64]int32
+	versions    map[int64]int32
+	activations map[int32]int64
+	knownFrom   map[int32]int64
+}
+
+var _ sm.ConsensusVersionActivationStore = versionsStore{}
+
+func (s versionsStore) LoadConsensusVersionActivationHeight(version int32) (int64, bool, error) {
+	if version < 0 {
+		return 0, false, fmt.Errorf("invalid consensus version: %d", version)
+	}
+	h, ok := s.activations[version]
+	return h, ok, nil
+}
+
+func (s versionsStore) LoadConsensusVersionKnownFromHeight(version int32) (int64, bool, error) {
+	if version < 0 {
+		return 0, false, fmt.Errorf("invalid consensus version: %d", version)
+	}
+	h, ok := s.knownFrom[version]
+	return h, ok, nil
 }
 
 func (s versionsStore) LoadConsensusParams(height int64) (types.ConsensusParams, error) {
@@ -76,13 +97,14 @@ func (d *readRecorder) takeKeys() [][]byte {
 // witnessChain is a stored chain with blocks before and after activation, with
 // sidecars held, omitted and deleted, and every transaction indexed.
 type witnessChain struct {
-	env       *Environment
-	db        *readRecorder
-	store     *store.BlockStore
-	blocks    map[int64]*types.Block
-	envelopes map[int64]types.Tx
-	witnesses map[int64][]byte
-	versions  map[int64]int32
+	env         *Environment
+	db          *readRecorder
+	store       *store.BlockStore
+	blocks      map[int64]*types.Block
+	envelopes   map[int64]types.Tx
+	witnesses   map[int64][]byte
+	versions    map[int64]int32
+	activations map[int32]int64
 }
 
 // witnessHeld describes how a block with a sidecar is saved.
@@ -103,6 +125,63 @@ type chainBlock struct {
 	plain   []string // transactions without witnesses, before the envelope if any
 }
 
+func saveWitnessBlock(
+	t *testing.T,
+	bs *store.BlockStore,
+	sink indexer.EventSink,
+	height int64,
+	held witnessHeld,
+	txs types.Txs,
+	sidecar []byte,
+) *types.Block {
+	t.Helper()
+	var witnessParts *types.PartSet
+	edit := func(*types.Block) {}
+	if sidecar != nil {
+		var err error
+		witnessParts, err = types.MakeWitnessPartSet(sidecar)
+		require.NoError(t, err)
+		header := witnessParts.Header()
+		edit = func(b *types.Block) { b.WitnessPartSetHeader = &header }
+	}
+	block, parts, seen := rpcTestBlock(t, height, edit, txs...)
+	switch held {
+	case noSidecar:
+		bs.SaveBlock(block, parts, seen)
+	case legacyCommitment:
+		// A peer's block parts carry the commitment; the node decodes the
+		// block without it, as ReceivedBlockFromProto does, and saves both.
+		received := *block.WitnessPartSetHeader
+		block.WitnessPartSetHeader = nil
+		bs.SaveBlock(block, parts, seen)
+		block.WitnessPartSetHeader = &received
+	case validatedHeld, validatedDeleted:
+		require.NoError(t, bs.SaveBlockWithWitness(block, parts, seen, witnessParts, store.WitnessStatusValidated))
+	case omittedNotHeld:
+		require.NoError(t, bs.SaveBlockWithWitness(block, parts, seen, nil, store.WitnessStatusOmitted))
+	case omittedHeld:
+		require.NoError(t, bs.SaveBlockWithWitness(block, parts, seen, witnessParts, store.WitnessStatusOmitted))
+	default:
+		t.Fatalf("unsupported witnessHeld %d at height %d", held, height)
+	}
+	indexTxs(t, sink, block)
+	return block
+}
+
+func assertTxWitness(t *testing.T, env *Environment, tx types.Tx, prove bool, wantWitness []byte, wantNotHeld bool) {
+	t.Helper()
+	res, err := env.Tx(t.Context(), &coretypes.RequestTx{Hash: tx.Hash(), Prove: prove})
+	require.NoError(t, err)
+	assert.Equal(t, wantWitness, res.Witness)
+	assert.Equal(t, wantNotHeld, res.WitnessNotHeld)
+
+	keys := jsonKeys(t, res)
+	_, hasWitness := keys["witness"]
+	_, hasNotHeld := keys["witness_not_held"]
+	assert.Equal(t, wantWitness != nil, hasWitness)
+	assert.Equal(t, wantNotHeld, hasNotHeld)
+}
+
 func newWitnessChain(t *testing.T, chain []chainBlock) *witnessChain {
 	t.Helper()
 	c := &witnessChain{
@@ -114,11 +193,16 @@ func newWitnessChain(t *testing.T, chain []chainBlock) *witnessChain {
 	c.store = store.NewBlockStore(c.db)
 	sink := kv.NewEventSink(dbm.NewMemDB())
 	versions := map[int64]int32{}
+	activations := map[int32]int64{}
 	c.versions = versions
+	c.activations = activations
 
 	for i, cb := range chain {
 		height := int64(i + 1)
 		versions[height] = cb.version
+		if _, ok := activations[cb.version]; !ok {
+			activations[cb.version] = height
+		}
 		var txs types.Txs
 		for _, p := range cb.plain {
 			txs = append(txs, types.Tx(p))
@@ -137,42 +221,15 @@ func newWitnessChain(t *testing.T, chain []chainBlock) *witnessChain {
 			sidecar = entries.Encode()
 		}
 
-		var witnessParts *types.PartSet
-		edit := func(*types.Block) {}
-		if sidecar != nil {
-			var err error
-			witnessParts, err = types.MakeWitnessPartSet(sidecar)
-			require.NoError(t, err)
-			header := witnessParts.Header()
-			edit = func(b *types.Block) { b.WitnessPartSetHeader = &header }
-		}
-		block, parts, seen := rpcTestBlock(t, height, edit, txs...)
-		switch cb.held {
-		case noSidecar:
-			c.store.SaveBlock(block, parts, seen)
-		case legacyCommitment:
-			// A peer's block parts carry the commitment; the node decodes the
-			// block without it, as ReceivedBlockFromProto does, and saves both.
-			received := *block.WitnessPartSetHeader
-			block.WitnessPartSetHeader = nil
-			c.store.SaveBlock(block, parts, seen)
-			block.WitnessPartSetHeader = &received
-		case validatedHeld, validatedDeleted:
-			require.NoError(t, c.store.SaveBlockWithWitness(block, parts, seen, witnessParts, store.WitnessStatusValidated))
-		case omittedNotHeld:
-			require.NoError(t, c.store.SaveBlockWithWitness(block, parts, seen, nil, store.WitnessStatusOmitted))
-		case omittedHeld:
-			require.NoError(t, c.store.SaveBlockWithWitness(block, parts, seen, witnessParts, store.WitnessStatusOmitted))
-		}
+		block := saveWitnessBlock(t, c.store, sink, height, cb.held, txs, sidecar)
 		if cb.held == validatedDeleted {
 			c.deleteSidecar(t, height)
 		}
 		c.blocks[height] = block
-		indexTxs(t, sink, block)
 	}
 
 	c.env = &Environment{
-		StateStore: versionsStore{versions: versions},
+		StateStore: versionsStore{versions: versions, activations: activations},
 		BlockStore: c.store,
 		EventSinks: []indexer.EventSink{sink},
 		Logger:     log.NewNopLogger(),
@@ -240,16 +297,7 @@ func TestTxWitness(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			res, err := c.env.Tx(t.Context(), &coretypes.RequestTx{Hash: tc.tx.Hash(), Prove: tc.prove})
-			require.NoError(t, err)
-			assert.Equal(t, tc.wantWitness, res.Witness)
-			assert.Equal(t, tc.wantNotHeld, res.WitnessNotHeld)
-
-			keys := jsonKeys(t, res)
-			_, hasWitness := keys["witness"]
-			_, hasNotHeld := keys["witness_not_held"]
-			assert.Equal(t, tc.wantWitness != nil, hasWitness)
-			assert.Equal(t, tc.wantNotHeld, hasNotHeld)
+			assertTxWitness(t, c.env, tc.tx, tc.prove, tc.wantWitness, tc.wantNotHeld)
 		})
 	}
 }
@@ -269,7 +317,8 @@ func (c *witnessChain) pruneBelow(t *testing.T, retainHeight int64) {
 }
 
 // A sidecar deleted with its block is not held either. The consensus params of
-// a pruned height are gone; the version at the base bounds it.
+// a pruned height are gone; the non-pruned activation table preserves the exact
+// v3 activation boundary.
 func TestTxWitnessOfPrunedBlock(t *testing.T) {
 	testCases := []struct {
 		name  string
@@ -277,7 +326,10 @@ func TestTxWitnessOfPrunedBlock(t *testing.T) {
 		// baseParamsPruned drops the params of the base too, as a second prune
 		// does between reading the base and loading its params.
 		baseParamsPruned bool
-		wantNotHeld      bool
+		// clearActivation removes recorded v3 activation to confirm later
+		// base/tip params are never used to infer a pruned tx's version.
+		clearActivation bool
+		wantNotHeld     bool
 	}{
 		{
 			name: "after activation",
@@ -303,14 +355,13 @@ func TestTxWitnessOfPrunedBlock(t *testing.T) {
 			},
 		},
 		{
-			// The pruned height may precede activation; a transaction that may
-			// be an envelope is never answered as having no witness.
+			// Activation at height 2 is preserved across pruning, so height 1
+			// is known to precede segregated witness and has no witness fields.
 			name: "activation pruned",
 			chain: []chainBlock{
 				{version: consensusVersion2, held: legacyCommitment},
 				{version: consensusVersion3, plain: []string{"plain-2"}},
 			},
-			wantNotHeld: true,
 		},
 		{
 			name: "after activation, base params pruned",
@@ -331,6 +382,15 @@ func TestTxWitnessOfPrunedBlock(t *testing.T) {
 			},
 			baseParamsPruned: true,
 		},
+		{
+			name: "no activation recorded does not infer from later v3 base or tip",
+			chain: []chainBlock{
+				{version: consensusVersion2, held: legacyCommitment},
+				{version: consensusVersion3, plain: []string{"plain-2"}},
+				{version: consensusVersion3, plain: []string{"plain-3"}},
+			},
+			clearActivation: true,
+		},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -339,16 +399,14 @@ func TestTxWitnessOfPrunedBlock(t *testing.T) {
 			if tc.baseParamsPruned {
 				delete(c.versions, c.store.Base())
 			}
+			if tc.clearActivation {
+				delete(c.activations, consensusVersion3)
+			}
 
-			res, err := c.env.Tx(t.Context(), &coretypes.RequestTx{Hash: c.envelopes[1].Hash()})
-			require.NoError(t, err)
-			assert.Nil(t, res.Witness)
-			assert.Equal(t, tc.wantNotHeld, res.WitnessNotHeld)
-			_, hasNotHeld := jsonKeys(t, res)["witness_not_held"]
-			assert.Equal(t, tc.wantNotHeld, hasNotHeld)
+			assertTxWitness(t, c.env, c.envelopes[1], false, nil, tc.wantNotHeld)
 
 			h := coretypes.Int64(1)
-			_, err = c.env.BlockWitness(t.Context(), &coretypes.RequestBlockInfo{Height: &h})
+			_, err := c.env.BlockWitness(t.Context(), &coretypes.RequestBlockInfo{Height: &h})
 			require.ErrorIs(t, err, coretypes.ErrWitnessNotHeld)
 		})
 	}
