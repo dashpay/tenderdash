@@ -717,6 +717,8 @@ func TestSetMaxConsensusVersionForTesting(t *testing.T) {
 	params := DefaultConsensusParams()
 	params.Version.ConsensusVersion = v3
 	params.Validator.VotingPowerThreshold = &zero
+	params.Timeout.ProposerHeartbeat = defaultProposerHeartbeat
+	params.Timeout.ProposerSilence = defaultProposerSilence
 	require.ErrorContains(t, params.ValidateConsensusParams(), "unknown consensus version 3")
 
 	t.Run("override", func(t *testing.T) {
@@ -904,11 +906,55 @@ func TestConsensusParamsValidationVotingPowerThreshold(t *testing.T) {
 			params := DefaultConsensusParams()
 			params.Version.ConsensusVersion = tc.version
 			params.Validator.VotingPowerThreshold = tc.threshold
+			if params.Version.FullCommitmentEnabled() {
+				params.Timeout.ProposerHeartbeat = defaultProposerHeartbeat
+				params.Timeout.ProposerSilence = defaultProposerSilence
+			}
 			err := params.ValidateConsensusParams()
 			if tc.valid {
 				assert.NoError(t, err)
 			} else {
 				assert.ErrorContains(t, err, "validator.threshold")
+			}
+		})
+	}
+}
+
+// Consensus version 3 requires both proposer liveness durations explicitly;
+// versions 0 through 2 keep allowing either or both to be omitted (derived).
+func TestConsensusParamsValidationFullProposerLiveness(t *testing.T) {
+	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
+	var zero uint64
+
+	for _, tc := range []struct {
+		name               string
+		version            int32
+		heartbeat, silence time.Duration
+		wantErr            string
+	}{
+		{"v0 both unset", 0, 0, 0, ""},
+		{"v1 heartbeat only", 1, time.Second, 0, ""},
+		{"v2 both unset", 2, 0, 0, ""},
+		{"v2 heartbeat only", 2, time.Second, 0, ""},
+		{"v2 silence only", 2, 0, 5 * time.Second, ""},
+		{"v3 both unset", 3, 0, 0, "must be greater than 0"},
+		{"v3 heartbeat unset", 3, 0, 5 * time.Second, "must be greater than 0"},
+		{"v3 silence unset", 3, time.Second, 0, "must be greater than 0"},
+		{"v3 both positive", 3, time.Second, 5 * time.Second, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			params := DefaultConsensusParams()
+			params.Version.ConsensusVersion = tc.version
+			if params.Version.FullCommitmentEnabled() {
+				params.Validator.VotingPowerThreshold = &zero
+			}
+			params.Timeout.ProposerHeartbeat = tc.heartbeat
+			params.Timeout.ProposerSilence = tc.silence
+			err := params.ValidateConsensusParams()
+			if tc.wantErr == "" {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorContains(t, err, tc.wantErr)
 			}
 		})
 	}
@@ -1000,7 +1046,7 @@ func TestConsensusParamsUpdateVotingPowerThreshold(t *testing.T) {
 
 // From consensus version 3 each proposer liveness duration is merged on its
 // own: an absent one keeps the value in force and a present 0 is set, which
-// ValidateUpdate rejects. Below 3 an update naming either sets the pair from
+// validation rejects. Below 3 an update naming either sets the pair from
 // the update alone, so the other is derived again, as history was built.
 func TestConsensusParamsUpdateProposerLivenessPair(t *testing.T) {
 	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
@@ -1068,12 +1114,12 @@ func TestConsensusParamsUpdateProposerLivenessPair(t *testing.T) {
 			next := current.UpdateConsensusParams(tc.update)
 			assert.Equal(t, tc.wantHeartbeat, next.Timeout.ProposerHeartbeat)
 			assert.Equal(t, tc.wantSilence, next.Timeout.ProposerSilence)
-			require.NoError(t, next.ValidateConsensusParams())
-			err := current.ValidateUpdate(next)
 			if tc.valid {
-				assert.NoError(t, err)
+				assert.NoError(t, next.ValidateConsensusParams())
+				assert.NoError(t, current.ValidateUpdate(next))
 			} else {
-				assert.ErrorContains(t, err, "must be greater than 0")
+				assert.ErrorContains(t, next.ValidateConsensusParams(), "must be greater than 0")
+				assert.ErrorContains(t, current.ValidateUpdate(next), "must be greater than 0")
 			}
 		})
 	}
@@ -1089,8 +1135,10 @@ func TestConsensusParamsUpdateProposerLivenessPair(t *testing.T) {
 		chain := synced
 		inForce := chain.Timeout.TimeoutParamsOrDefaults()
 		chain.Timeout.ProposerHeartbeat, chain.Timeout.ProposerSilence = inForce.ProposerHeartbeat, inForce.ProposerSilence
+		require.ErrorContains(t, synced.ValidateConsensusParams(), "must be greater than 0")
 		_, err := synced.Hash()
 		require.Error(t, err, "v3 hashing rejects an unset proposer liveness pair")
+		require.NoError(t, chain.ValidateConsensusParams())
 		_, err = chain.Hash()
 		require.NoError(t, err)
 
@@ -1101,6 +1149,7 @@ func TestConsensusParamsUpdateProposerLivenessPair(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				fromChain := chain.UpdateConsensusParams(update)
 				fromSynced := synced.UpdateConsensusParams(update)
+				require.NoError(t, fromSynced.ValidateConsensusParams())
 				require.NoError(t, synced.ValidateUpdate(fromSynced))
 				assert.Equal(t, fromChain.Timeout, fromSynced.Timeout)
 				assert.Equal(t, fromChain.HashConsensusParams(), fromSynced.HashConsensusParams())

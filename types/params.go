@@ -498,8 +498,8 @@ func (params ConsensusParams) ValidateConsensusParams() error {
 		return fmt.Errorf("timeout.VoteDelta must be greater than 0. Got: %d", params.Timeout.VoteDelta)
 	}
 
-	// Zero means the default for these two: chains that started before
-	// CONSENSUS_VERSION_2 have no value stored for them.
+	// Below CONSENSUS_VERSION_3, zero means the default for these two: chains
+	// that started before CONSENSUS_VERSION_2 have no value stored for them.
 	if params.Timeout.ProposerHeartbeat < 0 {
 		return fmt.Errorf("timeout.ProposerHeartbeat must not be negative. Got: %d", params.Timeout.ProposerHeartbeat)
 	}
@@ -520,6 +520,10 @@ func (params ConsensusParams) ValidateConsensusParams() error {
 
 	if v, maxV := params.Version.ConsensusVersion, maxConsensusVersion(); v < 0 || v > maxV {
 		return fmt.Errorf("unknown consensus version %d; this binary implements 0 to %d", v, maxV)
+	}
+
+	if err := params.validateFullProposerLiveness(); err != nil {
+		return err
 	}
 
 	if err := params.ValidateVotingPowerThreshold(); err != nil {
@@ -710,7 +714,7 @@ func (params ConsensusParams) UpdateConsensusParams(params2 *tmproto.ConsensusPa
 	// FULL params merge each on its own, the update raising the version to 3
 	// included unless it also turns proposer liveness on: an absent one keeps
 	// the value in force, stored explicitly so params that hash alike stay
-	// alike; a present 0 is set, and ValidateUpdate rejects it.
+	// alike; a present 0 is set, and validation rejects it.
 	heartbeat, silence := params2.GetTimeout().GetProposerHeartbeat(), params2.GetTimeout().GetProposerSilence()
 	activating := !params.Version.ProposerLivenessEnabled() && res.Version.ProposerLivenessEnabled()
 	switch {
