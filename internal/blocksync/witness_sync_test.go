@@ -229,10 +229,12 @@ func TestWrongSidecarMarksItsPeerFaulty(t *testing.T) {
 		return peerErr.NodeID == "bad" && errors.Is(peerErr.Err, errWrongSidecar)
 	})).Once().Return(nil)
 
+	badReqID, _ := pool.reserveWitnessRequest(1, "bad", nil)
 	resultCh <- workerpool.Result{Value: &WitnessResponse{
-		PeerID:  "bad",
-		Height:  1,
-		Witness: types.WitnessData{[]byte("other"), nil}.Encode(),
+		PeerID:    "bad",
+		Height:    1,
+		Witness:   types.WitnessData{[]byte("other"), nil}.Encode(),
+		requestID: badReqID,
 	}}
 	require.NoError(t, pool.consumeJobResult(ctx, ctx))
 
@@ -246,7 +248,13 @@ func TestWrongSidecarMarksItsPeerFaulty(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, types.NodeID("good"), peer.peerID)
 
-	resultCh <- workerpool.Result{Value: &WitnessResponse{PeerID: "good", Height: 1, Witness: wb.sidecar}}
+	goodReqID, _ := pool.reserveWitnessRequest(1, peer.peerID, nil)
+	resultCh <- workerpool.Result{Value: &WitnessResponse{
+		PeerID:    "good",
+		Height:    1,
+		Witness:   wb.sidecar,
+		requestID: goodReqID,
+	}}
 	require.NoError(t, pool.consumeJobResult(ctx, ctx))
 	require.Equal(t, int64(1), applier.store.Height())
 	height, _ := pool.GetStatus()
@@ -279,9 +287,9 @@ func TestLowestHeightWitnessRequestIgnoresTheByteBudget(t *testing.T) {
 	pool.pendingToApply[3] = BlockResponse{Height: 3, Size: maxPendingApplyBytes}
 	require.Equal(t, []int64{1}, pool.witnessHeights())
 
-	pool.witnessInFlight[1] = true
+	reqID, _ := pool.reserveWitnessRequest(1, "peer", nil)
 	require.Empty(t, pool.witnessHeights(), "one request per height")
-	pool.witnessInFlight[1] = false
+	pool.releaseUnsentWitnessRequest(1, reqID)
 	pool.pendingWitness[1] = WitnessResponse{Height: 1, Witness: []byte{1}}
 	require.Empty(t, pool.witnessHeights(), "a held sidecar is not requested again")
 }
@@ -331,9 +339,9 @@ func TestNoWitnessResponseAsksAnotherPeer(t *testing.T) {
 	pool, resultCh := newWitnessPool(t, blockClient, applier, log.NewNopLogger(),
 		peerWithWitnessBase("a", 1, 10, 1), peerWithWitnessBase("b", 1, 10, 1))
 	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, true)
-	pool.witnessInFlight[1] = true
+	reqID, _ := pool.reserveWitnessRequest(1, "a", nil)
 
-	resultCh <- witnessErrorResult(PeerData{peerID: "a"}, 1, &client.ErrWitnessNotFound{Height: 1}, false)
+	resultCh <- witnessErrorResult(PeerData{peerID: "a"}, 1, reqID, &client.ErrWitnessNotFound{Height: 1}, false)
 	require.NoError(t, pool.consumeJobResult(ctx, ctx))
 
 	_, found := pool.peerStore.Get("a")
@@ -366,15 +374,16 @@ func TestWitnessFetchJobRefusesMalformedResponses(t *testing.T) {
 				Return(promise.New(func(resolve func(*bcproto.WitnessResponse), _ func(error)) {
 					resolve(tc.resp)
 				}), nil)
-			res := witnessFetchJobHandler(blockClient, newPeerData("peer", 1, 10), 7, maxSidecarBytes)(context.Background())
+			res := witnessFetchJobHandler(blockClient, newPeerData("peer", 1, 10), 7, maxSidecarBytes, 1)(context.Background())
 			if !tc.faulty {
 				require.NoError(t, res.Err)
-				require.Equal(t, &WitnessResponse{PeerID: "peer", Height: 7, Witness: []byte{1}}, res.Value)
+				require.Equal(t, &WitnessResponse{PeerID: "peer", Height: 7, Witness: []byte{1}, requestID: 1}, res.Value)
 				return
 			}
 			var wErr *errWitnessFetch
 			require.ErrorAs(t, res.Err, &wErr)
 			require.True(t, wErr.faulty)
+			require.Equal(t, uint64(1), wErr.requestID)
 		})
 	}
 }
@@ -389,7 +398,8 @@ func TestMalformedWitnessResponseMarksThePeerFaulty(t *testing.T) {
 		return peerErr.NodeID == "a"
 	})).Once().Return(nil)
 
-	resultCh <- witnessErrorResult(PeerData{peerID: "a"}, 1, errors.New("other height"), true)
+	reqID, _ := pool.reserveWitnessRequest(1, "a", nil)
+	resultCh <- witnessErrorResult(PeerData{peerID: "a"}, 1, reqID, errors.New("other height"), true)
 	require.NoError(t, pool.consumeJobResult(ctx, ctx))
 	_, found := pool.peerStore.Get("a")
 	require.False(t, found)
@@ -442,14 +452,14 @@ func (suite *SynchronizerTestSuite) TestWaitForSyncKeepsSyncingWhileASidecarIsMi
 func TestAddWitness(t *testing.T) {
 	applier := newBlockApplier(mocks.NewExecutor(t), mocks.NewBlockStore(t))
 	pool := NewSynchronizer(5, clientmocks.NewBlockClient(t), applier)
-	pool.witnessInFlight[4] = true
-	pool.witnessInFlight[6] = true
+	req4, _ := pool.reserveWitnessRequest(4, "a", nil)
+	req6, _ := pool.reserveWitnessRequest(6, "a", nil)
 
-	pool.addWitness(WitnessResponse{PeerID: "a", Height: 4, Witness: []byte{1}})
-	pool.addWitness(WitnessResponse{PeerID: "a", Height: 6, Witness: []byte{1}})
-	pool.addWitness(WitnessResponse{PeerID: "b", Height: 6, Witness: []byte{2}})
+	require.True(t, pool.addWitness(WitnessResponse{PeerID: "a", Height: 4, Witness: []byte{1}, requestID: req4}))
+	require.True(t, pool.addWitness(WitnessResponse{PeerID: "a", Height: 6, Witness: []byte{1}, requestID: req6}))
+	require.False(t, pool.addWitness(WitnessResponse{PeerID: "b", Height: 6, Witness: []byte{2}}))
 
-	require.Equal(t, map[int64]WitnessResponse{6: {PeerID: "a", Height: 6, Witness: []byte{1}}}, pool.pendingWitness)
+	require.Equal(t, map[int64]WitnessResponse{6: {PeerID: "a", Height: 6, Witness: []byte{1}, requestID: req6}}, pool.pendingWitness)
 	require.Empty(t, pool.witnessInFlight)
 	_, pendingBytes := pool.backlog()
 	require.Equal(t, 1, pendingBytes, "sidecars count against the backlog")
@@ -581,8 +591,8 @@ func TestPrefetchRefusalIsAskedAgainOnceVerified(t *testing.T) {
 	require.Equal(t, []int64{2}, pool.witnessHeights())
 	peer, ok := pool.peerStore.reserveWitnessPeer(2, nil)
 	require.True(t, ok)
-	pool.setWitnessInFlight(2, true)
-	resultCh <- witnessErrorResult(peer, 2, &client.ErrWitnessNotFound{Height: 2}, false)
+	reqID, _ := pool.reserveWitnessRequest(2, peer.peerID, nil)
+	resultCh <- witnessErrorResult(peer, 2, reqID, &client.ErrWitnessNotFound{Height: 2}, false)
 	require.NoError(t, pool.consumeJobResult(ctx, ctx))
 
 	require.Empty(t, pool.witnessHeights(), "a refused prefetch is not repeated")
@@ -597,8 +607,8 @@ func TestPrefetchRefusalIsAskedAgainOnceVerified(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, types.NodeID("archive"), peer.peerID)
 
-	pool.setWitnessInFlight(2, true)
-	resultCh <- witnessErrorResult(peer, 2, &client.ErrWitnessNotFound{Height: 2}, false)
+	reqID, _ = pool.reserveWitnessRequest(2, peer.peerID, nil)
+	resultCh <- witnessErrorResult(peer, 2, reqID, &client.ErrWitnessNotFound{Height: 2}, false)
 	require.NoError(t, pool.consumeJobResult(ctx, ctx))
 	require.False(t, pool.peerStore.HasWitnessPeer(2), "a verified commitment the peer lacks")
 	require.False(t, pool.peerStore.HasWitnessPeer(1))
@@ -618,15 +628,23 @@ func TestPrefetchedSidecarsStayWithinTheByteBudget(t *testing.T) {
 	require.Equal(t, []int64{1, 2, 3, 4}, pool.witnessHeights(),
 		"three reservations of a quarter fit beside the held blocks")
 
-	require.Equal(t, maxSidecarBytes, pool.reserveWitnessRequest(1), "the block to apply has no reservation")
-	require.Equal(t, maxPendingApplyBytes/4, pool.reserveWitnessRequest(2))
-	require.Equal(t, maxPendingApplyBytes/4, pool.reserveWitnessRequest(3))
+	_, limit1 := pool.reserveWitnessRequest(1, "a", nil)
+	require.Equal(t, maxSidecarBytes, limit1, "the block to apply has no reservation")
+	req2, limit2 := pool.reserveWitnessRequest(2, "a", nil)
+	require.Equal(t, maxPendingApplyBytes/4, limit2)
+	req3, limit3 := pool.reserveWitnessRequest(3, "a", nil)
+	require.Equal(t, maxPendingApplyBytes/4, limit3)
 	_, pendingBytes := pool.backlog()
 	require.Equal(t, 10+2*maxPendingApplyBytes/4, pendingBytes, "reservations count against the backlog")
 	require.Equal(t, []int64{4}, pool.witnessHeights())
 
-	pool.addWitness(WitnessResponse{PeerID: "a", Height: 2, Witness: []byte{1}})
-	pool.setWitnessInFlight(3, false)
+	require.True(t, pool.addWitness(WitnessResponse{PeerID: "a", Height: 2, Witness: []byte{1}, requestID: req2}))
+	pool.consumeWitnessError(context.Background(), &errWitnessFetch{
+		peerID:    "a",
+		height:    3,
+		requestID: req3,
+		err:       errors.New("failed"),
+	})
 	_, pendingBytes = pool.backlog()
 	require.Equal(t, 11, pendingBytes, "a reservation ends with its request")
 }
@@ -646,8 +664,9 @@ func TestPrefetchedSidecarAboveItsReservation(t *testing.T) {
 		peerWithWitnessBase("archive", 1, 100, 1))
 	pool.pendingToApply[2] = pendingWitnessBlock(2, 1, false)
 	archive, _ := pool.peerStore.Get("archive")
+	reqID, _ := pool.reserveWitnessRequest(2, archive.peerID, nil)
 
-	res := witnessFetchJobHandler(blockClient, archive, 2, 2)(ctx)
+	res := witnessFetchJobHandler(blockClient, archive, 2, 2, reqID)(ctx)
 	var wErr *errWitnessFetch
 	require.ErrorAs(t, res.Err, &wErr)
 	require.False(t, wErr.faulty)
@@ -680,4 +699,393 @@ func TestMalformedWitnessFieldRefusedFromActivation(t *testing.T) {
 			require.Empty(t, app.requests)
 		})
 	}
+}
+
+// Removing a peer releases its in-flight witness requests and byte
+// reservations, cancels its request contexts, wakes the witness scheduler, and
+// preserves unrelated live requests on other peers.
+func TestRemovePeerReleasesWitnessRequestReservationAndWakesScheduler(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	applier := newBlockApplier(mocks.NewExecutor(t), mocks.NewBlockStore(t))
+	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), applier, WithClock(clockwork.NewFakeClock()))
+	pool.segwit = true
+	pool.maxWitnessBytes = maxPendingApplyBytes / 2
+	pool.AddPeer(peerWithWitnessBase("peer-a", 1, 10, 1))
+	pool.AddPeer(peerWithWitnessBase("peer-b", 1, 10, 1))
+	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, true)
+	pool.pendingToApply[2] = pendingWitnessBlock(2, 1, false)
+	pool.pendingToApply[3] = pendingWitnessBlock(3, 1, false)
+
+	ctxA1, cancelA1 := context.WithCancel(ctx)
+	defer cancelA1()
+	ctxA2, cancelA2 := context.WithCancel(ctx)
+	defer cancelA2()
+	ctxB3, cancelB3 := context.WithCancel(ctx)
+	defer cancelB3()
+
+	pool.reserveWitnessRequest(1, "peer-a", cancelA1)
+	_, resA2 := pool.reserveWitnessRequest(2, "peer-a", cancelA2)
+	reqB3, resB3 := pool.reserveWitnessRequest(3, "peer-b", cancelB3)
+	require.Equal(t, maxSidecarBytes, resA2)
+	require.Equal(t, maxSidecarBytes, resB3)
+
+	// Drain any earlier wakeup so RemovePeer itself must signal witnessWake.
+	select {
+	case <-pool.witnessWake:
+	default:
+	}
+
+	pool.RemovePeer("peer-a")
+
+	require.ErrorIs(t, ctxA1.Err(), context.Canceled, "height 1 request for dropped peer must be canceled")
+	require.ErrorIs(t, ctxA2.Err(), context.Canceled, "height 2 request for dropped peer must be canceled")
+	require.NoError(t, ctxB3.Err(), "unrelated live request on peer-b must not be canceled")
+
+	require.NotContains(t, pool.witnessInFlight, int64(1))
+	require.NotContains(t, pool.witnessInFlight, int64(2))
+	require.NotContains(t, pool.witnessReserved, int64(2))
+	require.Equal(t, reqB3, pool.witnessInFlight[3].id)
+	require.Equal(t, types.NodeID("peer-b"), pool.witnessInFlight[3].peerID)
+	require.Equal(t, resB3, pool.witnessReserved[3])
+
+	_, pendingBytes := pool.backlog()
+	require.Equal(t, 3+resB3, pendingBytes, "dropped peer's reservation is freed while peer-b's stays")
+	require.Equal(t, []int64{1, 2}, pool.witnessHeights(), "released heights become eligible immediately")
+
+	select {
+	case <-pool.witnessWake:
+	default:
+		require.FailNow(t, "RemovePeer did not wake the witness request scheduler")
+	}
+}
+
+// Stale worker completions from a released witness assignment are fenced by
+// assignment identity: they never clear a live replacement request or its
+// reservation, never populate pendingWitness, and never mutate peer accounting
+// or evict a reconnected peer.
+func TestStaleWitnessCompletionsAreFencedByAssignmentIdentity(t *testing.T) {
+	t.Run("stale errors preserve replacement peer assignment", func(t *testing.T) {
+		testCases := []struct {
+			name   string
+			err    error
+			faulty bool
+		}{
+			{name: "canceled", err: context.Canceled},
+			{name: "timeout", err: client.ErrPeerNotResponded},
+			{name: "not found", err: &client.ErrWitnessNotFound{Height: 2}},
+			{name: "above reservation", err: errSidecarAboveReservation},
+			{name: "faulty", err: errors.New("malformed"), faulty: true},
+		}
+		for _, tc := range testCases {
+			t.Run(tc.name, func(t *testing.T) {
+				ctx := context.Background()
+				blockClient := clientmocks.NewBlockClient(t) // strict mock: no PeerError Send expected
+				applier := newBlockApplier(mocks.NewExecutor(t), mocks.NewBlockStore(t))
+				pool, resultCh := newWitnessPool(t, blockClient, applier, log.NewNopLogger(),
+					peerWithWitnessBase("peer-a", 1, 100, 1),
+				)
+				pool.segwit = true
+				pool.pendingToApply[2] = pendingWitnessBlock(2, 1, false)
+				require.Equal(t, []int64{2}, pool.witnessHeights())
+
+				peerA, ok := pool.peerStore.reserveWitnessPeer(2, nil)
+				require.True(t, ok)
+				require.Equal(t, types.NodeID("peer-a"), peerA.peerID)
+				reqA, _ := pool.reserveWitnessRequest(2, peerA.peerID, nil)
+
+				pool.AddPeer(peerWithWitnessBase("peer-b", 1, 100, 1))
+				pool.RemovePeer("peer-a")
+
+				peerB, ok := pool.peerStore.reserveWitnessPeer(2, nil)
+				require.True(t, ok)
+				require.Equal(t, types.NodeID("peer-b"), peerB.peerID)
+				reqB, resB := pool.reserveWitnessRequest(2, peerB.peerID, nil)
+				require.NotEqual(t, reqA, reqB)
+
+				resultCh <- witnessErrorResult(peerA, 2, reqA, tc.err, tc.faulty)
+				require.NoError(t, pool.consumeJobResult(ctx, ctx))
+
+				require.Equal(t, reqB, pool.witnessInFlight[2].id)
+				require.Equal(t, types.NodeID("peer-b"), pool.witnessInFlight[2].peerID)
+				require.Equal(t, resB, pool.witnessReserved[2])
+				require.False(t, pool.pendingToApply[2].prefetchRefused)
+				storedB, found := pool.peerStore.Get("peer-b")
+				require.True(t, found)
+				require.Equal(t, int32(1), storedB.numPending)
+				require.Zero(t, storedB.numFailures)
+				require.Zero(t, storedB.witnessMissingThrough)
+
+				resultCh <- workerpool.Result{Value: &WitnessResponse{
+					PeerID:    "peer-b",
+					Height:    2,
+					Witness:   []byte("live"),
+					requestID: reqB,
+				}}
+				require.NoError(t, pool.consumeJobResult(ctx, ctx))
+				require.Empty(t, pool.witnessInFlight)
+				require.Empty(t, pool.witnessReserved)
+				require.Equal(t, []byte("live"), pool.pendingWitness[2].Witness)
+				storedB, found = pool.peerStore.Get("peer-b")
+				require.True(t, found)
+				require.Zero(t, storedB.numPending)
+			})
+		}
+	})
+
+	t.Run("stale response preserves replacement peer assignment", func(t *testing.T) {
+		ctx := context.Background()
+		applier := newBlockApplier(mocks.NewExecutor(t), mocks.NewBlockStore(t))
+		pool, resultCh := newWitnessPool(t, clientmocks.NewBlockClient(t), applier, log.NewNopLogger(),
+			peerWithWitnessBase("peer-a", 1, 100, 1),
+			peerWithWitnessBase("peer-b", 1, 100, 1),
+		)
+		pool.segwit = true
+		pool.pendingToApply[2] = pendingWitnessBlock(2, 1, false)
+		require.Equal(t, []int64{2}, pool.witnessHeights())
+
+		reqA, _ := pool.reserveWitnessRequest(2, "peer-a", nil)
+		pool.RemovePeer("peer-a")
+
+		peerB, ok := pool.peerStore.reserveWitnessPeer(2, nil)
+		require.True(t, ok)
+		require.Equal(t, types.NodeID("peer-b"), peerB.peerID)
+		reqB, resB := pool.reserveWitnessRequest(2, peerB.peerID, nil)
+
+		resultCh <- workerpool.Result{Value: &WitnessResponse{
+			PeerID:    "peer-a",
+			Height:    2,
+			Witness:   []byte("stale"),
+			requestID: reqA,
+		}}
+		require.NoError(t, pool.consumeJobResult(ctx, ctx))
+
+		require.Empty(t, pool.pendingWitness)
+		require.Equal(t, reqB, pool.witnessInFlight[2].id)
+		require.Equal(t, types.NodeID("peer-b"), pool.witnessInFlight[2].peerID)
+		require.Equal(t, resB, pool.witnessReserved[2])
+		storedB, found := pool.peerStore.Get("peer-b")
+		require.True(t, found)
+		require.Equal(t, int32(1), storedB.numPending)
+
+		resultCh <- workerpool.Result{Value: &WitnessResponse{
+			PeerID:    "peer-b",
+			Height:    2,
+			Witness:   []byte("fresh"),
+			requestID: reqB,
+		}}
+		require.NoError(t, pool.consumeJobResult(ctx, ctx))
+		require.Equal(t, []byte("fresh"), pool.pendingWitness[2].Witness)
+		require.Equal(t, types.NodeID("peer-b"), pool.pendingWitness[2].PeerID)
+	})
+
+	t.Run("stale completions do not corrupt same reconnected peer", func(t *testing.T) {
+		ctx := context.Background()
+		blockClient := clientmocks.NewBlockClient(t) // strict mock: no PeerError Send expected
+		applier := newBlockApplier(mocks.NewExecutor(t), mocks.NewBlockStore(t))
+		pool, resultCh := newWitnessPool(t, blockClient, applier, log.NewNopLogger(),
+			peerWithWitnessBase("peer-a", 1, 100, 1),
+		)
+		pool.segwit = true
+		pool.pendingToApply[2] = pendingWitnessBlock(2, 1, false)
+		pool.pendingToApply[3] = pendingWitnessBlock(3, 1, false)
+		require.Equal(t, []int64{2, 3}, pool.witnessHeights())
+
+		stalePeer, ok := pool.peerStore.reserveWitnessPeer(2, nil)
+		require.True(t, ok)
+		reqOld, _ := pool.reserveWitnessRequest(2, stalePeer.peerID, nil)
+
+		pool.RemovePeer("peer-a")
+		pool.AddPeer(peerWithWitnessBase("peer-a", 1, 100, 1))
+
+		reconnected, ok := pool.peerStore.reserveWitnessPeer(2, nil)
+		require.True(t, ok)
+		reqNew, resNew := pool.reserveWitnessRequest(2, reconnected.peerID, nil)
+		require.NotEqual(t, reqOld, reqNew)
+		_, ok = pool.peerStore.reserveWitnessPeer(3, nil)
+		require.True(t, ok)
+		reqOther, resOther := pool.reserveWitnessRequest(3, reconnected.peerID, nil)
+
+		// Deliver stale faulty error and stale response carrying the old assignment ID.
+		resultCh <- witnessErrorResult(stalePeer, 2, reqOld, errors.New("stale malformed"), true)
+		require.NoError(t, pool.consumeJobResult(ctx, ctx))
+		resultCh <- witnessErrorResult(stalePeer, 2, reqOld, &client.ErrWitnessNotFound{Height: 2}, false)
+		require.NoError(t, pool.consumeJobResult(ctx, ctx))
+		resultCh <- workerpool.Result{Value: &WitnessResponse{
+			PeerID:    "peer-a",
+			Height:    2,
+			Witness:   []byte("stale"),
+			requestID: reqOld,
+		}}
+		require.NoError(t, pool.consumeJobResult(ctx, ctx))
+
+		storedA, found := pool.peerStore.Get("peer-a")
+		require.True(t, found, "reconnected peer must not be evicted by stale completion")
+		require.Equal(t, int32(2), storedA.numPending)
+		require.Zero(t, storedA.numFailures)
+		require.Zero(t, storedA.witnessMissingThrough)
+		require.Equal(t, reqNew, pool.witnessInFlight[2].id)
+		require.Equal(t, resNew, pool.witnessReserved[2])
+		require.Equal(t, reqOther, pool.witnessInFlight[3].id)
+		require.Equal(t, resOther, pool.witnessReserved[3])
+		require.Empty(t, pool.pendingWitness)
+		require.False(t, pool.pendingToApply[2].prefetchRefused)
+
+		resultCh <- workerpool.Result{Value: &WitnessResponse{
+			PeerID:    "peer-a",
+			Height:    2,
+			Witness:   []byte("reconnected-live"),
+			requestID: reqNew,
+		}}
+		require.NoError(t, pool.consumeJobResult(ctx, ctx))
+		require.Equal(t, []byte("reconnected-live"), pool.pendingWitness[2].Witness)
+		require.Equal(t, reqOther, pool.witnessInFlight[3].id)
+		require.Equal(t, resOther, pool.witnessReserved[3])
+	})
+}
+
+// End-to-end local scheduler test: disconnecting a peer with an in-flight
+// witness request cancels its worker, wakes the witness scheduler without
+// waiting for the fallback timer, lets another eligible peer complete the
+// height, fences the stale canceled worker completion, and preserves an
+// unrelated live witness request on another peer.
+func TestRemovePeerWitnessFailoverPreservesUnrelatedLiveRequest(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+
+	applier, wb, _ := newWitnessApplier(ctx, t)
+	blockClient := clientmocks.NewBlockClient(t)
+
+	peerAStarted := make(chan struct{})
+	peerACanceled := make(chan struct{})
+	peerBStarted := make(chan struct{})
+	peerCStarted := make(chan struct{})
+	peerCRelease := make(chan struct{})
+	peerCCtxCh := make(chan context.Context, 1)
+
+	blockClient.On("GetWitness", mock.Anything, int64(1), types.NodeID("peer-a")).Once().
+		Return(func(reqCtx context.Context, _ int64, _ types.NodeID) *promise.Promise[*bcproto.WitnessResponse] {
+			close(peerAStarted)
+			return promise.New(func(_ func(*bcproto.WitnessResponse), reject func(error)) {
+				<-reqCtx.Done()
+				close(peerACanceled)
+				reject(reqCtx.Err())
+			})
+		}, nil)
+	blockClient.On("GetWitness", mock.Anything, int64(1), types.NodeID("peer-b")).Once().
+		Return(func(_ context.Context, _ int64, _ types.NodeID) *promise.Promise[*bcproto.WitnessResponse] {
+			close(peerBStarted)
+			return promise.New(func(resolve func(*bcproto.WitnessResponse), _ func(error)) {
+				resolve(&bcproto.WitnessResponse{Height: 1, Witness: wb.sidecar})
+			})
+		}, nil)
+	blockClient.On("GetWitness", mock.Anything, int64(3), types.NodeID("peer-c")).Once().
+		Return(func(reqCtx context.Context, _ int64, _ types.NodeID) *promise.Promise[*bcproto.WitnessResponse] {
+			peerCCtxCh <- reqCtx
+			close(peerCStarted)
+			return promise.New(func(resolve func(*bcproto.WitnessResponse), reject func(error)) {
+				select {
+				case <-reqCtx.Done():
+					reject(reqCtx.Err())
+				case <-peerCRelease:
+					resolve(&bcproto.WitnessResponse{Height: 3, Witness: []byte("sidecar-3")})
+				}
+			})
+		}, nil)
+
+	wp := workerpool.New(4)
+	pool := NewSynchronizer(1, blockClient, applier,
+		WithClock(clockwork.NewFakeClock()),
+		WithWorkerPool(wp),
+	)
+	pool.segwit = true
+	pool.maxWitnessBytes = testMaxWitnessBytes
+	wp.Run(ctx)
+	t.Cleanup(func() {
+		cancel()
+		wp.Stop(context.Background())
+	})
+
+	resp1, err := BlockResponseFromProto(&bcproto.BlockResponse{Block: wb.served, Commit: wb.commit.ToProto()}, "block-peer")
+	require.NoError(t, err)
+	require.NoError(t, pool.addBlock(*resp1))
+	pool.AddPeer(peerWithWitnessBase("peer-a", 1, 2, 1))
+
+	// Schedule height 1 on peer-a.
+	require.NoError(t, pool.produceWitnessJobs(ctx))
+	select {
+	case <-peerAStarted:
+	case <-time.After(2 * time.Second):
+		require.FailNow(t, "peer-a witness request did not start")
+	}
+
+	// Schedule an unrelated prefetch at height 3 on peer-c (witnessBase 3 cannot serve height 1).
+	pool.AddPeer(peerWithWitnessBase("peer-c", 1, 10, 3))
+	pool.mtx.Lock()
+	pool.pendingToApply[3] = pendingWitnessBlock(3, 1, false)
+	pool.mtx.Unlock()
+	pool.wakeWitnessRequests()
+	require.NoError(t, pool.produceWitnessJobs(ctx))
+	select {
+	case <-peerCStarted:
+	case <-time.After(2 * time.Second):
+		require.FailNow(t, "peer-c witness request did not start")
+	}
+	peerCCtx := <-peerCCtxCh
+
+	// Add eligible fallback peer-b for height 1 and drain any pending wakeup.
+	pool.AddPeer(peerWithWitnessBase("peer-b", 1, 2, 1))
+	select {
+	case <-pool.witnessWake:
+	default:
+	}
+
+	// Disconnect peer-a: its request cancels, height 1 releases, witnessWake fires,
+	// and peer-c's height 3 request stays live.
+	pool.RemovePeer("peer-a")
+	select {
+	case <-peerACanceled:
+	case <-time.After(2 * time.Second):
+		require.FailNow(t, "peer-a witness request context was not canceled on disconnect")
+	}
+	select {
+	case <-peerCCtx.Done():
+		require.FailNow(t, "unrelated live request on peer-c was canceled")
+	default:
+	}
+
+	// Scheduler wakes immediately from RemovePeer's signal (fake clock is frozen).
+	require.NoError(t, pool.produceWitnessJobs(ctx))
+	select {
+	case <-peerBStarted:
+	case <-time.After(2 * time.Second):
+		require.FailNow(t, "peer-b did not receive reassigned witness request")
+	}
+
+	// Consume both peer-a's stale canceled error and peer-b's live sidecar in either order.
+	require.NoError(t, pool.consumeJobResult(ctx, ctx))
+	require.NoError(t, pool.consumeJobResult(ctx, ctx))
+
+	require.Equal(t, int64(1), applier.store.Height())
+	height, inProgress := pool.GetStatus()
+	require.Equal(t, int64(2), height)
+	require.Equal(t, int32(1), inProgress, "only peer-c's live request remains in progress")
+	pool.mtx.RLock()
+	require.Contains(t, pool.witnessInFlight, int64(3))
+	require.Equal(t, types.NodeID("peer-c"), pool.witnessInFlight[3].peerID)
+	require.Equal(t, testMaxWitnessBytes, pool.witnessReserved[3])
+	pool.mtx.RUnlock()
+
+	// Release peer-c's live request and verify it completes cleanly.
+	close(peerCRelease)
+	require.NoError(t, pool.consumeJobResult(ctx, ctx))
+
+	_, inProgress = pool.GetStatus()
+	require.Zero(t, inProgress)
+	pool.mtx.RLock()
+	require.Empty(t, pool.witnessInFlight)
+	require.Empty(t, pool.witnessReserved)
+	require.Equal(t, []byte("sidecar-3"), pool.pendingWitness[3].Witness)
+	require.Equal(t, types.NodeID("peer-c"), pool.pendingWitness[3].PeerID)
+	pool.mtx.RUnlock()
 }

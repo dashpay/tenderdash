@@ -171,16 +171,17 @@ type (
 		pendingToApply map[int64]BlockResponse
 
 		// pendingWitness holds served sidecars of heights not applied yet, and
-		// witnessInFlight the heights whose sidecar is being requested, of which
+		// witnessInFlight the active witness request assignments, of which
 		// witnessReserved holds the bytes reserved in the backlog. segwit says
 		// CONSENSUS_VERSION_3 is in force at height, and therefore at every
 		// height above it; maxWitnessBytes is Block.MaxWitnessBytes in force at
 		// height. Guarded by mtx.
-		pendingWitness  map[int64]WitnessResponse
-		witnessInFlight map[int64]bool
-		witnessReserved map[int64]int
-		segwit          bool
-		maxWitnessBytes int64
+		pendingWitness   map[int64]WitnessResponse
+		witnessInFlight  map[int64]witnessRequest
+		witnessReserved  map[int64]int
+		nextWitnessReqID uint64
+		segwit           bool
+		maxWitnessBytes  int64
 		// witnessWake wakes the witness request loop.
 		witnessWake chan struct{}
 		// lastUnavailableReport is when a missing sidecar was last reported. Used
@@ -245,7 +246,7 @@ func NewSynchronizer(start int64, client client.BlockClient, blockExec *blockApp
 		workerPool:      workerpool.New(poolWorkerSize, workerpool.WithLogger(logger)),
 		pendingToApply:  map[int64]BlockResponse{},
 		pendingWitness:  map[int64]WitnessResponse{},
-		witnessInFlight: map[int64]bool{},
+		witnessInFlight: map[int64]witnessRequest{},
 		witnessReserved: map[int64]int{},
 		witnessWake:     make(chan struct{}, 1),
 		archiveWarned:   map[types.NodeID]int64{},
@@ -845,19 +846,28 @@ func (s *Synchronizer) AddPeer(peer PeerData) {
 // RemovePeer removes the peer with peerID from the synchronizer. If there's no peer
 // with peerID, function is a no-op.
 func (s *Synchronizer) RemovePeer(peerID types.NodeID) {
-	heights := s.dropPeer(peerID)
+	heights, cancels := s.dropPeer(peerID)
+	for _, cancel := range cancels {
+		cancel()
+	}
 	// Re-queue once dropPeer released s.mtx: pushBack takes the job generator lock,
 	// and holding both serializes every status read behind a peer removal.
 	s.jobGen.pushBack(heights...)
 }
 
-// dropPeer deletes the peer along with its pending responses and returns the heights
-// that have to be fetched again. A dropped response must not be kept: it would make
-// addBlock reject the block re-fetched in its place as a duplicate. A dropped
-// sidecar is requested again by the witness request loop.
-func (s *Synchronizer) dropPeer(peerID types.NodeID) []int64 {
+// dropPeer deletes the peer along with its pending responses and in-flight
+// witness requests, returning the heights that have to be fetched again and
+// the cancel functions of the released witness requests. A dropped response
+// must not be kept: it would make addBlock reject the block re-fetched in its
+// place as a duplicate. A dropped sidecar or released witness request wakes the
+// witness request loop so another eligible peer can fetch it.
+func (s *Synchronizer) dropPeer(peerID types.NodeID) ([]int64, []context.CancelFunc) {
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
+	return s.dropPeerLocked(peerID)
+}
+
+func (s *Synchronizer) dropPeerLocked(peerID types.NodeID) ([]int64, []context.CancelFunc) {
 	var heights []int64
 	for height, resp := range s.pendingToApply {
 		if resp.PeerID == peerID {
@@ -865,14 +875,30 @@ func (s *Synchronizer) dropPeer(peerID types.NodeID) []int64 {
 			heights = append(heights, height)
 		}
 	}
+	wakeWitness := false
 	for height, witness := range s.pendingWitness {
 		if witness.PeerID == peerID {
 			delete(s.pendingWitness, height)
+			wakeWitness = true
+		}
+	}
+	var cancels []context.CancelFunc
+	for height, req := range s.witnessInFlight {
+		if req.peerID == peerID {
+			delete(s.witnessInFlight, height)
+			delete(s.witnessReserved, height)
+			if req.cancel != nil {
+				cancels = append(cancels, req.cancel)
+			}
+			wakeWitness = true
 		}
 	}
 	s.peerStore.Delete(peerID)
 	delete(s.asked, peerID)
-	return heights
+	if wakeWitness {
+		s.wakeWitnessRequests()
+	}
+	return heights, cancels
 }
 
 // applyBlock applies pending responses in height order until the next height is

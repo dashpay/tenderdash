@@ -36,7 +36,8 @@ func TestPrefetchAboveReservationVerifiedInFlightReleasesAndAsksUnreserved(t *te
 
 	peer, ok := pool.peerStore.reserveWitnessPeer(2, nil)
 	require.True(t, ok)
-	res := witnessFetchJobHandler(blockClient, peer, 2, pool.reserveWitnessRequest(2))(ctx)
+	reqID, limit := pool.reserveWitnessRequest(2, peer.peerID, nil)
+	res := witnessFetchJobHandler(blockClient, peer, 2, limit, reqID)(ctx)
 	pool.advance(time.Now(), defaultPrecision)
 	pool.markSidecarNeeded(pool.pendingToApply[2])
 
@@ -49,6 +50,7 @@ func TestPrefetchAboveReservationVerifiedInFlightReleasesAndAsksUnreserved(t *te
 	require.Empty(t, pool.witnessReserved, "the refused request still holds its reservation")
 	require.False(t, pool.pendingToApply[2].prefetchRefused, "a verified block is deferred")
 	require.Equal(t, []int64{2}, pool.witnessHeights())
-	require.Equal(t, maxSidecarBytes, pool.reserveWitnessRequest(2),
+	_, limit = pool.reserveWitnessRequest(2, peer.peerID, nil)
+	require.Equal(t, maxSidecarBytes, limit,
 		"the verified block to apply is asked again with a reservation")
 }

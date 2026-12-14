@@ -39,9 +39,9 @@ func TestPrefetchAboveReservationVerifiedInFlightKeepsThePeer(t *testing.T) {
 	require.Equal(t, []int64{2}, pool.witnessHeights())
 	peer, ok := pool.peerStore.reserveWitnessPeer(2, nil)
 	require.True(t, ok)
-	limit := pool.reserveWitnessRequest(2)
+	reqID, limit := pool.reserveWitnessRequest(2, peer.peerID, nil)
 	require.Equal(t, 2, limit, "a prefetch is limited to its reservation")
-	res := witnessFetchJobHandler(blockClient, peer, 2, limit)(ctx)
+	res := witnessFetchJobHandler(blockClient, peer, 2, limit, reqID)(ctx)
 
 	// Height 1 is applied and the applier verifies block 2 before the result
 	// of the prefetch is consumed.

@@ -27,14 +27,17 @@ type WitnessResponse struct {
 	ConnID  uint64
 	Height  int64
 	Witness []byte
+	// requestID identifies the in-flight assignment that produced this sidecar.
+	requestID uint64
 }
 
 // errWitnessFetch is a witness request that did not bring a sidecar.
 type errWitnessFetch struct {
-	peerID types.NodeID
-	connID uint64
-	height int64
-	err    error
+	peerID    types.NodeID
+	connID    uint64
+	height    int64
+	requestID uint64
+	err       error
 	// faulty marks a response that no honest peer sends.
 	faulty bool
 }
@@ -47,13 +50,14 @@ func (e *errWitnessFetch) Unwrap() error {
 	return e.err
 }
 
-func witnessErrorResult(peer PeerData, height int64, err error, faulty bool) workerpool.Result {
+func witnessErrorResult(peer PeerData, height int64, requestID uint64, err error, faulty bool) workerpool.Result {
 	return workerpool.Result{Err: &errWitnessFetch{
-		peerID: peer.peerID,
-		connID: peer.connID,
-		height: height,
-		err:    err,
-		faulty: faulty,
+		peerID:    peer.peerID,
+		connID:    peer.connID,
+		height:    height,
+		requestID: requestID,
+		err:       err,
+		faulty:    faulty,
 	}}
 }
 
@@ -61,21 +65,30 @@ func witnessErrorResult(peer PeerData, height int64, err error, faulty bool) wor
 // a sidecar longer than limit is not kept. A response for another height, an
 // empty one, or one longer than any sidecar can be, is the peer's fault; whether
 // the sidecar is the committed one is decided when its block is applied.
-func witnessFetchJobHandler(blockClient client.BlockClient, peer PeerData, height int64, limit int) workerpool.JobHandler {
+func witnessFetchJobHandler(
+	blockClient client.BlockClient,
+	peer PeerData,
+	height int64,
+	limit int,
+	requestID uint64,
+) workerpool.JobHandler {
 	return func(ctx context.Context) workerpool.Result {
 		observation := peer.service.request()
 		size := 0
 		defer func() { observation.complete(size) }()
+		if err := ctx.Err(); err != nil {
+			return witnessErrorResult(peer, height, requestID, err, false)
+		}
 		ctx = client.WithBlockRequestObserver(ctx, observation)
 		promise, err := blockClient.GetWitness(ctx, height, peer.peerID)
 		if err != nil {
-			return witnessErrorResult(peer, height, err, false)
+			return witnessErrorResult(peer, height, requestID, err, false)
 		}
 		resp, err := promise.Await()
 		responder := peer
 		responder.connID = attributedConn(peer.connID, observation, err)
 		if err != nil {
-			return witnessErrorResult(responder, height, err, false)
+			return witnessErrorResult(responder, height, requestID, err, false)
 		}
 		switch {
 		case resp.Height != height:
@@ -86,10 +99,10 @@ func witnessFetchJobHandler(blockClient client.BlockClient, peer PeerData, heigh
 			err = fmt.Errorf("peer sent a sidecar of %d bytes, more than any sidecar may have", len(resp.Witness))
 		}
 		if err != nil {
-			return witnessErrorResult(responder, height, err, true)
+			return witnessErrorResult(responder, height, requestID, err, true)
 		}
 		if len(resp.Witness) > limit {
-			return witnessErrorResult(responder, height,
+			return witnessErrorResult(responder, height, requestID,
 				fmt.Errorf("%w: %d bytes, reserved %d", errSidecarAboveReservation, len(resp.Witness), limit), false)
 		}
 		witness := resp.Witness
@@ -100,10 +113,11 @@ func witnessFetchJobHandler(blockClient client.BlockClient, peer PeerData, heigh
 		}
 		size = len(witness)
 		return workerpool.Result{Value: &WitnessResponse{
-			PeerID:  peer.peerID,
-			ConnID:  responder.connID,
-			Height:  height,
-			Witness: witness,
+			PeerID:    peer.peerID,
+			ConnID:    responder.connID,
+			Height:    height,
+			Witness:   witness,
+			requestID: requestID,
 		}}
 	}
 }

@@ -45,8 +45,8 @@ func TestForgedWitnessCommitmentDoesNotHideArchivePeer(t *testing.T) {
 	peer, ok := pool.peerStore.reserveWitnessPeer(10, nil)
 	require.True(t, ok)
 	require.Equal(t, types.NodeID("archive"), peer.peerID)
-	pool.setWitnessInFlight(10, true)
-	resultCh <- witnessErrorResult(peer, 10, &client.ErrWitnessNotFound{Height: 10}, false)
+	reqID, _ := pool.reserveWitnessRequest(10, peer.peerID, nil)
+	resultCh <- witnessErrorResult(peer, 10, reqID, &client.ErrWitnessNotFound{Height: 10}, false)
 	require.NoError(t, pool.consumeJobResult(ctx, ctx))
 
 	// The forged block fails verification when reached; its peer is dropped.
