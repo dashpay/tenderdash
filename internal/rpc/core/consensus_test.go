@@ -2,6 +2,7 @@ package core
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -17,16 +18,23 @@ import (
 // Around the activation of consensus version 3 at height H, /consensus_params
 // reports at each height params that hash like the stored ones under the rule
 // of their own version, so a client can check them against the block headers.
-// The proposer liveness pair, unset here, is reported filled in.
+// The proposer liveness pair is left unset before activation and reported
+// filled in, and explicitly set at version 3 and reported as configured.
 func TestConsensusParamsHashAcrossVersion3(t *testing.T) {
 	tmtypes.SetMaxConsensusVersionForTesting(t, int32(types.VersionParams_CONSENSUS_VERSION_3))
-	const activation = 10
+	const (
+		activation    = 10
+		fullHeartbeat = 2 * time.Second
+		fullSilence   = 17 * time.Second
+	)
 	threshold := uint64(7)
 	legacy := *tmtypes.DefaultConsensusParams()
 	legacy.Version.ConsensusVersion = int32(types.VersionParams_CONSENSUS_VERSION_2)
 	full := legacy
 	full.Version.ConsensusVersion = int32(types.VersionParams_CONSENSUS_VERSION_3)
 	full.Validator.VotingPowerThreshold = &threshold
+	full.Timeout.ProposerHeartbeat = fullHeartbeat
+	full.Timeout.ProposerSilence = fullSilence
 
 	stateStore := sm.NewStore(dbm.NewMemDB())
 	vals, _ := tmtypes.RandValidatorSet(1)
@@ -60,7 +68,13 @@ func TestConsensusParamsHashAcrossVersion3(t *testing.T) {
 
 		assert.Equal(t, stored.Version, reported.Version, "height %d", height)
 		assert.Equal(t, stored.Validator, reported.Validator, "height %d", height)
-		assert.NotZero(t, reported.Timeout.ProposerHeartbeat, "height %d", height)
+		if height >= activation {
+			assert.Equal(t, fullHeartbeat, reported.Timeout.ProposerHeartbeat, "height %d", height)
+			assert.Equal(t, fullSilence, reported.Timeout.ProposerSilence, "height %d", height)
+		} else {
+			assert.NotZero(t, reported.Timeout.ProposerHeartbeat, "height %d", height)
+			assert.NotZero(t, reported.Timeout.ProposerSilence, "height %d", height)
+		}
 		assert.Equal(t, stored.HashConsensusParams(), reported.HashConsensusParams(), "height %d", height)
 	}
 }
