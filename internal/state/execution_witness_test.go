@@ -68,6 +68,12 @@ func newWitnessExecFixture(t *testing.T, version int32, maxWitnessBytes int64) *
 	state, stateDB, _ := makeState(t, 1, 1)
 	state.ConsensusParams.Version.ConsensusVersion = version
 	state.ConsensusParams.Block.MaxWitnessBytes = maxWitnessBytes
+	if state.ConsensusParams.Version.FullCommitmentEnabled() {
+		zero := uint64(0)
+		state.ConsensusParams.Validator.VotingPowerThreshold = &zero
+		state.ConsensusParams.Timeout.ProposerHeartbeat = time.Second
+		state.ConsensusParams.Timeout.ProposerSilence = 5 * time.Second
+	}
 	pool := mpmocks.NewMempool(t)
 	blockExec := sm.NewBlockExecutor(sm.NewStore(stateDB), proxyApp, pool, sm.EmptyEvidencePool{},
 		store.NewBlockStore(dbm.NewMemDB()), eventBus)
@@ -479,8 +485,10 @@ func TestValidateBlockIgnoresWitnessHeaderBeforeActivation(t *testing.T) {
 func TestFinalizeBlockStripsWitnessHeaderBeforeActivation(t *testing.T) {
 	f := newWitnessExecFixture(t, 2, 0)
 	types.SetMaxConsensusVersionForTesting(t, version3)
+	zero := uint64(0)
 	activation := *types.DefaultConsensusParams()
 	activation.Version.ConsensusVersion = version3
+	activation.Validator.VotingPowerThreshold = &zero
 	activation.Timeout.ProposerHeartbeat, activation.Timeout.ProposerSilence = time.Second, 5*time.Second
 	update := activation.ToProto()
 
