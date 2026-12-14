@@ -716,7 +716,7 @@ func initChainState(t *testing.T, params tmtypes.ConsensusParams, update *tmprot
 	vset, _ := factory.MockValidatorSet()
 	genDoc := tmtypes.GenesisDoc{
 		ChainID:            "init-chain-params",
-		QuorumType:         btcjson.LLMQType_100_67,
+		QuorumType:         vset.QuorumType,
 		QuorumHash:         vset.QuorumHash,
 		ThresholdPublicKey: vset.ThresholdPublicKey,
 		Validators:         tmtypes.MakeGenesisValsFromValidatorSet(vset),
