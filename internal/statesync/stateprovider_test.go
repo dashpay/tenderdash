@@ -143,3 +143,20 @@ func TestVerifyConsensusParamsProposerLivenessTimeouts(t *testing.T) {
 	require.NoError(t, tampered.ValidateConsensusParams(), "the tampered params are valid on their own")
 	assert.Error(t, verifyConsensusParams(tampered, trustedHash, 10, nil))
 }
+
+func TestVerifyConsensusParamsVersion3RequiresVotingPowerThreshold(t *testing.T) {
+	const v3 = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+	types.SetMaxConsensusVersionForTesting(t, v3)
+
+	missing := *types.DefaultConsensusParams()
+	missing.Version.ConsensusVersion = v3
+	missing.Validator.VotingPowerThreshold = nil
+	assert.ErrorContains(t, verifyConsensusParams(missing, missing.HashConsensusParams(), 10, nil), "validator.threshold")
+
+	for _, threshold := range []uint64{0, 150} {
+		params := *types.DefaultConsensusParams()
+		params.Version.ConsensusVersion = v3
+		params.Validator.VotingPowerThreshold = ptr(threshold)
+		require.NoError(t, verifyConsensusParams(params, params.HashConsensusParams(), 10, ptr(threshold)))
+	}
+}
