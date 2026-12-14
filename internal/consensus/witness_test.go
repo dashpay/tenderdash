@@ -39,7 +39,9 @@ func envelopeOf(witness []byte, body string) types.Tx {
 
 // version3Params are the genesis parameters of CONSENSUS_VERSION_3.
 func version3Params(c *types.ConsensusParams) {
+	zero := uint64(0)
 	c.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+	c.Validator.VotingPowerThreshold = &zero
 	c.Timeout.ProposerHeartbeat, c.Timeout.ProposerSilence = 2*time.Second, 9*time.Second
 }
 
