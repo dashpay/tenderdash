@@ -303,9 +303,11 @@ func TestBlockValidateWitnessCommitment(t *testing.T) {
 		valid  bool
 	}{
 		{"v2: envelope-like tx without header", v2, Txs{envelope}, nil, true},
-		{"v2: header present", v2, Txs{envelope}, psh(1, hash), false},
+		{"v2: header present", v2, Txs{envelope}, psh(1, hash), true},
+		{"v2: malformed header", v2, Txs{Tx("a")}, psh(0, hash[:31]), true},
 		{"v3, witnesses forbidden: plain block", segwitParams(0), Txs{Tx("a")}, nil, true},
 		{"v3, witnesses forbidden: header present", segwitParams(0), Txs{envelope}, psh(1, hash), false},
+		{"v3, witnesses forbidden: malformed header", segwitParams(0), Txs{Tx("a")}, psh(0, hash[:31]), false},
 		{"v3, witnesses forbidden: envelope", segwitParams(0), Txs{envelope}, nil, false},
 		{"v3: plain block", segwitParams(maxWitnessBytes), Txs{Tx("a")}, nil, true},
 		{"v3: envelope with header", segwitParams(maxWitnessBytes), Txs{Tx("a"), envelope}, psh(1, hash), true},

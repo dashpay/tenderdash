@@ -234,18 +234,20 @@ func ValidateWitnessPartSetHeader(header *PartSetHeader, params ConsensusParams)
 }
 
 // ValidateWitnessCommitment checks Block.WitnessPartSetHeader under the
-// consensus parameters in force at the block's height: it must be valid, and
-// from CONSENSUS_VERSION_3 on present exactly when a transaction is an envelope.
-// It needs no sidecar.
+// consensus parameters in force at the block's height: before
+// CONSENSUS_VERSION_3 it is ignored; from CONSENSUS_VERSION_3 on it must be
+// valid and present exactly when a transaction is an envelope. It needs no
+// sidecar.
 func (b *Block) ValidateWitnessCommitment(params ConsensusParams) error {
+	if !params.Version.SegregatedWitnessEnabled() {
+		return nil
+	}
+
 	b.mtx.Lock()
 	defer b.mtx.Unlock()
 
 	if err := ValidateWitnessPartSetHeader(b.WitnessPartSetHeader, params); err != nil {
 		return err
-	}
-	if !params.Version.SegregatedWitnessEnabled() {
-		return nil
 	}
 	hasEnvelope := false
 	for _, tx := range b.Txs {
