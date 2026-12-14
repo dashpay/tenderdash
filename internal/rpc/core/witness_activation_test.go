@@ -58,10 +58,7 @@ func makeRPCState(t *testing.T, initialHeight, lastBlockHeight, paramsChanged in
 	t.Helper()
 	vals, _ := types.RandValidatorSet(1)
 	params := *types.DefaultConsensusParams()
-	params.Version.ConsensusVersion = version
-	if version >= consensusVersion3 {
-		params.Block.MaxWitnessBytes = 1 << 20
-	}
+	applyWitnessConsensusVersion(&params, version)
 	valChanged := max(initialHeight, 1)
 	if lastBlockHeight > 0 {
 		valChanged = lastBlockHeight + 1
@@ -127,8 +124,7 @@ func TestTxRealPruningAcrossActivationAndReopen(t *testing.T) {
 	// Height 2 (v2): pre-v3 boundary (A-1); commits upgrade v2 -> v3 effective at height 3.
 	saveSingleTxBlock(t, blockStore, sink, 2, legacyCommitment, preTx2, []byte("unused-2"))
 	st.LastBlockHeight = 2
-	st.ConsensusParams.Version.ConsensusVersion = consensusVersion3
-	st.ConsensusParams.Block.MaxWitnessBytes = 1 << 20
+	applyWitnessConsensusVersion(&st.ConsensusParams, consensusVersion3)
 	st.LastHeightConsensusParamsChanged = 3
 	require.NoError(t, stateStore.Save(st))
 
@@ -343,8 +339,7 @@ func TestTxStateSyncedNodeWitnessApplicability(t *testing.T) {
 		// Block 14 upgrades v2 -> v3 effective at height 15.
 		saveSingleTxBlock(t, blockStore, sink, 14, noSidecar, types.Tx("plain-14"), nil)
 		st.LastBlockHeight = 14
-		st.ConsensusParams.Version.ConsensusVersion = consensusVersion3
-		st.ConsensusParams.Block.MaxWitnessBytes = 1 << 20
+		applyWitnessConsensusVersion(&st.ConsensusParams, consensusVersion3)
 		st.LastHeightConsensusParamsChanged = 15
 		require.NoError(t, stateStore.Save(st))
 
@@ -389,8 +384,7 @@ func TestBlockAndStatusAtActivationBoundary(t *testing.T) {
 	// Block 1 runs under v2 with a peer-supplied commitment, and upgrades to v3 effective at height 2.
 	saveSingleTxBlock(t, blockStore, sink, 1, legacyCommitment, legacyMarkerTx, []byte("unused"))
 	st.LastBlockHeight = 1
-	st.ConsensusParams.Version.ConsensusVersion = consensusVersion3
-	st.ConsensusParams.Block.MaxWitnessBytes = 1 << 20
+	applyWitnessConsensusVersion(&st.ConsensusParams, consensusVersion3)
 	st.LastHeightConsensusParamsChanged = 2
 	require.NoError(t, stateStore.Save(st))
 
@@ -476,8 +470,7 @@ func TestWitnessesVisibleOnActivationReadErrorWithExactV3Params(t *testing.T) {
 	preTx1 := witnessEnvelope([]byte("pre-v3-height-1"))
 	saveSingleTxBlock(t, blockStore, sink, 1, legacyCommitment, preTx1, []byte("unused-1"))
 	st.LastBlockHeight = 1
-	st.ConsensusParams.Version.ConsensusVersion = consensusVersion3
-	st.ConsensusParams.Block.MaxWitnessBytes = 1 << 20
+	applyWitnessConsensusVersion(&st.ConsensusParams, consensusVersion3)
 	st.LastHeightConsensusParamsChanged = 2
 	require.NoError(t, stateStore.Save(st))
 
