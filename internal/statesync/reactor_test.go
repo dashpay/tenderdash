@@ -672,7 +672,10 @@ func TestReactor_StateProviderP2P(t *testing.T) {
 	closeCh := make(chan struct{})
 	defer close(closeCh)
 
-	chain := buildLightBlockChain(ctx, t, 1, 10, time.Now(), rts.privVal)
+	chain := buildLightBlockChainWithAppVersions(ctx, t, 1, 10, time.Now(), rts.privVal, map[int64]uint64{
+		5: testAppVersion,
+		6: testAppVersion + 1,
+	})
 	registerMockCoreQuorums(t, rts.dashcoreClient, chain)
 	go handleLightBlockRequests(ctx, t, chain, rts.blockOutCh, rts.blockInCh, closeCh, 0, 0)
 	go handleConsensusParamsRequest(ctx, t, rts.paramsOutCh, rts.paramsInCh, closeCh)
@@ -710,10 +713,11 @@ func TestReactor_StateProviderP2P(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, commit.BlockID, state.LastBlockID)
 
+	require.NotEqual(t, chain[5].Version.App, chain[6].Version.App)
 	appVersion, err := rts.reactor.stateProvider.AppVersion(actx, 5)
 	require.NoError(t, err)
 	require.Equal(t, chain[6].Version.App, appVersion)
-	require.EqualValues(t, testAppVersion, appVersion)
+	require.EqualValues(t, testAppVersion+1, appVersion)
 
 	added, err := rts.reactor.getSyncer().AddSnapshot(peerA, &snapshot{
 		Height: 1, Version: 2, Hash: []byte{1, 2}, Metadata: []byte{1},
@@ -956,6 +960,18 @@ func handleConsensusParamsRequest(
 
 func buildLightBlockChain(ctx context.Context, t *testing.T, fromHeight, toHeight int64, startTime time.Time, privVal *types.MockPV) map[int64]*types.LightBlock {
 	t.Helper()
+	return buildLightBlockChainWithAppVersions(ctx, t, fromHeight, toHeight, startTime, privVal, nil)
+}
+
+func buildLightBlockChainWithAppVersions(
+	ctx context.Context,
+	t *testing.T,
+	fromHeight, toHeight int64,
+	startTime time.Time,
+	privVal *types.MockPV,
+	appVersions map[int64]uint64,
+) map[int64]*types.LightBlock {
+	t.Helper()
 	chain := make(map[int64]*types.LightBlock, toHeight-fromHeight)
 	lastBlockID := factory.MakeBlockID()
 	blockTime := startTime.Add(time.Duration(fromHeight-toHeight) * time.Minute)
@@ -963,7 +979,11 @@ func buildLightBlockChain(ctx context.Context, t *testing.T, fromHeight, toHeigh
 	for height := fromHeight; height < toHeight; height++ {
 		pk, _ := pv[0].GetPrivateKey(ctx, vals.QuorumHash)
 		privVal.UpdatePrivateKey(ctx, pk, vals.QuorumHash, vals.ThresholdPublicKey, height)
-		vals, pv, chain[height] = mockLB(ctx, t, height, blockTime, lastBlockID, vals, pv)
+		appVersion := uint64(testAppVersion)
+		if v, ok := appVersions[height]; ok {
+			appVersion = v
+		}
+		vals, pv, chain[height] = mockLBWithAppVersion(ctx, t, height, blockTime, lastBlockID, vals, pv, appVersion)
 
 		lastBlockID = chain[height].Commit.BlockID
 		blockTime = blockTime.Add(1 * time.Minute)
@@ -984,6 +1004,13 @@ func mockLB(ctx context.Context, t *testing.T, height int64, time time.Time, las
 	currentVals *types.ValidatorSet, currentPrivVals []types.PrivValidator,
 ) (*types.ValidatorSet, []types.PrivValidator, *types.LightBlock) {
 	t.Helper()
+	return mockLBWithAppVersion(ctx, t, height, time, lastBlockID, currentVals, currentPrivVals, testAppVersion)
+}
+
+func mockLBWithAppVersion(ctx context.Context, t *testing.T, height int64, time time.Time, lastBlockID types.BlockID,
+	currentVals *types.ValidatorSet, currentPrivVals []types.PrivValidator, appVersion uint64,
+) (*types.ValidatorSet, []types.PrivValidator, *types.LightBlock) {
+	t.Helper()
 	header := factory.MakeHeader(t, &types.Header{
 		Height:            height,
 		LastBlockID:       lastBlockID,
@@ -991,7 +1018,7 @@ func mockLB(ctx context.Context, t *testing.T, height int64, time time.Time, las
 		AppHash:           make([]byte, crypto.DefaultHashSize),
 		ProposerProTxHash: currentVals.Proposer().ProTxHash,
 	})
-	header.Version.App = testAppVersion
+	header.Version.App = appVersion
 
 	nextVals, nextPrivVals := types.RandValidatorSet(3)
 	header.ValidatorsHash = currentVals.Hash()
