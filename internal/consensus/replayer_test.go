@@ -543,14 +543,14 @@ func TestBlockReplayerInitChainVersion3ValidatorThreshold(t *testing.T) {
 			genesisVersion:   v2,
 			genesisThreshold: ptr(200),
 			initChainParams:  activateV3(nil),
-			wantErr:          "validator.threshold",
+			wantErr:          "missing: validator",
 		},
 		{
 			name:             "v2 genesis activating v3 without threshold field cannot inherit",
 			genesisVersion:   v2,
 			genesisThreshold: ptr(200),
 			initChainParams:  activateV3(&tmproto.ValidatorParams{PubKeyTypes: keys}),
-			wantErr:          "validator.threshold",
+			wantErr:          "missing: validator.voting_power_threshold",
 		},
 		{
 			name:             "v2 genesis activating v3 with explicit 0 resets override to quorum default",
@@ -737,16 +737,17 @@ func initChainState(t *testing.T, params tmtypes.ConsensusParams, update *tmprot
 
 // The InitChain response is merged into the genesis params like any update: it
 // never lowers the genesis consensus version, whatever that version is, a
-// response raising it from below 3 to 3 or later names every group and duration
-// itself, and any non-nil InitChain consensus_params resulting in version 3
-// must set validator.threshold explicitly (0 for quorum default, positive for
-// an override). A complete genesis at version 3 starts a chain committed by the
-// full hash; a response to it with an explicit threshold may still be partial.
+// response raising it from below 3 to 3 or later names every group, duration
+// and validator.voting_power_threshold itself, and any non-nil InitChain
+// consensus_params resulting in version 3 must set validator.threshold
+// explicitly (0 for quorum default, positive for an override). A complete
+// genesis at version 3 starts a chain committed by the full hash; a response to
+// it with an explicit threshold may still be partial.
 func TestInitChainConsensusParams(t *testing.T) {
 	tmtypes.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	const (
 		decrease   = "consensus version must not decrease"
-		incomplete = "must name every parameter group and duration"
+		incomplete = "must name every parameter group, duration and validator.voting_power_threshold"
 	)
 	version := func(v int32) *tmproto.ConsensusParams {
 		return &tmproto.ConsensusParams{Version: &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_ConsensusVersion(v)}}
@@ -791,7 +792,7 @@ func TestInitChainConsensusParams(t *testing.T) {
 			u.Validator.XVotingPowerThreshold = &tmproto.ValidatorParams_VotingPowerThreshold{VotingPowerThreshold: 0}
 		}), 0, ""},
 		{"0 to 3, complete", 0, complete(keep), threshold, ""},
-		{"2 to 3, version group only", 2, version(3), 0, "validator.threshold"},
+		{"2 to 3, version group only", 2, version(3), 0, incomplete},
 		{"2 to 3, version and validator only", 2, &tmproto.ConsensusParams{
 			Version:   version(3).Version,
 			Validator: withThreshold(threshold),
@@ -800,7 +801,7 @@ func TestInitChainConsensusParams(t *testing.T) {
 		{"2 to 3, missing duration", 2, complete(func(u *tmproto.ConsensusParams) { u.Timeout.ProposerHeartbeat = nil }),
 			0, "missing: timeout.proposer_heartbeat"},
 		{"2 to 3, missing threshold", 2, complete(func(u *tmproto.ConsensusParams) { u.Validator.XVotingPowerThreshold = nil }),
-			0, "validator.threshold"},
+			0, "missing: validator.voting_power_threshold"},
 		{"3, no update", 3, nil, threshold, ""},
 		{"3 keeps 3", 3, &tmproto.ConsensusParams{
 			Version:   version(3).Version,
@@ -813,6 +814,9 @@ func TestInitChainConsensusParams(t *testing.T) {
 		}, threshold, ""},
 		{"3, partial update without threshold", 3, &tmproto.ConsensusParams{
 			Block: &tmproto.BlockParams{MaxBytes: 4 << 20, MaxGas: -1},
+		}, 0, "validator.threshold"},
+		{"3, partial validator update without threshold", 3, &tmproto.ConsensusParams{
+			Validator: &tmproto.ValidatorParams{PubKeyTypes: tmtypes.DefaultValidatorParams().PubKeyTypes},
 		}, 0, "validator.threshold"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -856,9 +860,11 @@ func TestBlockReplayerReplayAcrossVersion3Activation(t *testing.T) {
 		activation  = 5 // H: the update returned at H-1 raises the version to 3
 	)
 
+	zeroThreshold := uint64(0)
 	params := factory.ConsensusParams()
 	full := *params
 	full.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+	full.Validator.VotingPowerThreshold = &zeroThreshold
 	full.Timeout.ProposerHeartbeat, full.Timeout.ProposerSilence = 2*time.Second, 9*time.Second
 	updates := map[int64]tmproto.ConsensusParams{
 		raiseHeight:    {Version: &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_CONSENSUS_VERSION_2}},

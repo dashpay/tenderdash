@@ -608,12 +608,13 @@ func (params ConsensusParams) ValidateUpdate(next ConsensusParams) error {
 }
 
 // ValidateActivation checks that update, when it raises params from below
-// CONSENSUS_VERSION_3 to 3 or later, names every parameter group and duration
-// itself. Values kept from legacy params are not committed by their hash, so
-// they must not reach the first full commitment; only the voting power
-// threshold may be left out. evidence.max_age_duration and the proposer
-// liveness durations count as named only when positive. It checks update
-// itself, which the merge into params cannot complete.
+// CONSENSUS_VERSION_3 to 3 or later, names every parameter group, duration and
+// validator.voting_power_threshold itself. Values kept from legacy params are
+// not committed by their hash, so they must not reach the first full
+// commitment; validator.voting_power_threshold must be explicit (0 selects the
+// quorum default, positive overrides it). evidence.max_age_duration and the
+// proposer liveness durations count as named only when positive. It checks
+// update itself, which the merge into params cannot complete.
 func (params ConsensusParams) ValidateActivation(update *tmproto.ConsensusParams) error {
 	next := VersionParams{ConsensusVersion: int32(update.GetVersion().GetConsensusVersion())}
 	if params.Version.FullCommitmentEnabled() || update.GetVersion() == nil || !next.FullCommitmentEnabled() {
@@ -633,7 +634,13 @@ func (params ConsensusParams) ValidateActivation(update *tmproto.ConsensusParams
 		// Not nullable: only a valid value counts as named.
 		need(e.MaxAgeDuration > 0, "evidence.max_age_duration")
 	}
-	need(update.Validator != nil, "validator")
+	if v := update.Validator; v == nil {
+		need(false, "validator")
+	} else {
+		// Explicit 0 selects the quorum default; a positive value overrides it.
+		t, ok := v.XVotingPowerThreshold.(*tmproto.ValidatorParams_VotingPowerThreshold)
+		need(ok && t != nil, "validator.voting_power_threshold")
+	}
 	if s := update.Synchrony; s == nil {
 		need(false, "synchrony")
 	} else {
@@ -654,9 +661,9 @@ func (params ConsensusParams) ValidateActivation(update *tmproto.ConsensusParams
 	need(update.Abci != nil, "abci")
 
 	if len(missing) > 0 {
-		return fmt.Errorf("an update raising the consensus version from %d to %d must name every parameter group "+
-			"and duration, each duration positive; missing: %s", params.Version.ConsensusVersion, next.ConsensusVersion,
-			strings.Join(missing, ", "))
+		return fmt.Errorf("an update raising the consensus version from %d to %d must name every parameter group, "+
+			"duration and validator.voting_power_threshold, each duration positive; missing: %s",
+			params.Version.ConsensusVersion, next.ConsensusVersion, strings.Join(missing, ", "))
 	}
 	return nil
 }

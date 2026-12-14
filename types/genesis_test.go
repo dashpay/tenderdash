@@ -544,9 +544,11 @@ func TestGenesisDocValidatorThresholdRequiredFromVersion3(t *testing.T) {
 
 // A complete genesis at consensus version 3 loads with an explicit
 // validator.threshold (0 quorum default or positive override), commits its
-// params by the full hash, and InitChain carries every group and duration of
-// it. A synchrony group left out is filled with defaults when the genesis
-// loads; omitting validator.threshold is rejected.
+// params by the full hash, and InitChain carries every group, duration and the
+// threshold. A synchrony group left out is filled with defaults when the
+// genesis loads; omitting validator.threshold is rejected, and a full v3
+// InitChain snapshot without an explicit threshold is rejected by
+// ValidateActivation.
 func TestGenesisDocCompleteVersion3(t *testing.T) {
 	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	genesis := func(synchrony, threshold string) []byte {
@@ -595,7 +597,11 @@ func TestGenesisDocCompleteVersion3(t *testing.T) {
 
 			request := params.ToProto()
 			assert.NoError(t, ConsensusParams{}.ValidateActivation(&request),
-				"InitChain carries every group and duration")
+				"InitChain carries every group, duration and threshold")
+
+			request.Validator.XVotingPowerThreshold = nil
+			assert.ErrorContains(t, ConsensusParams{}.ValidateActivation(&request),
+				"missing: validator.voting_power_threshold")
 		})
 	}
 }

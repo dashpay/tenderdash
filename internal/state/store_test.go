@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/dashpay/dashd-go/btcjson"
 	"github.com/stretchr/testify/assert"
@@ -343,17 +344,18 @@ func TestStoreLoadConsensusParams(t *testing.T) {
 }
 
 // Version 3 params survive the state store with their consensus version and
-// the presence of their voting threshold, so a restarted node reproduces the
-// full hash its blocks committed.
+// explicit voting threshold (0 quorum default or positive override), so a
+// restarted node reproduces the full hash its blocks committed.
 func TestStoreConsensusParamsVersion3RoundTrip(t *testing.T) {
 	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	const height = 5
 	zero, positive := uint64(0), uint64(7)
-	for name, threshold := range map[string]*uint64{"absent": nil, "zero": &zero, "positive": &positive} {
+	for name, threshold := range map[string]*uint64{"zero": &zero, "positive": &positive} {
 		t.Run(name, func(t *testing.T) {
 			params := *types.DefaultConsensusParams()
 			params.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
 			params.Validator.VotingPowerThreshold = threshold
+			params.Timeout.ProposerHeartbeat, params.Timeout.ProposerSilence = time.Second, 5*time.Second
 			stateStore := sm.NewStore(dbm.NewMemDB())
 			require.NoError(t, stateStore.Save(makeRandomStateFromConsensusParams(t.Context(), t, &params, height, height)))
 
