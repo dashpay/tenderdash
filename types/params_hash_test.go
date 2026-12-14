@@ -265,18 +265,43 @@ func TestHashedParamsV2ThresholdZeroAndNil(t *testing.T) {
 	assert.Error(t, err, "explicit zero threshold varint must be rejected as non-canonical")
 }
 
-// The proposer liveness pair is committed as it is in effect: an unset value
-// hashes like the default derived for it.
+// FULL params must explicitly supply positive proposer liveness timeouts:
+// v3 hashing rejects zero or negative values instead of applying v2 derivation,
+// and encodes positive raw values directly.
 func TestHashedParamsV2ProposerLivenessPair(t *testing.T) {
-	withPair := func(heartbeat, silence time.Duration) []byte {
-		params := fullParams()
-		params.Timeout.ProposerHeartbeat, params.Timeout.ProposerSilence = heartbeat, silence
-		return fullHashOf(t, params)
+	for _, tc := range []struct {
+		name               string
+		heartbeat, silence time.Duration
+	}{
+		{"both zero", 0, 0},
+		{"silence zero", 10 * time.Second, 0},
+		{"heartbeat zero", 0, time.Second},
+		{"heartbeat negative", -time.Second, 5 * time.Second},
+		{"silence negative", time.Second, -5 * time.Second},
+	} {
+		t.Run("rejects "+tc.name, func(t *testing.T) {
+			params := fullParams()
+			params.Timeout.ProposerHeartbeat, params.Timeout.ProposerSilence = tc.heartbeat, tc.silence
+			_, err := params.encodeHashedParamsV2()
+			assert.ErrorContains(t, err, "must be greater than 0")
+			_, err = params.Hash()
+			assert.ErrorContains(t, err, "must be greater than 0")
+			assert.Panics(t, func() { params.HashConsensusParams() })
+		})
 	}
-	assert.Equal(t, withPair(time.Second, 5*time.Second), withPair(0, 0), "neither named")
-	assert.Equal(t, withPair(10*time.Second, 50*time.Second), withPair(10*time.Second, 0), "only the heartbeat named")
-	assert.Equal(t, withPair(200*time.Millisecond, time.Second), withPair(0, time.Second), "only the silence named")
-	assert.NotEqual(t, withPair(2*time.Second, 9*time.Second), withPair(2*time.Second, 10*time.Second), "both named")
+
+	t.Run("encodes positive raw values directly", func(t *testing.T) {
+		params := fullParams()
+		params.Timeout.ProposerHeartbeat, params.Timeout.ProposerSilence = 2*time.Second, 9*time.Second
+		snapshot, err := params.hashedParamsV2()
+		require.NoError(t, err)
+		assert.Equal(t, (2 * time.Second).Nanoseconds(), snapshot.TimeoutProposerHeartbeatNs)
+		assert.Equal(t, (9 * time.Second).Nanoseconds(), snapshot.TimeoutProposerSilenceNs)
+
+		other := params
+		other.Timeout.ProposerSilence = 10 * time.Second
+		assert.NotEqual(t, fullHashOf(t, params), fullHashOf(t, other))
+	})
 }
 
 // Strings are committed as their exact UTF-8 bytes; anything else is refused.
@@ -297,8 +322,9 @@ func TestHashedParamsV2Strings(t *testing.T) {
 	assert.ErrorContains(t, err, "UTF-8")
 }
 
-// decodeCanonicalHashedParamsV2 is the reference decoder for the vectors: it
-// accepts only the canonical encoding of a FULL snapshot.
+// decodeCanonicalHashedParamsV2 is the wire-level reference decoder for the
+// vectors: it checks canonical protobuf encoding, consensus version 3, and
+// UTF-8 validity, independently of raw ConsensusParams validation.
 func decodeCanonicalHashedParamsV2(bz []byte) (*tmproto.HashedParamsV2, error) {
 	var snapshot tmproto.HashedParamsV2
 	if err := snapshot.Unmarshal(bz); err != nil {
@@ -329,6 +355,11 @@ type consensusParamsVectors struct {
 		Encoding string          `json:"encoding"`
 		Hash     string          `json:"hash"`
 	} `json:"valid"`
+	InvalidParams []struct {
+		Name   string          `json:"name"`
+		Params json.RawMessage `json:"params"`
+		Reason string          `json:"reason"`
+	} `json:"invalid_params"`
 	Invalid []struct {
 		Name     string `json:"name"`
 		Encoding string `json:"encoding"`
@@ -341,6 +372,7 @@ func TestHashedParamsV2Vectors(t *testing.T) {
 	var vectors consensusParamsVectors
 	require.NoError(t, json.Unmarshal(bz, &vectors))
 	require.NotEmpty(t, vectors.Valid)
+	require.NotEmpty(t, vectors.InvalidParams)
 	require.NotEmpty(t, vectors.Invalid)
 
 	for _, v := range vectors.Valid {
@@ -356,6 +388,16 @@ func TestHashedParamsV2Vectors(t *testing.T) {
 
 			_, err = decodeCanonicalHashedParamsV2(encoding)
 			assert.NoError(t, err)
+		})
+	}
+	for _, v := range vectors.InvalidParams {
+		t.Run("invalid_params/"+v.Name, func(t *testing.T) {
+			var params ConsensusParams
+			require.NoError(t, json.Unmarshal(v.Params, &params))
+			_, err := params.encodeHashedParamsV2()
+			assert.Error(t, err)
+			_, err = params.Hash()
+			assert.Error(t, err)
 		})
 	}
 	for _, v := range vectors.Invalid {

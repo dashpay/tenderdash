@@ -538,6 +538,8 @@ func TestValidateBlockConsensusHashesAcrossVersion3(t *testing.T) {
 		if state.ConsensusParams.Version.FullCommitmentEnabled() {
 			zero := uint64(0)
 			state.ConsensusParams.Validator.VotingPowerThreshold = &zero
+			state.ConsensusParams.Timeout.ProposerHeartbeat = time.Second
+			state.ConsensusParams.Timeout.ProposerSilence = 5 * time.Second
 		}
 		blockExec := sm.NewBlockExecutor(sm.NewStore(stateDB), nil, nil, sm.EmptyEvidencePool{}, nil, nil)
 		changes, err := state.NewStateChangeset(ctx, sm.RoundParams{

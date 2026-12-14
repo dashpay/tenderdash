@@ -61,20 +61,22 @@ func (params ConsensusParams) encodeHashedParamsV2() ([]byte, error) {
 }
 
 // hashedParamsV2 maps every effective parameter of FULL params to the frozen
-// HashedParamsV2 schema. params must be valid; the snapshot keeps the order of
+// HashedParamsV2 schema. params must be valid, with positive proposer liveness
+// timeouts explicitly set (no v2 derivation); the snapshot keeps the order of
 // the public key types and maps both a nil and a zero voting threshold to 0
 // (quorum default).
 func (params ConsensusParams) hashedParamsV2() (*tmproto.HashedParamsV2, error) {
 	if !params.Version.FullCommitmentEnabled() {
 		return nil, fmt.Errorf("consensus version %d params have no full snapshot", params.Version.ConsensusVersion)
 	}
+	if err := params.validateFullProposerLiveness(); err != nil {
+		return nil, err
+	}
 	for i, keyType := range params.Validator.PubKeyTypes {
 		if !utf8.ValidString(keyType) {
 			return nil, fmt.Errorf("validator.PubKeyTypes[%d] is not valid UTF-8", i)
 		}
 	}
-	// The proposer liveness pair in effect, as the version 2 legacy hash commits it.
-	liveness := params.Timeout.TimeoutParamsOrDefaults()
 	snapshot := &tmproto.HashedParamsV2{
 		ConsensusVersion:           params.Version.ConsensusVersion,
 		BlockMaxBytes:              params.Block.MaxBytes,
@@ -90,8 +92,8 @@ func (params ConsensusParams) hashedParamsV2() (*tmproto.HashedParamsV2, error) 
 		TimeoutVoteNs:              params.Timeout.Vote.Nanoseconds(),
 		TimeoutVoteDeltaNs:         params.Timeout.VoteDelta.Nanoseconds(),
 		AbciRecheckTx:              params.ABCI.RecheckTx,
-		TimeoutProposerHeartbeatNs: liveness.ProposerHeartbeat.Nanoseconds(),
-		TimeoutProposerSilenceNs:   liveness.ProposerSilence.Nanoseconds(),
+		TimeoutProposerHeartbeatNs: params.Timeout.ProposerHeartbeat.Nanoseconds(),
+		TimeoutProposerSilenceNs:   params.Timeout.ProposerSilence.Nanoseconds(),
 		BlockMaxWitnessBytes:       params.Block.MaxWitnessBytes,
 		BlockWitnessRetention:      params.Block.WitnessRetention,
 	}

@@ -1078,8 +1078,9 @@ func TestConsensusParamsUpdateProposerLivenessPair(t *testing.T) {
 		})
 	}
 
-	// A node that state-synced may hold the pair unset where the chain holds the
-	// derived values explicitly: both hash alike, so both must merge alike.
+	// Even if a stored v3 state holds the pair unset, UpdateConsensusParams
+	// fills in the values in force so the merged timeouts match an explicit
+	// state, while raw v3 hashing itself rejects the unset pair.
 	t.Run("from 3, an unset pair merges as the values in force", func(t *testing.T) {
 		var zero uint64
 		synced := *DefaultConsensusParams()
@@ -1088,7 +1089,10 @@ func TestConsensusParamsUpdateProposerLivenessPair(t *testing.T) {
 		chain := synced
 		inForce := chain.Timeout.TimeoutParamsOrDefaults()
 		chain.Timeout.ProposerHeartbeat, chain.Timeout.ProposerSilence = inForce.ProposerHeartbeat, inForce.ProposerSilence
-		require.Equal(t, chain.HashConsensusParams(), synced.HashConsensusParams())
+		_, err := synced.Hash()
+		require.Error(t, err, "v3 hashing rejects an unset proposer liveness pair")
+		_, err = chain.Hash()
+		require.NoError(t, err)
 
 		for name, update := range map[string]*tmproto.ConsensusParams{
 			"heartbeat only": {Timeout: &tmproto.TimeoutParams{ProposerHeartbeat: dur(500 * time.Millisecond)}},
@@ -1099,6 +1103,7 @@ func TestConsensusParamsUpdateProposerLivenessPair(t *testing.T) {
 				fromSynced := synced.UpdateConsensusParams(update)
 				require.NoError(t, synced.ValidateUpdate(fromSynced))
 				assert.Equal(t, fromChain.Timeout, fromSynced.Timeout)
+				assert.Equal(t, fromChain.HashConsensusParams(), fromSynced.HashConsensusParams())
 			})
 		}
 	})

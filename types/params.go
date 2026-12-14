@@ -136,6 +136,18 @@ func (params ConsensusParams) ValidateVotingPowerThreshold() error {
 	return nil
 }
 
+// validateFullProposerLiveness reports an error if FULL parameters do not set
+// both proposer liveness timeouts to positive durations.
+func (params ConsensusParams) validateFullProposerLiveness() error {
+	if params.Version.FullCommitmentEnabled() &&
+		(params.Timeout.ProposerHeartbeat <= 0 || params.Timeout.ProposerSilence <= 0) {
+		return fmt.Errorf("timeout.proposer_heartbeat (%s) and timeout.proposer_silence (%s) must be greater than 0 "+
+			"at consensus version %d", params.Timeout.ProposerHeartbeat, params.Timeout.ProposerSilence,
+			params.Version.ConsensusVersion)
+	}
+	return nil
+}
+
 // FullCommitmentEnabled reports whether the parameters are FULL, which
 // CONSENSUS_VERSION_3 introduced: genesis, InitChain consensus_params updates,
 // and activating updates must set the voting threshold explicitly (0 for quorum
@@ -581,11 +593,8 @@ func (params ConsensusParams) ValidateUpdate(next ConsensusParams) error {
 		return fmt.Errorf("consensus version must not decrease: %d to %d",
 			params.Version.ConsensusVersion, next.Version.ConsensusVersion)
 	}
-	if next.Version.FullCommitmentEnabled() &&
-		(next.Timeout.ProposerHeartbeat <= 0 || next.Timeout.ProposerSilence <= 0) {
-		return fmt.Errorf("timeout.proposer_heartbeat (%s) and timeout.proposer_silence (%s) must be greater than 0 "+
-			"at consensus version %d", next.Timeout.ProposerHeartbeat, next.Timeout.ProposerSilence,
-			next.Version.ConsensusVersion)
+	if err := next.validateFullProposerLiveness(); err != nil {
+		return err
 	}
 	if err := next.ValidateVotingPowerThreshold(); err != nil {
 		return err

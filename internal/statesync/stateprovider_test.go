@@ -151,12 +151,21 @@ func TestVerifyConsensusParamsVersion3RequiresVotingPowerThreshold(t *testing.T)
 	missing := *types.DefaultConsensusParams()
 	missing.Version.ConsensusVersion = v3
 	missing.Validator.VotingPowerThreshold = nil
+	missing.Timeout.ProposerHeartbeat = time.Second
+	missing.Timeout.ProposerSilence = 5 * time.Second
 	assert.ErrorContains(t, verifyConsensusParams(missing, missing.HashConsensusParams(), 10, nil), "validator.threshold")
+
+	incompleteLiveness := *types.DefaultConsensusParams()
+	incompleteLiveness.Version.ConsensusVersion = v3
+	incompleteLiveness.Validator.VotingPowerThreshold = ptr(uint64(0))
+	assert.ErrorContains(t, verifyConsensusParams(incompleteLiveness, tmbytes.HexBytes("any"), 10, nil), "must be greater than 0")
 
 	for _, threshold := range []uint64{0, 150} {
 		params := *types.DefaultConsensusParams()
 		params.Version.ConsensusVersion = v3
 		params.Validator.VotingPowerThreshold = ptr(threshold)
+		params.Timeout.ProposerHeartbeat = time.Second
+		params.Timeout.ProposerSilence = 5 * time.Second
 		require.NoError(t, verifyConsensusParams(params, params.HashConsensusParams(), 10, ptr(threshold)))
 	}
 }
@@ -175,6 +184,8 @@ func TestVerifyConsensusParamsFullCommitmentVotingPowerThreshold(t *testing.T) {
 	peerParams := *types.DefaultConsensusParams()
 	peerParams.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
 	peerParams.Validator.VotingPowerThreshold = ptr(peerThreshold)
+	peerParams.Timeout.ProposerHeartbeat = time.Second
+	peerParams.Timeout.ProposerSilence = 5 * time.Second
 	require.NoError(t, peerParams.ValidateConsensusParams())
 	authenticatedHash := peerParams.HashConsensusParams()
 

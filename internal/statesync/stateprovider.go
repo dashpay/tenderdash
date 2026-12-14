@@ -520,9 +520,13 @@ func verifyConsensusParams(
 	if err := params.ValidateConsensusParams(); err != nil {
 		return fmt.Errorf("invalid consensus params at height %d: %w", height, err)
 	}
-	if !bytes.Equal(expectedHash, params.HashConsensusParams()) {
+	hash, err := params.Hash()
+	if err != nil {
+		return fmt.Errorf("invalid consensus params at height %d: %w", height, err)
+	}
+	if !bytes.Equal(expectedHash, hash) {
 		return fmt.Errorf("consensus params hash mismatch at height %d. Expected %v, got %v",
-			height, expectedHash, params.HashConsensusParams())
+			height, expectedHash, hash)
 	}
 	if !params.Version.FullCommitmentEnabled() &&
 		!equalUint64Ptr(params.Validator.VotingPowerThreshold, trustedVotingPowerThreshold) {
