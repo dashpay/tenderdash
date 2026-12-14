@@ -77,6 +77,10 @@ func NewApplication(cfg kvstore.Config, opts ...kvstore.OptFunc) (*Application, 
 				return nil, fmt.Errorf("consensus_version_updates: height %s: %w", h, err)
 			}
 			full.Version.ConsensusVersion = ver
+			if full.Validator.VotingPowerThreshold == nil {
+				zero := uint64(0)
+				full.Validator.VotingPowerThreshold = &zero
+			}
 			full.Timeout.ProposerHeartbeat = 2 * time.Second
 			full.Timeout.ProposerSilence = 9 * time.Second
 			full.Block.MaxWitnessBytes = cfg.MaxWitnessBytes
