@@ -8,8 +8,11 @@ import (
 
 	abci "github.com/dashpay/tenderdash/abci/types"
 	"github.com/dashpay/tenderdash/crypto"
+	"github.com/dashpay/tenderdash/crypto/bls12381"
+	cryptoenc "github.com/dashpay/tenderdash/crypto/encoding"
 	"github.com/dashpay/tenderdash/internal/test/factory"
 	tmbytes "github.com/dashpay/tenderdash/libs/bytes"
+	dbm "github.com/dashpay/tenderdash/libs/db"
 	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	"github.com/dashpay/tenderdash/types"
 )
@@ -127,6 +130,87 @@ func TestEvidenceModeConsensusUpdates(t *testing.T) {
 					require.Equal(t, tc.before, base.ConsensusParams.Evidence.MaxBytes)
 				})
 			}
+		})
+	}
+}
+
+type stubProposerBlockStore struct{ meta *types.BlockMeta }
+
+func (s stubProposerBlockStore) LoadBlockMeta(int64) *types.BlockMeta { return s.meta }
+func (s stubProposerBlockStore) Base() int64                          { return 1 }
+
+func TestPopulateValsetUpdatesPersistedState(t *testing.T) {
+	const height, nextHeight int64 = 6, 7
+	newHash := crypto.QuorumHash(crypto.Checksum([]byte("rotated-quorum-hash")))
+	newKey := bls12381.GenPrivKey().PubKey()
+
+	for _, tc := range []struct {
+		name                  string
+		changeHash, changeKey bool
+	}{
+		{name: "hash-only", changeHash: true},
+		{name: "key-only", changeKey: true},
+		{name: "unchanged"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			baseVals, _ := factory.MockValidatorSet()
+			if tc.changeKey {
+				for _, v := range baseVals.Validators {
+					v.PubKey = nil
+				}
+				baseVals.HasPublicKeys = false
+			}
+			params := *types.DefaultConsensusParams()
+			params.Validator.VotingPowerThreshold = &baseVals.VotingPowerThreshold
+
+			stateDB := dbm.NewMemDB()
+			stateStore := NewStore(stateDB)
+			genesis := State{
+				InitialHeight: 1, Validators: baseVals.Copy(), LastValidators: types.NewEmptyValidatorSet(),
+				LastHeightValidatorsChanged: 1, ConsensusParams: params, LastHeightConsensusParamsChanged: 1,
+			}
+			require.NoError(t, stateStore.Save(genesis))
+
+			base := genesis.Copy()
+			base.LastBlockHeight, base.LastValidators = height-1, baseVals.Copy()
+
+			wantHash, wantKey := baseVals.QuorumHash, baseVals.ThresholdPublicKey
+			if tc.changeHash {
+				wantHash = newHash
+			}
+			if tc.changeKey {
+				wantKey = newKey
+			}
+			update := &abci.ValidatorSetUpdate{QuorumHash: wantHash, ThresholdPublicKey: cryptoenc.MustPubKeyToProto(wantKey)}
+			candidate, err := NewCurrentRoundState(baseVals.Validators[0].ProTxHash,
+				RoundParams{ValidatorSetUpdate: update, Source: ProcessProposalSource}, base)
+			require.NoError(t, err)
+
+			wantChanged := tc.changeHash || tc.changeKey
+			wantChangedAt := int64(1)
+			if wantChanged {
+				wantChangedAt = nextHeight
+			}
+			require.Equal(t, wantChangedAt, candidate.LastHeightValidatorsChanged)
+
+			updated, err := base.Update(types.BlockID{}, &types.Header{Height: height}, &candidate)
+			require.NoError(t, err)
+			require.NoError(t, stateStore.Save(updated))
+
+			valInfo, err := loadValidatorsInfo(stateDB, nextHeight)
+			require.NoError(t, err)
+			require.Equal(t, wantChangedAt, valInfo.LastHeightChanged)
+			require.Equal(t, wantChanged, valInfo.ValidatorSet != nil)
+
+			bs := stubProposerBlockStore{meta: &types.BlockMeta{Header: types.Header{
+				Height: nextHeight, ProposerProTxHash: candidate.NextValidators.Validators[0].ProTxHash,
+				ValidatorsHash: candidate.NextValidators.Hash(), NextValidatorsHash: candidate.NextValidators.Hash(),
+			}}}
+			loaded, err := stateStore.LoadValidators(nextHeight, bs)
+			require.NoError(t, err)
+			require.Equal(t, wantHash, loaded.QuorumHash)
+			require.True(t, wantKey.Equals(loaded.ThresholdPublicKey))
+			require.Equal(t, candidate.NextValidators.Hash(), loaded.Hash())
 		})
 	}
 }
