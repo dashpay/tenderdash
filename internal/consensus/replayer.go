@@ -11,6 +11,7 @@ import (
 	"github.com/dashpay/tenderdash/crypto/merkle"
 	"github.com/dashpay/tenderdash/internal/eventbus"
 	sm "github.com/dashpay/tenderdash/internal/state"
+	tmbytes "github.com/dashpay/tenderdash/libs/bytes"
 	"github.com/dashpay/tenderdash/libs/log"
 	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	"github.com/dashpay/tenderdash/types"
@@ -364,7 +365,19 @@ func (r *BlockReplayer) execInitChain(ctx context.Context, rs *replayState, stat
 	if err != nil {
 		return fmt.Errorf("execInitChain error from abci: %v", err)
 	}
-	r.logger.Debug("Response from Init Chain", "res", res.String())
+	hasGenesisTime := false
+	if gt, ok := res.GetXGenesisTime().(*abci.ResponseInitChain_GenesisTime); ok && gt != nil {
+		hasGenesisTime = gt.GenesisTime != nil
+	}
+	r.logger.Debug("Response from Init Chain",
+		"appHash", tmbytes.HexBytes(res.AppHash),
+		"initialCoreHeight", res.InitialCoreHeight,
+		"validatorUpdates", len(res.ValidatorSetUpdate.ValidatorUpdates),
+		"quorumHash", tmbytes.HexBytes(res.ValidatorSetUpdate.QuorumHash),
+		"hasConsensusParams", res.ConsensusParams != nil,
+		"hasNextCoreChainLockUpdate", res.NextCoreChainLockUpdate != nil,
+		"hasGenesisTime", hasGenesisTime,
+	)
 	rs.appHash = res.AppHash
 
 	if stateBlockHeight != 0 {
