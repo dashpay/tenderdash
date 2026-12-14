@@ -83,15 +83,24 @@ func collectProposalWitness(rs *cstypes.RoundState, header types.PartSetHeader) 
 func (s *StateData) adoptBlockWitness() {
 	block := s.ProposalBlock
 	header := block.WitnessPartSetHeader
+	if err := block.ValidateWitnessCommitment(s.state.ConsensusParams); err != nil {
+		var witnessHeader types.PartSetHeader
+		if header != nil {
+			witnessHeader = *header
+		}
+		s.ProposalWitness = &cstypes.BlockWitness{
+			Header:    witnessHeader,
+			Verdict:   cstypes.WitnessInvalid,
+			FromBlock: true,
+			Fault:     err,
+		}
+		return
+	}
 	if header == nil {
 		s.ProposalWitness = nil
 		return
 	}
 	w := s.ProposalWitness
-	if err := block.ValidateWitnessCommitment(s.state.ConsensusParams); err != nil {
-		s.ProposalWitness = &cstypes.BlockWitness{Header: *header, Verdict: cstypes.WitnessInvalid, FromBlock: true, Fault: err}
-		return
-	}
 	if w.Holds(*header) {
 		adopted := *w
 		adopted.FromBlock = true
@@ -135,15 +144,26 @@ func (s *StateData) updateProposalWitness(w *cstypes.BlockWitness) {
 	s.ProposalWitness = w
 }
 
-// proposalWitnessFor returns the verdict the round holds for the sidecar of
-// ProposalBlock: nil when the block has none, or when it is not held.
+// proposalWitnessFor returns the verdict the round holds for ProposalBlock's
+// witness commitment: nil when the block has none and needs none, or when it
+// is not held.
 func (s *StateData) proposalWitnessFor() *cstypes.BlockWitness {
 	return blockWitness(s.ProposalBlock, s.ProposalWitness)
 }
 
-// blockWitness returns w when it is the sidecar block commits to.
+// blockWitness returns w when it is the sidecar block commits to, or an
+// invalid-commitment verdict recorded for a block missing its witness header.
 func blockWitness(block *types.Block, w *cstypes.BlockWitness) *cstypes.BlockWitness {
-	if block == nil || block.WitnessPartSetHeader == nil || !w.Holds(*block.WitnessPartSetHeader) {
+	if block == nil || w == nil {
+		return nil
+	}
+	if block.WitnessPartSetHeader == nil {
+		if w.FromBlock && w.Verdict == cstypes.WitnessInvalid && w.Header.IsZero() {
+			return w
+		}
+		return nil
+	}
+	if !w.Holds(*block.WitnessPartSetHeader) {
 		return nil
 	}
 	return w
@@ -164,17 +184,20 @@ var (
 // valid, and errSidecarInvalid when it is invalid.
 func blockWitnesses(rs *cstypes.RoundState) (sm.BlockWitnesses, error) {
 	block := rs.ProposalBlock
-	if block == nil || block.WitnessPartSetHeader == nil {
+	if block == nil {
 		return sm.BlockWitnesses{}, nil
 	}
-	switch w := blockWitness(block, rs.ProposalWitness); {
-	case w == nil || w.Verdict == cstypes.WitnessCollecting:
-		return sm.BlockWitnesses{}, errSidecarNotHeld
-	case w.Verdict == cstypes.WitnessInvalid:
+	w := blockWitness(block, rs.ProposalWitness)
+	if w != nil && w.Verdict == cstypes.WitnessInvalid {
 		return sm.BlockWitnesses{}, fmt.Errorf("%w: %w", errSidecarInvalid, w.Fault)
-	default:
-		return sm.BlockWitnesses{Parts: w.Parts}, nil
 	}
+	if block.WitnessPartSetHeader == nil {
+		return sm.BlockWitnesses{}, nil
+	}
+	if w == nil || w.Verdict == cstypes.WitnessCollecting {
+		return sm.BlockWitnesses{}, errSidecarNotHeld
+	}
+	return sm.BlockWitnesses{Parts: w.Parts}, nil
 }
 
 // sidecarReady reports whether rs.ProposalBlock has no sidecar, or one the

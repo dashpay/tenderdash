@@ -262,6 +262,30 @@ func TestInvalidCommittedBlockHalts(t *testing.T) {
 		})
 	})
 
+	t.Run("commit for an envelope block without a witness header", func(t *testing.T) {
+		h := newWitnessHarness(ctx, t)
+		p := h.propose(func(b *types.Block) { b.WitnessPartSetHeader = nil }, nil)
+		h.recvProposal(p.proposal)
+		h.recvBlock(p.parts)
+		require.Equal(t, cstypes.WitnessInvalid, h.verdict())
+		commit := h.commit(p.block.BlockID(p.parts))
+		requireHalt(t, func() {
+			ctx := msgInfoWithCtx(h.ctx, msgInfo{Msg: &CommitMessage{Commit: commit}, PeerID: "peer"})
+			_ = h.cs.ctrl.Dispatch(ctx, &TryAddCommitEvent{Commit: commit, PeerID: "peer"}, &h.sd)
+		})
+		require.Empty(t, h.app.requests())
+	})
+
+	t.Run("parked commit for an envelope block without a witness header", func(t *testing.T) {
+		h := newWitnessHarness(ctx, t)
+		p := h.propose(func(b *types.Block) { b.WitnessPartSetHeader = nil }, nil)
+		commit := h.commit(p.block.BlockID(p.parts))
+		h.recv(&CommitMessage{Commit: commit})
+		require.Equal(t, commit, h.sd.Commit)
+		requireHalt(t, func() { h.recvBlock(p.parts) })
+		require.Empty(t, h.app.requests())
+	})
+
 	t.Run("application rejects", func(t *testing.T) {
 		h := newWitnessHarness(ctx, t)
 		p := h.propose(nil, nil)

@@ -564,6 +564,50 @@ func TestSidecarValidation(t *testing.T) {
 		require.Equal(t, cstypes.WitnessInvalid, h.verdict())
 		require.Nil(t, h.sd.ProposalWitness.Parts, "nothing is collected for an invalid commitment")
 	})
+
+	t.Run("envelope without a commitment", func(t *testing.T) {
+		h := newWitnessHarness(ctx, t)
+		p := h.propose(func(b *types.Block) {
+			b.WitnessPartSetHeader = nil
+		}, nil)
+		require.Nil(t, p.block.WitnessPartSetHeader)
+		require.True(t, types.IsEnvelope(p.block.Txs[len(p.block.Txs)-1]))
+		h.recvProposal(p.proposal)
+		h.recvBlock(p.parts)
+		require.Equal(t, cstypes.WitnessInvalid, h.verdict())
+		require.True(t, h.sd.ProposalWitness.FromBlock)
+		require.True(t, h.sd.ProposalWitness.Header.IsZero())
+		require.Nil(t, h.sd.ProposalWitness.Parts, "nothing is collected for an invalid commitment")
+		require.ErrorIs(t, h.sd.ProposalWitness.Fault, types.ErrInvalidWitnessCommitment)
+		require.False(t, h.sd.ProposalWitness.Collecting())
+		require.False(t, sidecarReady(&h.sd.RoundState))
+		require.False(t, h.sd.isProposalComplete())
+		_, err := blockWitnesses(&h.sd.RoundState)
+		require.ErrorIs(t, err, errSidecarInvalid)
+		require.ErrorIs(t, err, types.ErrInvalidWitnessCommitment)
+		require.ErrorIs(t, h.sd.isValidForPrevote(), errSidecarInvalid)
+		require.ErrorIs(t, h.cs.blockExecutor.ensureProcess(h.ctx, &h.sd.RoundState, h.round), errSidecarInvalid)
+		require.Empty(t, h.app.requests())
+		h.sd.updateValidBlock()
+		h.sd.ValidBlockRecvTime = time.Now()
+		require.False(t, h.proposaler().checkValidBlock(&h.sd.RoundState))
+	})
+
+	t.Run("envelope bytes without a commitment before activation", func(t *testing.T) {
+		h := newWitnessHarness(ctx, t)
+		p := h.propose(func(b *types.Block) {
+			b.WitnessPartSetHeader = nil
+		}, nil)
+		require.Nil(t, p.block.WitnessPartSetHeader)
+		require.True(t, types.IsEnvelope(p.block.Txs[len(p.block.Txs)-1]))
+		h.sd.state.ConsensusParams.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_2)
+		h.sd.ProposalBlock = p.block
+		h.sd.adoptBlockWitness()
+		require.Nil(t, h.sd.ProposalWitness)
+		require.True(t, sidecarReady(&h.sd.RoundState))
+		_, err := blockWitnesses(&h.sd.RoundState)
+		require.NoError(t, err)
+	})
 }
 
 // A sidecar belongs to the block whose parts it was collected with, in every
