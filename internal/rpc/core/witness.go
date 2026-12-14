@@ -42,48 +42,63 @@ type RPCWitness interface {
 // apply at height. When the state store records the non-pruned consensus
 // version 3 activation height, height is compared directly against it, so
 // pruning blocks and consensus parameters past activation never loses the
-// boundary. Otherwise, it checks the stored consensus parameters at height and,
-// if those are absent, any non-pruned post-v3 state-sync bootstrap lower bound,
-// never inferring a pruned height's version from later base or tip parameters
-// and never backdating a bootstrap bound to heights before bootstrap.
+// boundary. Otherwise, including if reading the activation record fails, it
+// checks the stored consensus parameters at height and, if those are absent,
+// any non-pruned post-v3 state-sync bootstrap lower bound, never inferring a
+// pruned height's version from later base or tip parameters and never
+// backdating a bootstrap bound to heights before bootstrap.
 func (env *Environment) witnessesInForce(height int64) bool {
 	if env.StateStore == nil {
 		return false
 	}
 	as, hasActivationStore := env.StateStore.(sm.ConsensusVersionActivationStore)
+	var activationErr error
 	if hasActivationStore {
 		activationHeight, found, err := as.LoadConsensusVersionActivationHeight(segregatedWitnessVersion)
 		if err != nil {
-			if env.Logger != nil {
-				env.Logger.Debug("witness fields hidden: failed to load consensus version activation height",
-					"height", height, "err", err)
-			}
-			return false
-		}
-		if found {
+			activationErr = err
+		} else if found {
 			return height >= activationHeight
 		}
 	}
-	params, err := env.StateStore.LoadConsensusParams(height)
-	if err == nil {
+	params, paramsErr := env.StateStore.LoadConsensusParams(height)
+	if paramsErr == nil {
+		if activationErr != nil && env.Logger != nil {
+			env.Logger.Warn("failed to load consensus version activation height; using consensus params for height",
+				"height", height, "err", activationErr)
+		}
 		return params.Version.SegregatedWitnessEnabled()
 	}
 	if hasActivationStore {
 		knownFrom, found, knownErr := as.LoadConsensusVersionKnownFromHeight(segregatedWitnessVersion)
 		if knownErr != nil {
 			if env.Logger != nil {
-				env.Logger.Debug("witness fields hidden: failed to load known consensus version height",
-					"height", height, "err", knownErr)
+				if activationErr != nil {
+					env.Logger.Error("witness fields hidden: failed to load consensus version activation and known-from heights",
+						"height", height, "activation_err", activationErr, "known_from_err", knownErr, "params_err", paramsErr)
+				} else {
+					env.Logger.Error("witness fields hidden: failed to load known consensus version height",
+						"height", height, "err", knownErr, "params_err", paramsErr)
+				}
 			}
 			return false
 		}
 		if found {
+			if activationErr != nil && env.Logger != nil {
+				env.Logger.Warn("failed to load consensus version activation height; using known consensus version height",
+					"height", height, "known_from", knownFrom, "err", activationErr)
+			}
 			return height >= knownFrom
 		}
 	}
 	if env.Logger != nil {
-		env.Logger.Debug("witness fields hidden: no consensus params for height",
-			"height", height, "err", err)
+		if activationErr != nil {
+			env.Logger.Error("witness fields hidden: failed to load consensus version activation height",
+				"height", height, "err", activationErr, "params_err", paramsErr)
+		} else {
+			env.Logger.Debug("witness fields hidden: no consensus params for height",
+				"height", height, "err", paramsErr)
+		}
 	}
 	return false
 }

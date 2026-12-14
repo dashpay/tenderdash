@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"errors"
 	"testing"
 
@@ -424,4 +425,101 @@ func TestBlockAndStatusAtActivationBoundary(t *testing.T) {
 	assert.Equal(t, int64(2), status2.SyncInfo.LatestBlockHeight)
 	assert.Equal(t, int64(1), status2.SyncInfo.WitnessBase)
 	assert.Equal(t, int64(1), status2.SyncInfo.ValidatedBase)
+}
+
+type activationErrStore struct {
+	sm.Store
+	activationErr error
+}
+
+var _ sm.ConsensusVersionActivationStore = activationErrStore{}
+
+func (s activationErrStore) LoadConsensusVersionActivationHeight(int32) (int64, bool, error) {
+	return 0, false, s.activationErr
+}
+
+func (s activationErrStore) LoadConsensusVersionKnownFromHeight(version int32) (int64, bool, error) {
+	if as, ok := s.Store.(sm.ConsensusVersionActivationStore); ok {
+		return as.LoadConsensusVersionKnownFromHeight(version)
+	}
+	return 0, false, nil
+}
+
+// TestWitnessesVisibleOnActivationReadErrorWithExactV3Params checks that when
+// reading the persisted activation record fails, stored witnesses remain
+// visible at heights with exact retained v3 consensus parameters, while pruned
+// earlier heights are not inferred from the later v3 tip and log the read error
+// distinctly from missing history.
+func TestWitnessesVisibleOnActivationReadErrorWithExactV3Params(t *testing.T) {
+	types.SetMaxConsensusVersionForTesting(t, consensusVersion3)
+
+	stateStore := sm.NewStore(dbm.NewMemDB())
+	blockStore := store.NewBlockStore(dbm.NewMemDB())
+	sink := kv.NewEventSink(dbm.NewMemDB())
+
+	// Genesis v2 at height 1.
+	st := makeRPCState(t, 1, 0, 1, consensusVersion2)
+	require.NoError(t, stateStore.Save(st))
+
+	// Block 1 runs under v2 and upgrades to v3 effective at height 2.
+	preTx1 := witnessEnvelope([]byte("pre-v3-height-1"))
+	saveSingleTxBlock(t, blockStore, sink, 1, legacyCommitment, preTx1, []byte("unused-1"))
+	st.LastBlockHeight = 1
+	st.ConsensusParams.Version.ConsensusVersion = consensusVersion3
+	st.ConsensusParams.Block.MaxWitnessBytes = 1 << 20
+	st.LastHeightConsensusParamsChanged = 2
+	require.NoError(t, stateStore.Save(st))
+
+	// Block 2 runs under v3 with a held witness sidecar.
+	w2 := []byte("witness-height-2")
+	env2 := witnessEnvelope(w2)
+	saveSingleTxBlock(t, blockStore, sink, 2, validatedHeld, env2, w2)
+	st.LastBlockHeight = 2
+	require.NoError(t, stateStore.Save(st))
+
+	// Prune height 1 so only height 2 retains exact v3 consensus parameters.
+	_, err := blockStore.PruneBlocks(2)
+	require.NoError(t, err)
+	require.NoError(t, stateStore.PruneStates(2))
+	_, err = stateStore.LoadConsensusParams(1)
+	require.Error(t, err)
+	params2, err := stateStore.LoadConsensusParams(2)
+	require.NoError(t, err)
+	require.True(t, params2.Version.SegregatedWitnessEnabled())
+
+	var logBuf bytes.Buffer
+	logger, err := log.NewLogger(log.LogLevelDebug, &logBuf)
+	require.NoError(t, err)
+
+	readErr := errors.New("corrupt activation record")
+	env := newActivationRPCEnv(t, activationErrStore{Store: stateStore, activationErr: readErr}, blockStore, sink)
+	env.Logger = logger
+
+	// Retained height 2 keeps stored witnesses visible via exact v3 params.
+	assertTxWitness(t, env, env2, false, w2, false)
+	assert.Contains(t, logBuf.String(), `"level":"warn"`)
+	assert.Contains(t, logBuf.String(), readErr.Error())
+
+	h2 := coretypes.Int64(2)
+	blk2, err := env.Block(t.Context(), &coretypes.RequestBlockInfo{Height: &h2})
+	require.NoError(t, err)
+	require.NotNil(t, blk2.Block)
+	assert.NotNil(t, blk2.Block.WitnessPartSetHeader)
+
+	bw2, err := env.BlockWitness(t.Context(), &coretypes.RequestBlockInfo{Height: &h2})
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), bw2.Height)
+	assert.Equal(t, types.WitnessData{w2}.Encode(), bw2.Sidecar)
+
+	status, err := env.Status(t.Context())
+	require.NoError(t, err)
+	assert.Equal(t, int64(2), status.SyncInfo.LatestBlockHeight)
+	assert.Equal(t, int64(2), status.SyncInfo.WitnessBase)
+	assert.Equal(t, int64(2), status.SyncInfo.ValidatedBase)
+
+	// Pruned height 1 is never inferred from the later v3 tip and logs the read error at error level.
+	logBuf.Reset()
+	assertTxWitness(t, env, preTx1, false, nil, false)
+	assert.Contains(t, logBuf.String(), `"level":"error"`)
+	assert.Contains(t, logBuf.String(), readErr.Error())
 }
