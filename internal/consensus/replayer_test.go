@@ -502,3 +502,198 @@ func TestBlockReplayerReplayAcrossSameQuorumValsetShrink(t *testing.T) {
 	assert.Equal(t, final.LastAppHash, tmbytes.HexBytes(got))
 	assert.Equal(t, chainSize, replayer.nBlocks)
 }
+
+// Any non-nil InitChain consensus_params (including an explicit empty object)
+// whose resulting consensus version is 3 must set validator.threshold
+// explicitly (0 for quorum default, positive for an override) and cannot
+// inherit the genesis threshold when the validator group or field is omitted,
+// including when genesis is already at version 3. Leaving InitChain
+// consensus_params nil retains the threshold from a valid version 3 genesis.
+func TestBlockReplayerInitChainVersion3ValidatorThreshold(t *testing.T) {
+	ctx := t.Context()
+	const v2 = int32(tmproto.VersionParams_CONSENSUS_VERSION_2)
+	const v3 = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+	tmtypes.SetMaxConsensusVersionForTesting(t, v3)
+
+	ptr := func(v uint64) *uint64 { return &v }
+	pbThreshold := func(v uint64) *tmproto.ValidatorParams_VotingPowerThreshold {
+		return &tmproto.ValidatorParams_VotingPowerThreshold{VotingPowerThreshold: v}
+	}
+	pbV3 := &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_CONSENSUS_VERSION_3}
+	keys := []string{tmtypes.ABCIPubKeyTypeBLS12381}
+
+	for _, tc := range []struct {
+		name             string
+		genesisVersion   int32
+		genesisThreshold *uint64
+		initChainParams  *tmproto.ConsensusParams
+		wantParam        *uint64
+		wantVals         uint64
+		wantErr          string
+	}{
+		{
+			name:             "v2 genesis activating v3 without validator group cannot inherit",
+			genesisVersion:   v2,
+			genesisThreshold: ptr(200),
+			initChainParams:  &tmproto.ConsensusParams{Version: pbV3},
+			wantErr:          "validator.threshold",
+		},
+		{
+			name:             "v2 genesis activating v3 without threshold field cannot inherit",
+			genesisVersion:   v2,
+			genesisThreshold: ptr(200),
+			initChainParams: &tmproto.ConsensusParams{
+				Version:   pbV3,
+				Validator: &tmproto.ValidatorParams{PubKeyTypes: keys},
+			},
+			wantErr: "validator.threshold",
+		},
+		{
+			name:             "v2 genesis activating v3 with explicit 0 resets override to quorum default",
+			genesisVersion:   v2,
+			genesisThreshold: ptr(200),
+			initChainParams: &tmproto.ConsensusParams{
+				Version: pbV3,
+				Validator: &tmproto.ValidatorParams{
+					PubKeyTypes:           keys,
+					XVotingPowerThreshold: pbThreshold(0),
+				},
+			},
+			wantParam: ptr(0),
+			wantVals:  0,
+		},
+		{
+			name:             "v2 genesis activating v3 with explicit positive override",
+			genesisVersion:   v2,
+			genesisThreshold: nil,
+			initChainParams: &tmproto.ConsensusParams{
+				Version: pbV3,
+				Validator: &tmproto.ValidatorParams{
+					PubKeyTypes:           keys,
+					XVotingPowerThreshold: pbThreshold(150),
+				},
+			},
+			wantParam: ptr(150),
+			wantVals:  150,
+		},
+		{
+			name:             "v3 genesis with nil InitChain params keeps genesis threshold 0",
+			genesisVersion:   v3,
+			genesisThreshold: ptr(0),
+			initChainParams:  nil,
+			wantParam:        ptr(0),
+			wantVals:         0,
+		},
+		{
+			name:             "v3 genesis with nil InitChain params keeps positive genesis threshold",
+			genesisVersion:   v3,
+			genesisThreshold: ptr(200),
+			initChainParams:  nil,
+			wantParam:        ptr(200),
+			wantVals:         200,
+		},
+		{
+			name:             "v3 genesis with explicit empty InitChain params object cannot inherit 0",
+			genesisVersion:   v3,
+			genesisThreshold: ptr(0),
+			initChainParams:  &tmproto.ConsensusParams{},
+			wantErr:          "validator.threshold",
+		},
+		{
+			name:             "v3 genesis with explicit empty InitChain params object cannot inherit positive threshold",
+			genesisVersion:   v3,
+			genesisThreshold: ptr(200),
+			initChainParams:  &tmproto.ConsensusParams{},
+			wantErr:          "validator.threshold",
+		},
+		{
+			name:             "v3 genesis with partial InitChain update omitting validator group cannot inherit",
+			genesisVersion:   v3,
+			genesisThreshold: ptr(200),
+			initChainParams:  &tmproto.ConsensusParams{Abci: &tmproto.ABCIParams{RecheckTx: false}},
+			wantErr:          "validator.threshold",
+		},
+		{
+			name:             "v3 genesis with partial InitChain update omitting threshold field cannot inherit",
+			genesisVersion:   v3,
+			genesisThreshold: ptr(200),
+			initChainParams:  &tmproto.ConsensusParams{Validator: &tmproto.ValidatorParams{PubKeyTypes: keys}},
+			wantErr:          "validator.threshold",
+		},
+		{
+			name:             "v3 genesis with InitChain update setting explicit 0 resets override to quorum default",
+			genesisVersion:   v3,
+			genesisThreshold: ptr(200),
+			initChainParams: &tmproto.ConsensusParams{
+				Abci: &tmproto.ABCIParams{RecheckTx: true},
+				Validator: &tmproto.ValidatorParams{
+					PubKeyTypes:           keys,
+					XVotingPowerThreshold: pbThreshold(0),
+				},
+			},
+			wantParam: ptr(0),
+			wantVals:  0,
+		},
+		{
+			name:             "v3 genesis with InitChain update setting explicit positive override",
+			genesisVersion:   v3,
+			genesisThreshold: ptr(200),
+			initChainParams: &tmproto.ConsensusParams{
+				Validator: &tmproto.ValidatorParams{
+					PubKeyTypes:           keys,
+					XVotingPowerThreshold: pbThreshold(150),
+				},
+			},
+			wantParam: ptr(150),
+			wantVals:  150,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			logger := log.NewNopLogger()
+			eventBus := eventbus.NewDefault(logger)
+			require.NoError(t, eventBus.Start(ctx))
+
+			genesisAppHash := bytes.Repeat([]byte{1}, crypto.DefaultAppHashSize)
+			app := mocks.NewApplication(t)
+			defer app.AssertExpectations(t)
+			app.On("InitChain", mock.Anything, mock.Anything).Return(&abci.ResponseInitChain{
+				AppHash:         genesisAppHash,
+				ConsensusParams: tc.initChainParams,
+			}, nil)
+
+			proxyApp := proxy.New(abciclient.NewLocalClient(logger, app), logger, proxy.NopMetrics())
+
+			params := tmtypes.DefaultConsensusParams()
+			params.Version.ConsensusVersion = tc.genesisVersion
+			params.Validator.VotingPowerThreshold = tc.genesisThreshold
+			params.Timeout.ProposerHeartbeat = time.Second
+			params.Timeout.ProposerSilence = 5 * time.Second
+
+			genDoc, _ := factory.RandGenesisDoc(5, params)
+			smState, err := sm.MakeGenesisState(genDoc)
+			require.NoError(t, err)
+
+			stateStore := sm.NewStore(dbm.NewMemDB())
+			blockStore := store.NewBlockStore(dbm.NewMemDB())
+			proposerProTxHash := smState.GetProposerFromState(1, 0).ProTxHash
+			replayer := newBlockReplayer(stateStore, blockStore, genDoc, eventBus, proxyApp, proposerProTxHash)
+
+			_, err = replayer.Replay(ctx, smState, bytes.Clone(genesisAppHash), 0)
+			if tc.wantErr != "" {
+				assert.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+
+			loaded, err := stateStore.Load()
+			require.NoError(t, err)
+			assert.Equal(t, v3, loaded.ConsensusParams.Version.ConsensusVersion)
+			assert.Equal(t, tc.wantParam, loaded.ConsensusParams.Validator.VotingPowerThreshold)
+			assert.Equal(t, tc.wantVals, loaded.Validators.VotingPowerThreshold)
+
+			storedParams, err := stateStore.LoadConsensusParams(1)
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantParam, storedParams.Validator.VotingPowerThreshold)
+		})
+	}
+}

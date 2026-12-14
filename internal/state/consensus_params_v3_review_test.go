@@ -35,31 +35,37 @@ func TestConsensusVersionSoleZeroVersionGroupIsDecrease(t *testing.T) {
 	}
 }
 
-// With FULL params (version 3) and no threshold parameter, a membership change
-// derives the live threshold from the params (the quorum default), on both the
-// same-quorum and the new-quorum path. Below version 3 the same-quorum path
-// keeps the copied threshold, as history was built.
+// With FULL params (version 3), validator.threshold must be set explicitly:
+// nil is rejected even with no parameter update, while explicit 0 derives the
+// live threshold from the quorum default on both the same-quorum and the
+// new-quorum path. Below version 3, nil is still allowed and the same-quorum
+// path keeps the copied threshold, as history was built.
 func TestVotingPowerThresholdDerivedOnMembershipChange(t *testing.T) {
 	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	const stale uint64 = 150
+	ptr := func(v uint64) *uint64 { return &v }
 	otherQuorum := crypto.QuorumHash(tmbytes.MustHexDecode(
 		"AABBCCDDEEFF00112233445566778899AABBCCDDEEFF00112233445566778899"))
 
 	for _, tc := range []struct {
-		name      string
-		version   int32
-		newQuorum bool
-		want      uint64
+		name            string
+		version         int32
+		paramsThreshold *uint64
+		newQuorum       bool
+		want            uint64
+		wantErr         string
 	}{
-		{"version 3, same quorum", 3, false, 0},
-		{"version 3, new quorum", 3, true, 0},
-		{"version 2, same quorum keeps the copy", 2, false, stale},
-		{"version 2, new quorum", 2, true, 0},
+		{"version 3, explicit 0, same quorum", 3, ptr(0), false, 0, ""},
+		{"version 3, explicit 0, new quorum", 3, ptr(0), true, 0, ""},
+		{"version 3, nil threshold rejected on same quorum", 3, nil, false, 0, "validator.threshold"},
+		{"version 3, nil threshold rejected on new quorum", 3, nil, true, 0, "validator.threshold"},
+		{"version 2, nil, same quorum keeps the copy", 2, nil, false, stale, ""},
+		{"version 2, nil, new quorum", 2, nil, true, 0, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			params := *types.DefaultConsensusParams()
 			params.Version.ConsensusVersion = tc.version
-			params.Validator.VotingPowerThreshold = nil
+			params.Validator.VotingPowerThreshold = tc.paramsThreshold
 			vals, _ := factory.MockValidatorSet()
 			vals.VotingPowerThreshold = stale
 			vsu := vals.ABCIEquivalentValidatorUpdates()
@@ -72,9 +78,13 @@ func TestVotingPowerThresholdDerivedOnMembershipChange(t *testing.T) {
 				Source:             ProcessProposalSource,
 				ValidatorSetUpdate: vsu,
 			}, base)
+			if tc.wantErr != "" {
+				assert.ErrorContains(t, err, tc.wantErr)
+				return
+			}
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, candidate.NextValidators.VotingPowerThreshold)
-			assert.Nil(t, candidate.NextConsensusParams.Validator.VotingPowerThreshold)
+			assert.Equal(t, tc.paramsThreshold, candidate.NextConsensusParams.Validator.VotingPowerThreshold)
 			assert.Equal(t, stale, base.Validators.VotingPowerThreshold, "the base validator set is not modified")
 		})
 	}

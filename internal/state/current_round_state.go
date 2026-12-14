@@ -158,6 +158,16 @@ func (candidate *CurrentRoundState) populateChainlock() error {
 func (candidate *CurrentRoundState) populateConsensusParams() error {
 	updates := candidate.Params.ConsensusParamUpdates
 	if updates == nil || updates.Equal(&tmtypes.ConsensusParams{}) {
+		if err := candidate.Base.ConsensusParams.ValidateVotingPowerThreshold(); err != nil {
+			return fmt.Errorf("error validating consensus params: %w", err)
+		}
+		if updates != nil && candidate.Params.Source == InitChainSource &&
+			candidate.Base.ConsensusParams.Version.FullCommitmentEnabled() {
+			return fmt.Errorf(
+				"error updating consensus params: validator.threshold must be set in InitChain consensus_params at consensus version %d",
+				candidate.Base.ConsensusParams.Version.ConsensusVersion,
+			)
+		}
 		candidate.NextConsensusParams = candidate.Base.ConsensusParams
 		candidate.LastHeightConsensusParamsChanged = candidate.Base.LastHeightConsensusParamsChanged
 		return nil
@@ -173,6 +183,12 @@ func (candidate *CurrentRoundState) populateConsensusParams() error {
 	err := nextParams.ValidateConsensusParams()
 	if err == nil {
 		err = current.ValidateUpdate(nextParams)
+	}
+	if err == nil && candidate.Params.Source == InitChainSource &&
+		nextParams.Version.FullCommitmentEnabled() &&
+		!hasExplicitVotingPowerThreshold(updates) {
+		err = fmt.Errorf("validator.threshold must be set in InitChain consensus_params at consensus version %d",
+			nextParams.Version.ConsensusVersion)
 	}
 	if err != nil {
 		return fmt.Errorf("error updating consensus params: %w", err)
@@ -191,6 +207,14 @@ func (candidate *CurrentRoundState) populateConsensusParams() error {
 	return nil
 }
 
+func hasExplicitVotingPowerThreshold(updates *tmtypes.ConsensusParams) bool {
+	if updates == nil || updates.Validator == nil {
+		return false
+	}
+	n, ok := updates.Validator.XVotingPowerThreshold.(*tmtypes.ValidatorParams_VotingPowerThreshold)
+	return ok && n != nil
+}
+
 // populateValsetUpdates calculates and populates Validators and LastHeightValidatorsChanged
 // CONTRACT: candidate.ConsensusParams were already populated
 func (candidate *CurrentRoundState) populateValsetUpdates() error {
@@ -199,13 +223,7 @@ func (candidate *CurrentRoundState) populateValsetUpdates() error {
 
 	base := candidate.Base
 
-	valParams := candidate.NextConsensusParams.Validator
-	// FULL params decide the live threshold even when unset, so a threshold left
-	// over from legacy params cannot outlive them.
-	if candidate.NextConsensusParams.Version.FullCommitmentEnabled() && valParams.VotingPowerThreshold == nil {
-		valParams.VotingPowerThreshold = new(uint64)
-	}
-	newValSet, err := valsetUpdate(update, base.Validators, valParams)
+	newValSet, err := valsetUpdate(update, base.Validators, candidate.NextConsensusParams.Validator)
 	if err != nil {
 		return fmt.Errorf("validator set updates: %w", err)
 	}

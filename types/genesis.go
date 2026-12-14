@@ -214,13 +214,18 @@ func (genDoc *GenesisDoc) ValidateAndComplete() error {
 	}
 	genDoc.ConsensusParams.Complete()
 
-	// A genesis at consensus version 3 or later names the liveness pair, so
-	// InitChain carries every duration. Checked before the version range, so the
-	// rule stays testable while this binary rejects version 3.
+	// A genesis at consensus version 3 or later names the liveness pair and the
+	// voting threshold explicitly, so InitChain carries every duration and
+	// threshold setting. Checked before the version range, so the rules stay
+	// testable while this binary rejects version 3.
 	cp := genDoc.ConsensusParams
 	if cp.Version.ConsensusVersion >= int32(tmproto.VersionParams_CONSENSUS_VERSION_3) &&
 		(cp.Timeout.ProposerHeartbeat == 0 || cp.Timeout.ProposerSilence == 0) {
 		return fmt.Errorf("a genesis at consensus version %d must set proposer_heartbeat and proposer_silence",
+			cp.Version.ConsensusVersion)
+	}
+	if cp.Version.FullCommitmentEnabled() && cp.Validator.VotingPowerThreshold == nil {
+		return fmt.Errorf("a genesis at consensus version %d must set validator.threshold",
 			cp.Version.ConsensusVersion)
 	}
 

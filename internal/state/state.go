@@ -267,6 +267,9 @@ func stateFromProto(pb *tmstate.State, decodeValidatorSet func(*tmproto.Validato
 	if err := state.ConsensusParams.Version.ValidateSupported(); err != nil {
 		return nil, err
 	}
+	if err := state.ConsensusParams.ValidateVotingPowerThreshold(); err != nil {
+		return nil, err
+	}
 	state.LastHeightConsensusParamsChanged = pb.LastHeightConsensusParamsChanged
 	state.LastResultsHash = pb.LastResultsHash
 	state.LastAppHash = pb.AppHash

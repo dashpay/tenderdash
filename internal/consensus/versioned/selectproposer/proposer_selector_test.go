@@ -24,6 +24,10 @@ func TestNewProposerSelectorCoversValidatedVersions(t *testing.T) {
 		t.Run(strconv.Itoa(int(v)), func(t *testing.T) {
 			cp := *types.DefaultConsensusParams()
 			cp.Version.ConsensusVersion = v
+			if cp.Version.FullCommitmentEnabled() {
+				var zero uint64
+				cp.Validator.VotingPowerThreshold = &zero
+			}
 			validErr := cp.ValidateConsensusParams()
 			_, selErr := selectproposer.NewProposerSelector(cp, vset.Copy(), 1, 0, nil, nil)
 			if v < 0 || v > maxVersion {

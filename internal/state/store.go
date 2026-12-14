@@ -254,6 +254,9 @@ func (store dbStore) Bootstrap(state State) error {
 	if err := state.ConsensusParams.Version.ValidateSupported(); err != nil {
 		return err
 	}
+	if err := state.ConsensusParams.ValidateVotingPowerThreshold(); err != nil {
+		return err
+	}
 	height := state.LastBlockHeight + 1
 	if height == 1 {
 		height = state.InitialHeight
@@ -766,6 +769,9 @@ func (store dbStore) LoadConsensusParams(height int64) (types.ConsensusParams, e
 
 	params := types.ConsensusParamsFromProto(paramsInfo.ConsensusParams)
 	if err := params.Version.ValidateSupported(); err != nil {
+		return empty, err
+	}
+	if err := params.ValidateVotingPowerThreshold(); err != nil {
 		return empty, err
 	}
 	return params, nil
