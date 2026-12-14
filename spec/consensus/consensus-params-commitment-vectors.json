@@ -964,6 +964,47 @@
       },
       "encoding": "0803108080c00a18ffffffffffffffffff0120a08d06288080f89492a527308080403a08626c7331323338313a004880f085da2c50c0e0e6f0015880bcc1960b6080cab5ee01688094ebdc037080cab5ee017801800180a8d6b907880180c8afa025",
       "hash": "256c3ef48d2b7a90b6d8e060bdf5418d90438fe472657a8eecaf9d8746b323a9"
+    },
+    {
+      "name": "propose_delta and vote_delta positive",
+      "params": {
+        "block": {
+          "max_bytes": "22020096",
+          "max_gas": "-1",
+          "max_witness_bytes": "0",
+          "witness_retention": "0"
+        },
+        "evidence": {
+          "max_age_num_blocks": "100000",
+          "max_age_duration": "172800000000000",
+          "max_bytes": "1048576"
+        },
+        "validator": {
+          "pub_key_types": [
+            "bls12381"
+          ]
+        },
+        "version": {
+          "consensus": "3"
+        },
+        "synchrony": {
+          "precision": "505000000",
+          "message_delay": "12000000000"
+        },
+        "timeout": {
+          "propose": "3000000000",
+          "propose_delta": "250000000",
+          "vote": "1000000000",
+          "vote_delta": "750000000",
+          "proposer_heartbeat": "0",
+          "proposer_silence": "0"
+        },
+        "abci": {
+          "recheck_tx": true
+        }
+      },
+      "encoding": "0803108080c00a18ffffffffffffffffff0120a08d06288080f89492a527308080403a08626c7331323338314880f085da2c50c0e0e6f0015880bcc1960b6080e59a77688094ebdc037080afd0e502780180018094ebdc03880180e497d012",
+      "hash": "3c4e89f3e3b8a86348e4fe14951877a3605761f3e3d0c8b115ce44a3fb15645b"
     }
   ],
   "invalid": [
