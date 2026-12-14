@@ -461,6 +461,82 @@ func TestFromProto(t *testing.T) {
 	}
 }
 
+func TestValidatorParamsFromProto(t *testing.T) {
+	ptr := func(v uint64) *uint64 { return &v }
+	keys := []string{ABCIPubKeyTypeEd25519}
+
+	for _, tc := range []struct {
+		name          string
+		pb            *tmproto.ValidatorParams
+		wantKeys      []string
+		wantThreshold *uint64
+	}{
+		{
+			name:          "nil proto",
+			pb:            nil,
+			wantKeys:      []string{},
+			wantThreshold: nil,
+		},
+		{
+			name:          "absent threshold",
+			pb:            &tmproto.ValidatorParams{PubKeyTypes: keys},
+			wantKeys:      keys,
+			wantThreshold: nil,
+		},
+		{
+			name: "typed-nil threshold",
+			pb: &tmproto.ValidatorParams{
+				PubKeyTypes:           keys,
+				XVotingPowerThreshold: (*tmproto.ValidatorParams_VotingPowerThreshold)(nil),
+			},
+			wantKeys:      keys,
+			wantThreshold: nil,
+		},
+		{
+			name: "explicit zero threshold",
+			pb: &tmproto.ValidatorParams{
+				PubKeyTypes:           keys,
+				XVotingPowerThreshold: &tmproto.ValidatorParams_VotingPowerThreshold{VotingPowerThreshold: 0},
+			},
+			wantKeys:      keys,
+			wantThreshold: ptr(0),
+		},
+		{
+			name: "positive threshold",
+			pb: &tmproto.ValidatorParams{
+				PubKeyTypes:           keys,
+				XVotingPowerThreshold: &tmproto.ValidatorParams_VotingPowerThreshold{VotingPowerThreshold: 150},
+			},
+			wantKeys:      keys,
+			wantThreshold: ptr(150),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got ValidatorParams
+			require.NotPanics(t, func() {
+				got = ValidatorParamsFromProto(tc.pb)
+			})
+			assert.Equal(t, tc.wantKeys, got.PubKeyTypes)
+			assert.Equal(t, tc.wantThreshold, got.VotingPowerThreshold)
+		})
+	}
+
+	t.Run("copies threshold scalar and pubkey types", func(t *testing.T) {
+		wrapper := &tmproto.ValidatorParams_VotingPowerThreshold{VotingPowerThreshold: 150}
+		pb := &tmproto.ValidatorParams{
+			PubKeyTypes:           []string{ABCIPubKeyTypeEd25519},
+			XVotingPowerThreshold: wrapper,
+		}
+		got := ValidatorParamsFromProto(pb)
+		wrapper.VotingPowerThreshold = 999
+		pb.PubKeyTypes[0] = ABCIPubKeyTypeBLS12381
+
+		require.NotNil(t, got.VotingPowerThreshold)
+		assert.Equal(t, uint64(150), *got.VotingPowerThreshold)
+		assert.Equal(t, []string{ABCIPubKeyTypeEd25519}, got.PubKeyTypes)
+	})
+}
+
 func durationPtr(t time.Duration) *time.Duration {
 	return &t
 }
@@ -1104,6 +1180,11 @@ func TestConsensusParamsUpdateVotingPowerThreshold(t *testing.T) {
 	}{
 		{"below 3, absent clears", 2, ptr(200),
 			&tmproto.ConsensusParams{Validator: &tmproto.ValidatorParams{PubKeyTypes: keys}}, nil, true},
+		{"below 3, typed-nil clears", 2, ptr(200),
+			&tmproto.ConsensusParams{Validator: &tmproto.ValidatorParams{
+				PubKeyTypes:           keys,
+				XVotingPowerThreshold: (*tmproto.ValidatorParams_VotingPowerThreshold)(nil),
+			}}, nil, true},
 		{"below 3, 0 sets 0", 2, ptr(200),
 			&tmproto.ConsensusParams{Validator: &tmproto.ValidatorParams{PubKeyTypes: keys, XVotingPowerThreshold: threshold(0)}}, ptr(0), true},
 		{"below 3, positive replaces", 2, ptr(200),
@@ -1116,6 +1197,11 @@ func TestConsensusParamsUpdateVotingPowerThreshold(t *testing.T) {
 			&tmproto.ConsensusParams{Version: v3}, nil, false},
 		{"activating, absent threshold cannot inherit", 2, ptr(200),
 			&tmproto.ConsensusParams{Version: v3, Validator: &tmproto.ValidatorParams{PubKeyTypes: keys}}, nil, false},
+		{"activating, typed-nil threshold cannot inherit", 2, ptr(200),
+			&tmproto.ConsensusParams{Version: v3, Validator: &tmproto.ValidatorParams{
+				PubKeyTypes:           keys,
+				XVotingPowerThreshold: (*tmproto.ValidatorParams_VotingPowerThreshold)(nil),
+			}}, nil, false},
 		{"activating from nil, missing validator group rejected", 2, nil,
 			&tmproto.ConsensusParams{Version: v3}, nil, false},
 		{"activating, 0 sets quorum default", 2, ptr(200),
@@ -1124,6 +1210,11 @@ func TestConsensusParamsUpdateVotingPowerThreshold(t *testing.T) {
 			&tmproto.ConsensusParams{Version: v3, Validator: &tmproto.ValidatorParams{PubKeyTypes: keys, XVotingPowerThreshold: threshold(150)}}, ptr(150), true},
 		{"from 3, absent keeps override", 3, ptr(200),
 			&tmproto.ConsensusParams{Validator: &tmproto.ValidatorParams{PubKeyTypes: keys}}, ptr(200), true},
+		{"from 3, typed-nil keeps override", 3, ptr(200),
+			&tmproto.ConsensusParams{Validator: &tmproto.ValidatorParams{
+				PubKeyTypes:           keys,
+				XVotingPowerThreshold: (*tmproto.ValidatorParams_VotingPowerThreshold)(nil),
+			}}, ptr(200), true},
 		{"from 3, absent keeps 0", 3, ptr(0),
 			&tmproto.ConsensusParams{Validator: &tmproto.ValidatorParams{PubKeyTypes: keys}}, ptr(0), true},
 		{"from 3, 0 clears", 3, ptr(200),

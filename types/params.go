@@ -398,15 +398,15 @@ func (val *ValidatorParams) ToProto() *tmproto.ValidatorParams {
 }
 
 // ValidatorParamsFromProto returns a ValidatorParams from a protobuf representation.
-// If pbValParams is nil, it returns a ValidatorParams with empty PubKeyTypes and 0 VotingPowerThreshold.
+// If pbValParams is nil, it returns a ValidatorParams with empty PubKeyTypes and nil VotingPowerThreshold.
 func ValidatorParamsFromProto(pbValParams *tmproto.ValidatorParams) ValidatorParams {
 	var params = ValidatorParams{
 		PubKeyTypes: []string{},
 	}
 
 	if pbValParams != nil {
-		if pbValParams.XVotingPowerThreshold != nil {
-			val := pbValParams.GetVotingPowerThreshold()
+		if n, ok := pbValParams.XVotingPowerThreshold.(*tmproto.ValidatorParams_VotingPowerThreshold); ok && n != nil {
+			val := n.VotingPowerThreshold
 			params.VotingPowerThreshold = &val
 		}
 		// Copy Validator.PubkeyTypes, and set result's value to the copy.
