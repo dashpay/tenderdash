@@ -93,16 +93,19 @@ func TestReplayAfterQuorumMetadataChange(t *testing.T) {
 	stateStore, blockStore := f.node.stateStore, f.node.blockStore
 	curState := f.node.GetStateData().state.Copy()
 	oldQuorumHash := curState.Validators.QuorumHash.Copy()
-	newQuorumHash := crypto.QuorumHash(crypto.Checksum([]byte("rotated-quorum-hash")))
-	require.NotEqual(t, oldQuorumHash, newQuorumHash)
+	height2QuorumHash := crypto.QuorumHash(crypto.Checksum([]byte("rotated-quorum-hash")))
+	height3QuorumHash := crypto.QuorumHash(crypto.Checksum([]byte("rotated-quorum-hash-3")))
+	require.NotEqual(t, oldQuorumHash, height2QuorumHash)
+	require.NotEqual(t, oldQuorumHash, height3QuorumHash)
+	require.NotEqual(t, height2QuorumHash, height3QuorumHash)
 
 	appHashes := map[int64][]byte{1: crypto.Checksum([]byte("app-hash-1")), 2: crypto.Checksum([]byte("app-hash-2"))}
-	app := &quorumMetadataApp{
-		appHashes: appHashes,
-		updateAt1: &abci.ValidatorSetUpdate{
-			QuorumHash: newQuorumHash, ThresholdPublicKey: cryptoenc.MustPubKeyToProto(curState.Validators.ThresholdPublicKey),
-		},
+	thresholdPubKey := cryptoenc.MustPubKeyToProto(curState.Validators.ThresholdPublicKey)
+	updates := map[int64]*abci.ValidatorSetUpdate{
+		1: {QuorumHash: height2QuorumHash, ThresholdPublicKey: thresholdPubKey},
+		2: {QuorumHash: height3QuorumHash, ThresholdPublicKey: thresholdPubKey},
 	}
+	app := &quorumMetadataApp{appHashes: appHashes, updates: updates}
 	client := abciclient.NewLocalClient(log.NewNopLogger(), app)
 	replayer := newBlockReplayer(stateStore, blockStore, nil, f.node.eventBus, client, f.node.privValidator.ProTxHash)
 
@@ -128,46 +131,51 @@ func TestReplayAfterQuorumMetadataChange(t *testing.T) {
 		mpv := pv.(*types.MockPV)
 		pk, err := mpv.GetPrivateKey(ctx, oldQuorumHash)
 		require.NoError(t, err)
-		mpv.UpdatePrivateKey(ctx, pk, newQuorumHash, curState.Validators.ThresholdPublicKey, 2)
+		mpv.UpdatePrivateKey(ctx, pk, height2QuorumHash, curState.Validators.ThresholdPublicKey, 2)
 	}
 	block2, _ := commitBlock(2, commit1)
 
 	reloaded, err := stateStore.Load()
 	require.NoError(t, err)
-	require.Equal(t, int64(2), reloaded.LastHeightValidatorsChanged)
-	storedAtNext, err := stateStore.LoadValidators(2, blockStore)
+	require.Equal(t, int64(3), reloaded.LastHeightValidatorsChanged)
+	require.Equal(t, height3QuorumHash, reloaded.Validators.QuorumHash)
+	storedAtHeight2, err := stateStore.LoadValidators(2, blockStore)
 	require.NoError(t, err)
-	require.Equal(t, newQuorumHash, storedAtNext.QuorumHash)
-	require.True(t, curState.Validators.ThresholdPublicKey.Equals(storedAtNext.ThresholdPublicKey))
-	require.Equal(t, block2.ValidatorsHash, storedAtNext.Hash())
+	require.Equal(t, height2QuorumHash, storedAtHeight2.QuorumHash)
+	require.True(t, curState.Validators.ThresholdPublicKey.Equals(storedAtHeight2.ThresholdPublicKey))
+	require.Equal(t, block2.ValidatorsHash, storedAtHeight2.Hash())
 
 	app.processQuorum, app.finalizeQuorum = nil, nil
 	appHash, err := replayer.Replay(ctx, reloaded, appHashes[1], 1)
 	require.NoError(t, err)
 	require.Equal(t, appHashes[2], appHash)
 	require.Equal(t, 1, replayer.nBlocks)
-	require.EqualValues(t, newQuorumHash, app.processQuorum)
-	require.EqualValues(t, newQuorumHash, app.finalizeQuorum)
+	require.EqualValues(t, height2QuorumHash, app.processQuorum)
+	require.EqualValues(t, height2QuorumHash, app.finalizeQuorum)
 }
 
 type quorumMetadataApp struct {
 	abci.BaseApplication
 	appHashes                     map[int64][]byte
-	updateAt1                     *abci.ValidatorSetUpdate
+	updates                       map[int64]*abci.ValidatorSetUpdate
 	processQuorum, finalizeQuorum []byte
 }
 
 func (a *quorumMetadataApp) PrepareProposal(_ context.Context, req *abci.RequestPrepareProposal) (*abci.ResponsePrepareProposal, error) {
-	resp := &abci.ResponsePrepareProposal{AppHash: a.appHashes[req.Height], AppVersion: req.ProposedAppVersion}
-	if req.Height == 1 {
-		resp.ValidatorSetUpdate = a.updateAt1
-	}
-	return resp, nil
+	return &abci.ResponsePrepareProposal{
+		AppHash:            a.appHashes[req.Height],
+		AppVersion:         req.ProposedAppVersion,
+		ValidatorSetUpdate: a.updates[req.Height],
+	}, nil
 }
 
 func (a *quorumMetadataApp) ProcessProposal(_ context.Context, req *abci.RequestProcessProposal) (*abci.ResponseProcessProposal, error) {
 	a.processQuorum = bytes.Clone(req.QuorumHash)
-	return &abci.ResponseProcessProposal{Status: abci.ResponseProcessProposal_ACCEPT, AppHash: a.appHashes[req.Height]}, nil
+	return &abci.ResponseProcessProposal{
+		Status:             abci.ResponseProcessProposal_ACCEPT,
+		AppHash:            a.appHashes[req.Height],
+		ValidatorSetUpdate: a.updates[req.Height],
+	}, nil
 }
 
 func (a *quorumMetadataApp) FinalizeBlock(_ context.Context, req *abci.RequestFinalizeBlock) (*abci.ResponseFinalizeBlock, error) {
