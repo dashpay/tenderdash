@@ -758,7 +758,13 @@ func TestSynchronizerRejectsAnAnchorWithAnotherPartSetHeaderAtItsHeight(t *testi
 	require.Equal(t, []int64{anchorHeight}, pool.witnessHeights(), "the anchor block's sidecar is requested")
 
 	wb := r.blocks[anchorHeight-1]
-	pool.addWitness(WitnessResponse{PeerID: "witness peer", Height: anchorHeight, Witness: wb.sidecar})
+	reqID, _ := pool.reserveWitnessRequest(anchorHeight, "witness peer", nil)
+	require.True(t, pool.addWitness(WitnessResponse{
+		PeerID:    "witness peer",
+		Height:    anchorHeight,
+		Witness:   wb.sidecar,
+		requestID: reqID,
+	}))
 	require.NoError(t, pool.applyPending(ctx, ctx))
 	require.Equal(t, int64(anchorHeight), bs.Height())
 	require.Equal(t, types.WitnessStatusValidated, bs.LoadWitnessStatus(anchorHeight))
@@ -791,9 +797,18 @@ func (r anchoredRange) applyAllWithWitnesses(ctx context.Context, t *testing.T, 
 			"block peer")
 		require.NoError(t, err)
 		require.NoError(t, pool.addBlock(*resp))
-		pool.addWitness(WitnessResponse{PeerID: "witness peer", Height: wb.block.Height, Witness: wb.sidecar})
+		reqID, _ := pool.reserveWitnessRequest(wb.block.Height, "witness peer", nil)
+		require.True(t, pool.addWitness(WitnessResponse{
+			PeerID:    "witness peer",
+			Height:    wb.block.Height,
+			Witness:   wb.sidecar,
+			requestID: reqID,
+		}))
 	}
 	require.NoError(t, pool.applyPending(ctx, ctx))
+	require.Equal(t, int64(len(r.blocks)), r.applier.State().LastBlockHeight)
+	height, _ := pool.GetStatus()
+	require.Equal(t, int64(len(r.blocks))+1, height)
 }
 
 // newMismatchedAnchorSync builds a synchronizer over an anchoredRange with a
