@@ -214,11 +214,30 @@ func (bs *BlockStore) ValidatedBase() (base int64, ok bool) {
 // lowest full block, or that block's height. Heights that hold only a signed
 // header count as gaps; SaveSignedHeader saves them only below the lowest full
 // block.
+//
+// If concurrent pruning or deletion moves the store base or the lowest full
+// block before the gap scan completes, the entire calculation is retried.
 func (bs *BlockStore) witnessBase(gapPrefix int64) (int64, bool) {
-	lowest := bs.lowestFullBlockHeight()
-	if lowest == 0 {
-		return 0, false
+	for {
+		lowest, storeBase := bs.lowestFullBlockHeight()
+		if lowest == 0 {
+			return 0, false
+		}
+		gapHeight, hasGap := bs.highestWitnessGap(gapPrefix, lowest)
+		if !bs.lowestFullBlockUnchanged(lowest, storeBase) {
+			continue
+		}
+		if hasGap {
+			return gapHeight + 1, true
+		}
+		return lowest, true
 	}
+}
+
+// highestWitnessGap returns the height of the highest gap of gapPrefix at or
+// above lowest. Closing the iterator before returning avoids retaining open
+// iterators across retries in witnessBase.
+func (bs *BlockStore) highestWitnessGap(gapPrefix, lowest int64) (int64, bool) {
 	iter, err := bs.db.ReverseIterator(witnessGapKey(gapPrefix, lowest), witnessGapKey(gapPrefix, 1<<63-1))
 	if err != nil {
 		panic(err)
@@ -229,38 +248,48 @@ func (bs *BlockStore) witnessBase(gapPrefix int64) (int64, bool) {
 		if _, err := orderedcode.Parse(string(iter.Key()), &prefix, &height); err != nil {
 			panic(fmt.Errorf("decode witness gap key %X: %w", iter.Key(), err))
 		}
-		return height + 1, true
+		return height, true
 	}
 	if err := iter.Error(); err != nil {
 		panic(err)
 	}
-	return lowest, true
+	return 0, false
 }
 
-// lowestFullBlockHeight returns the height of the lowest stored full block, or 0
-// if there is none. Signed headers lie below every full block (see
-// SaveSignedHeader) and pruning deletes from the bottom, so the heights from
-// Base to Height are signed headers or pruned, then full blocks: a binary
-// search finds the first full one in O(log n) reads.
+// lowestFullBlockUnchanged reports whether the store base and the lowest full
+// block height still match storeBase and lowest.
+func (bs *BlockStore) lowestFullBlockUnchanged(lowest, storeBase int64) bool {
+	if bs.Base() != storeBase || !bs.isFullBlock(lowest) {
+		return false
+	}
+	return lowest == storeBase || !bs.isFullBlock(lowest-1)
+}
+
+// lowestFullBlockHeight returns the height of the lowest stored full block and
+// the store base observed for that search, or 0, 0 if there is none. Signed
+// headers lie below every full block (see SaveSignedHeader) and pruning deletes
+// from the bottom, so the heights from Base to Height are signed headers or
+// pruned, then full blocks: a binary search finds the first full one in
+// O(log n) reads.
 //
 // A search that finds no full block up to Height either proves there is none,
 // or races a prune past that Height, which needs newer blocks: it is repeated
 // while Height moves, at most maxLowestFullBlockSearches times.
-func (bs *BlockStore) lowestFullBlockHeight() int64 {
+func (bs *BlockStore) lowestFullBlockHeight() (lowest, storeBase int64) {
 	for range maxLowestFullBlockSearches {
 		base, height := bs.Base(), bs.Height()
 		if base == 0 || height < base {
-			return 0
+			return 0, 0
 		}
 		n := height - base + 1
 		if i := sort.Search(int(n), func(i int) bool { return bs.isFullBlock(base + int64(i)) }); int64(i) < n {
-			return base + int64(i)
+			return base + int64(i), base
 		}
 		if bs.Height() == height {
-			return 0
+			return 0, 0
 		}
 	}
-	return 0
+	return 0, 0
 }
 
 // isFullBlock reports whether a full block, not only a signed header, is stored

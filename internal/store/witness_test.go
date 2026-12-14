@@ -6,6 +6,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/google/orderedcode"
 	"github.com/stretchr/testify/require"
 
 	dbm "github.com/dashpay/tenderdash/libs/db"
@@ -429,5 +430,128 @@ func TestWitnessBasesWhilePrunedPastTheSearch(t *testing.T) {
 		require.Nil(t, db.onProbe, "the search read no block meta")
 		require.True(t, ok, "base reported no full block while one is stored")
 		require.Equal(t, bs.Base(), base)
+	}
+}
+
+// gapScanHookDB runs onGapScan once, immediately before the first reverse
+// iteration over gapPrefix.
+type gapScanHookDB struct {
+	dbm.DB
+	gapPrefix int64
+	onGapScan func(startHeight int64)
+	gapScans  int
+}
+
+func (db *gapScanHookDB) ReverseIterator(start, end []byte) (dbm.Iterator, error) {
+	var prefix, height int64
+	if _, err := orderedcode.Parse(string(start), &prefix, &height); err == nil && prefix == db.gapPrefix {
+		db.gapScans++
+		if hook := db.onGapScan; hook != nil {
+			db.onGapScan = nil
+			hook(height)
+		}
+	}
+	return db.DB.ReverseIterator(start, end)
+}
+
+// TestWitnessBasesPrunedBeforeGapScan checks that pruning the lowest full block
+// and its gap after lowestFullBlockHeight finds it and immediately before the
+// gap scan forces a retry rather than returning the stale old lowest height.
+func TestWitnessBasesPrunedBeforeGapScan(t *testing.T) {
+	testCases := []struct {
+		name          string
+		signedHeaders int64
+		gapPrefix     int64
+		gapHeld       bool
+		query         func(*BlockStore) (int64, bool)
+		wantOldLowest int64
+		wantBefore    int64
+		pruneTo       int64
+		wantAfter     int64
+	}{
+		{
+			name:          "WitnessBase",
+			gapPrefix:     prefixWitnessNotHeld,
+			gapHeld:       false,
+			query:         (*BlockStore).WitnessBase,
+			wantOldLowest: 1,
+			wantBefore:    2,
+			pruneTo:       3,
+			wantAfter:     3,
+		},
+		{
+			name:          "ValidatedBase",
+			gapPrefix:     prefixWitnessNotValidated,
+			gapHeld:       true,
+			query:         (*BlockStore).ValidatedBase,
+			wantOldLowest: 1,
+			wantBefore:    2,
+			pruneTo:       3,
+			wantAfter:     3,
+		},
+		{
+			name:          "WitnessBaseWithSignedHeaders",
+			signedHeaders: 2,
+			gapPrefix:     prefixWitnessNotHeld,
+			gapHeld:       false,
+			query:         (*BlockStore).WitnessBase,
+			wantOldLowest: 3,
+			wantBefore:    4,
+			pruneTo:       5,
+			wantAfter:     5,
+		},
+		{
+			name:          "ValidatedBaseWithSignedHeaders",
+			signedHeaders: 2,
+			gapPrefix:     prefixWitnessNotValidated,
+			gapHeld:       true,
+			query:         (*BlockStore).ValidatedBase,
+			wantOldLowest: 3,
+			wantBefore:    4,
+			pruneTo:       5,
+			wantAfter:     5,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			db := &gapScanHookDB{DB: dbm.NewMemDB(), gapPrefix: tc.gapPrefix}
+			bs := NewBlockStore(db)
+			if tc.signedHeaders > 0 {
+				saveSignedHeaders(t, bs, 1, tc.signedHeaders)
+			}
+
+			// Place a real gap at the old lowest full block so returning it
+			// after pruning is stale relative to both before and after the prune.
+			gapBlock, gapParts, gapSeen, gapWitnessParts, _ := witnessBlock(t, tc.wantOldLowest)
+			if !tc.gapHeld {
+				gapWitnessParts = nil
+			}
+			require.NoError(t, bs.SaveBlockWithWitness(gapBlock, gapParts, gapSeen, gapWitnessParts, WitnessStatusOmitted))
+
+			for h := tc.wantOldLowest + 1; h <= tc.pruneTo+1; h++ {
+				block, parts, seen, witnessParts, _ := witnessBlock(t, h)
+				require.NoError(t, bs.SaveBlockWithWitness(block, parts, seen, witnessParts, WitnessStatusValidated))
+			}
+
+			before, ok := tc.query(bs)
+			require.True(t, ok)
+			require.Equal(t, tc.wantBefore, before)
+
+			db.gapScans = 0
+			var hookedHeight int64
+			db.onGapScan = func(startHeight int64) {
+				hookedHeight = startHeight
+				_, err := bs.PruneBlocks(tc.pruneTo)
+				require.NoError(t, err)
+			}
+
+			after, ok := tc.query(bs)
+			require.Nil(t, db.onGapScan, "gap scan hook did not fire")
+			require.Equal(t, tc.wantOldLowest, hookedHeight)
+			require.Equal(t, 2, db.gapScans)
+			require.True(t, ok)
+			require.Equal(t, tc.wantAfter, after)
+		})
 	}
 }
