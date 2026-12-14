@@ -860,9 +860,9 @@ func (txmp *TxMempool) evict(size int64, victims []*clist.CElement) bool {
 
 // installRefusal returns why wtx must not be inserted, or nil: it was
 // committed while it was checked; the mempool already holds it, in which case
-// wtx's senders are recorded on the held copy; or the consensus parameters in
-// force refuse the pair, which then leaves no trace in the cache. The caller
-// must hold txmp.mtx.
+// wtx's senders are recorded on the held copy; or the consensus parameters or
+// pre-check filter in force refuse the pair, which then leaves no trace in the
+// cache. The caller must hold txmp.mtx.
 func (txmp *TxMempool) installRefusal(wtx *WrappedTx) error {
 	key := wtx.tx.Key()
 	if height, ok := txmp.committed.Height(key); ok {
@@ -884,6 +884,14 @@ func (txmp *TxMempool) installRefusal(wtx *WrappedTx) error {
 		txmp.logger.Debug("dropped transaction refused by the witness rules in force",
 			"tx", tmstrings.LazySprintf("%X", wtx.hash), "err", err)
 		return err
+	}
+	if txmp.preCheck != nil {
+		if err := txmp.preCheck(wtx.tx); err != nil {
+			txmp.uncache(wtx.tx, wtx.cacheGen)
+			txmp.logger.Debug("dropped transaction refused by the pre-check filter in force",
+				"tx", tmstrings.LazySprintf("%X", wtx.hash), "err", err)
+			return types.ErrPreCheck{Reason: err}
+		}
 	}
 	return nil
 }

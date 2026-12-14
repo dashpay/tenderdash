@@ -131,3 +131,182 @@ func TestTxMempool_FirstUpdateWithUnreadableSource(t *testing.T) {
 	_, err := submitPair(ctx, txmp, envelope(witness, "x"), witness)
 	require.NoError(t, err, "the source is no longer read")
 }
+
+// A transaction is rechecked against the pre-check size filter in force at
+// install: a CheckTx that started before Update tightened the filter is
+// refused without insertion, cleans up only its own cache generation, and
+// preserves committed, duplicate, and witness refusal precedence.
+func TestTxMempool_InstallTimePreCheck(t *testing.T) {
+	t.Run("tightened filter refuses, cleans cache, and allows resubmission", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		txmp, app := setupWitness(ctx, t, segwitParams(1000), true)
+
+		tx := types.Tx("sender=key=1")
+		txSize := types.ComputeProtoSizeForTxs([]types.Tx{tx})
+		txmp.Lock()
+		require.NoError(t, txmp.Update(ctx, 1, nil, nil, PreCheckMaxBytes(txSize), nil, nil, false))
+		txmp.Unlock()
+
+		entered, release := app.hold(t)
+		done := make(chan error, 1)
+		go func() {
+			_, err := submitPair(ctx, txmp, tx, nil)
+			done <- err
+		}()
+		waitEntered(t, entered)
+		require.True(t, txmp.cache.Has(tx))
+
+		txmp.Lock()
+		require.NoError(t, txmp.Update(ctx, 2, nil, nil, PreCheckMaxBytes(txSize-1), nil, nil, false))
+		txmp.Unlock()
+		release()
+
+		err := <-done
+		var preCheckErr types.ErrPreCheck
+		require.ErrorAs(t, err, &preCheckErr)
+		assert.True(t, types.IsPreCheckError(err))
+		requireNoTrace(t, txmp, tx)
+		assert.Zero(t, txmp.Size())
+		assert.Zero(t, txmp.SizeBytes())
+
+		// While the tightened filter holds, resubmission fails pre-check rather than cache lookup.
+		_, err = submitPair(ctx, txmp, tx, nil)
+		require.ErrorAs(t, err, &preCheckErr)
+		assert.Equal(t, 1, app.calls())
+		requireNoTrace(t, txmp, tx)
+
+		// Once the filter admits tx again, resubmission reaches the application and inserts tx.
+		txmp.Lock()
+		require.NoError(t, txmp.Update(ctx, 3, nil, nil, PreCheckMaxBytes(txSize), nil, nil, false))
+		txmp.Unlock()
+
+		_, err = submitPair(ctx, txmp, tx, nil)
+		require.NoError(t, err)
+		assert.Equal(t, 2, app.calls())
+		assert.Equal(t, 1, txmp.Size())
+		assert.Equal(t, tx, txmp.GetTxByHash(tx.Key()))
+		assert.True(t, txmp.cache.Has(tx))
+	})
+
+	t.Run("cache cleared during CheckTx keeps newer generation entry", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		txmp, app := setupWitness(ctx, t, segwitParams(1000), true)
+
+		tx := types.Tx("sender=key=1")
+		txSize := types.ComputeProtoSizeForTxs([]types.Tx{tx})
+
+		entered, release := app.hold(t)
+		done := make(chan error, 1)
+		go func() {
+			_, err := submitPair(ctx, txmp, tx, nil)
+			done <- err
+		}()
+		waitEntered(t, entered)
+		require.True(t, txmp.cache.Has(tx))
+
+		txmp.Lock()
+		require.NoError(t, txmp.Update(ctx, 1, nil, nil, PreCheckMaxBytes(txSize-1), nil, segwitParams(0), false))
+		txmp.Unlock()
+		require.False(t, txmp.cache.Has(tx), "the cache is cleared")
+		require.True(t, txmp.cache.Push(tx))
+		release()
+
+		var preCheckErr types.ErrPreCheck
+		require.ErrorAs(t, <-done, &preCheckErr)
+		assert.True(t, txmp.cache.Has(tx), "the entry made after the clear stays")
+		assert.Nil(t, txmp.GetTxByHash(tx.Key()))
+		assert.Zero(t, txmp.Size())
+	})
+
+	t.Run("committed precedence", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		txmp, app := setupWitness(ctx, t, segwitParams(1000), false)
+
+		tx := types.Tx("sender=key=1")
+		txSize := types.ComputeProtoSizeForTxs([]types.Tx{tx})
+
+		entered, release := app.hold(t)
+		done := make(chan error, 1)
+		go func() {
+			_, err := submitPair(ctx, txmp, tx, nil)
+			done <- err
+		}()
+		waitEntered(t, entered)
+
+		txmp.Lock()
+		require.NoError(t, txmp.Update(
+			ctx,
+			1,
+			types.Txs{tx},
+			[]*abci.ExecTxResult{{Code: abci.CodeTypeOK}},
+			PreCheckMaxBytes(txSize-1),
+			nil,
+			nil,
+			false,
+		))
+		txmp.Unlock()
+		release()
+
+		err := <-done
+		requireCommitted(t, err, 1)
+		assert.False(t, types.IsPreCheckError(err))
+		assert.Zero(t, txmp.Size())
+		assert.True(t, txmp.cache.Has(tx))
+	})
+
+	t.Run("duplicate precedence", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		txmp, app := setupWitness(ctx, t, segwitParams(1000), false)
+
+		tx := types.Tx("sender=key=1")
+		txSize := types.ComputeProtoSizeForTxs([]types.Tx{tx})
+
+		err := txmp.CheckTx(ctx, tx, func(*abci.ResponseCheckTx) {
+			txmp.Flush()
+			_, dupErr := submitPair(ctx, txmp, tx, nil)
+			require.NoError(t, dupErr)
+			txmp.Lock()
+			require.NoError(t, txmp.Update(ctx, 1, nil, nil, PreCheckMaxBytes(txSize-1), nil, nil, false))
+			txmp.Unlock()
+		}, TxInfo{})
+		require.Equal(t, types.ErrTxInCache, err)
+		assert.False(t, types.IsPreCheckError(err))
+		assert.Equal(t, 2, app.calls())
+		assert.Equal(t, 1, txmp.Size())
+		assert.Equal(t, tx, txmp.GetTxByHash(tx.Key()))
+		assert.True(t, txmp.cache.Has(tx))
+	})
+
+	t.Run("witness refusal precedence", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		txmp, app := setupWitness(ctx, t, segwitParams(1000), true)
+
+		witness := []byte("signature")
+		tx := envelope(witness, "body")
+		txSize := types.ComputeProtoSizeForTxs([]types.Tx{tx})
+
+		entered, release := app.hold(t)
+		done := make(chan error, 1)
+		go func() {
+			_, err := submitPair(ctx, txmp, tx, witness)
+			done <- err
+		}()
+		waitEntered(t, entered)
+
+		txmp.Lock()
+		require.NoError(t, txmp.Update(ctx, 1, nil, nil, PreCheckMaxBytes(txSize-1), nil, segwitParams(0), false))
+		txmp.Unlock()
+		release()
+
+		err := <-done
+		require.ErrorIs(t, err, types.ErrWitnessesForbidden)
+		assert.False(t, types.IsPreCheckError(err))
+		requireNoTrace(t, txmp, tx)
+		assert.Zero(t, txmp.Size())
+	})
+}
