@@ -11,8 +11,8 @@ import (
 )
 
 // sidecarStore saves blocks 1 to 6: 1 without a commitment, 3 omitted and not
-// held, 4 omitted and held, 2, 5 and 6 validated and held. It returns the
-// sidecars it saved, by height.
+// held, and 2, 4, 5 and 6 validated and held. It returns the sidecars it saved,
+// by height.
 func sidecarStore(t *testing.T, bs *BlockStore) map[int64][]byte {
 	t.Helper()
 	plain, parts, seen := fixedBlock(t, 1, nil, types.Tx("plain"))
@@ -21,17 +21,15 @@ func sidecarStore(t *testing.T, bs *BlockStore) map[int64][]byte {
 	for h := int64(2); h <= 6; h++ {
 		block, parts, seen, witnessParts, sidecar := witnessBlock(t, h)
 		status := WitnessStatusValidated
-		if h == 3 || h == 4 {
-			status = WitnessStatusOmitted
-		}
 		if h == 3 {
+			status = WitnessStatusOmitted
 			witnessParts = nil
 		} else {
 			sidecars[h] = sidecar
 		}
 		require.NoError(t, bs.SaveBlockWithWitness(block, parts, seen, witnessParts, status))
 	}
-	requireBases(t, bs, 4, 5)
+	requireBases(t, bs, 4, 4)
 	return sidecars
 }
 
@@ -202,9 +200,9 @@ func TestPruneSidecars(t *testing.T) {
 		require.Equal(t, WitnessStatusNone, store.LoadWitnessStatus(1))
 		require.Equal(t, WitnessStatusValidated, store.LoadWitnessStatus(2))
 		require.Equal(t, WitnessStatusOmitted, store.LoadWitnessStatus(3))
-		require.Equal(t, WitnessStatusOmitted, store.LoadWitnessStatus(4))
+		require.Equal(t, WitnessStatusValidated, store.LoadWitnessStatus(4))
 		require.Equal(t, WitnessStatusValidated, store.LoadWitnessStatus(5))
-		requireBases(t, store, 6, 5)
+		requireBases(t, store, 6, 4)
 	}
 	require.Equal(t, blocks, blockKeysDigest(t, db), "blocks must not change")
 
@@ -240,7 +238,7 @@ func TestPruneSidecarsAcrossBatches(t *testing.T) {
 			for h := int64(1); h <= 6; h++ {
 				require.Nil(t, bs.LoadWitnessData(h))
 			}
-			requireBases(t, bs, 7, 5)
+			requireBases(t, bs, 7, 4)
 			require.NotEmpty(t, sidecars)
 			require.Zero(t, db.directWrites)
 			for _, batch := range db.batches {
@@ -310,7 +308,7 @@ func TestPruneSidecarsIsAtomicPerHeight(t *testing.T) {
 
 			_, err = NewBlockStore(db.DB).PruneSidecars(7)
 			require.NoError(t, err)
-			requireBases(t, restarted, 7, 5)
+			requireBases(t, restarted, 7, 4)
 		})
 	}
 }

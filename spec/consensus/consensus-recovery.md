@@ -58,9 +58,7 @@ processed as `spec/core/segregated-witness.md` ("ABCI handshake") requires
 
 | Sidecar held | Witness status | Block applied (height ≤ state height) | `ProcessProposal` |
 | -------------- | ---------------- | --------------------------------------- | ------------------- |
-| yes | any | yes | with the sidecar |
-| yes | `validated` or none | no | with the sidecar |
-| yes | `omitted` | no | `witnesses_omitted` |
+| yes | any | either | with the sidecar |
 | no | `validated` or `omitted` | yes | `witnesses_omitted` |
 | no | `omitted` | no | `witnesses_omitted` |
 | no | none | either | replay stops |

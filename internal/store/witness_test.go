@@ -56,12 +56,10 @@ func TestSaveBlockWithWitnessRoundTrip(t *testing.T) {
 	require.NoError(t, bs.SaveBlockWithWitness(validated, parts2, seen2, witnessParts2, WitnessStatusValidated))
 	omitted, parts3, seen3, _, _ := witnessBlock(t, 3)
 	require.NoError(t, bs.SaveBlockWithWitness(omitted, parts3, seen3, nil, WitnessStatusOmitted))
-	omittedHeld, parts4, seen4, witnessParts4, sidecar4 := witnessBlock(t, 4)
-	require.NoError(t, bs.SaveBlockWithWitness(omittedHeld, parts4, seen4, witnessParts4, WitnessStatusOmitted))
 
 	// A restarted node reads the same store.
 	for _, store := range []*BlockStore{bs, NewBlockStore(db)} {
-		require.EqualValues(t, 4, store.Height())
+		require.EqualValues(t, 3, store.Height())
 
 		require.Equal(t, WitnessStatusNone, store.LoadWitnessStatus(1))
 		require.Nil(t, store.LoadWitnessData(1))
@@ -85,11 +83,8 @@ func TestSaveBlockWithWitnessRoundTrip(t *testing.T) {
 		require.Nil(t, store.LoadWitnessData(3))
 		require.Nil(t, store.LoadWitnessPart(3, 0))
 
-		require.Equal(t, WitnessStatusOmitted, store.LoadWitnessStatus(4))
-		require.Equal(t, sidecar4, store.LoadWitnessData(4))
-
-		require.Equal(t, WitnessStatusNone, store.LoadWitnessStatus(5))
-		require.Nil(t, store.LoadWitnessData(5))
+		require.Equal(t, WitnessStatusNone, store.LoadWitnessStatus(4))
+		require.Nil(t, store.LoadWitnessData(4))
 	}
 }
 
@@ -112,6 +107,7 @@ func TestSaveBlockWithWitnessRejects(t *testing.T) {
 		{"no status for a block with a witness commitment", block, parts, seen, witnessParts, WitnessStatusNone},
 		{"unknown status", block, parts, seen, witnessParts, WitnessStatus(7)},
 		{"validated without the sidecar", block, parts, seen, nil, WitnessStatusValidated},
+		{"omitted with a sidecar", block, parts, seen, witnessParts, WitnessStatusOmitted},
 		{"sidecar of another commitment", block, parts, seen, otherParts, WitnessStatusValidated},
 		{"incomplete sidecar", block, parts, seen, types.NewPartSetFromHeader(witnessParts.Header()), WitnessStatusValidated},
 		{"incomplete block", block, types.NewPartSetFromHeader(parts.Header()), seen, witnessParts, WitnessStatusValidated},
@@ -128,6 +124,65 @@ func TestSaveBlockWithWitnessRejects(t *testing.T) {
 			require.Error(t, err)
 			require.Equal(t, before, dbDigest(t, db))
 		})
+	}
+}
+
+// TestSaveBlockWithWitnessOmittedSidecar checks that WitnessStatusOmitted
+// rejects any non-nil sidecar atomically before writing to the database, and
+// accepts a nil sidecar.
+func TestSaveBlockWithWitnessOmittedSidecar(t *testing.T) {
+	db := &recordingDB{DB: dbm.NewMemDB()}
+	bs := NewBlockStore(db)
+	first, firstParts, firstSeen := fixedBlock(t, 1, nil, types.Tx("first"))
+	require.NoError(t, bs.SaveBlockWithWitness(first, firstParts, firstSeen, nil, WitnessStatusNone))
+
+	block, parts, seen, witnessParts, _ := witnessBlock(t, 2)
+	_, _, otherParts := testSidecar(t, 0x77)
+	incompleteParts := types.NewPartSetFromHeader(witnessParts.Header())
+
+	before := dbDigest(t, db)
+	for _, tc := range []struct {
+		name         string
+		witnessParts *types.PartSet
+	}{
+		{"matching sidecar", witnessParts},
+		{"mismatched sidecar", otherParts},
+		{"incomplete sidecar", incompleteParts},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db.batches = nil
+			db.directWrites = 0
+
+			err := bs.SaveBlockWithWitness(block, parts, seen, tc.witnessParts, WitnessStatusOmitted)
+			require.ErrorContains(t, err, "omitted")
+			require.Empty(t, db.batches)
+			require.Zero(t, db.directWrites)
+			require.Equal(t, before, dbDigest(t, db))
+			require.EqualValues(t, 1, bs.Height())
+			require.Nil(t, bs.LoadBlockMeta(2))
+			require.Nil(t, bs.LoadWitnessData(2))
+			require.Nil(t, bs.LoadWitnessPart(2, 0))
+			require.Equal(t, WitnessStatusNone, bs.LoadWitnessStatus(2))
+			requireBases(t, bs, 1, 1)
+		})
+	}
+
+	db.batches = nil
+	db.directWrites = 0
+	require.NoError(t, bs.SaveBlockWithWitness(block, parts, seen, nil, WitnessStatusOmitted))
+	require.Len(t, db.batches, 1)
+	require.Zero(t, db.directWrites)
+
+	for _, s := range []*BlockStore{bs, NewBlockStore(db.DB)} {
+		require.EqualValues(t, 2, s.Height())
+		loaded := s.LoadBlock(2)
+		require.NotNil(t, loaded)
+		require.Equal(t, block.Hash(), loaded.Hash())
+		require.Equal(t, witnessParts.Header(), *loaded.WitnessPartSetHeader)
+		require.Equal(t, WitnessStatusOmitted, s.LoadWitnessStatus(2))
+		require.Nil(t, s.LoadWitnessData(2))
+		require.Nil(t, s.LoadWitnessPart(2, 0))
+		requireBases(t, s, 3, 3)
 	}
 }
 
@@ -277,18 +332,18 @@ func TestWitnessBases(t *testing.T) {
 
 	saveWitness(8, true, WitnessStatusValidated)
 	requireBases(t, bs, 8, 8)
-	saveWitness(9, true, WitnessStatusOmitted)
-	requireBases(t, bs, 8, 10)
+	saveWitness(9, false, WitnessStatusOmitted)
+	requireBases(t, bs, 10, 10)
 	savePlain(10)
-	requireBases(t, bs, 8, 10)
+	requireBases(t, bs, 10, 10)
 
 	// A restarted node reports the same bases.
-	requireBases(t, NewBlockStore(db), 8, 10)
+	requireBases(t, NewBlockStore(db), 10, 10)
 
 	// Pruning deletes the sidecars, statuses and gaps of pruned blocks.
 	_, err := bs.PruneBlocks(8)
 	require.NoError(t, err)
-	requireBases(t, bs, 8, 10)
+	requireBases(t, bs, 10, 10)
 	for h := int64(1); h < 8; h++ {
 		require.Nil(t, bs.LoadWitnessData(h))
 		require.Equal(t, WitnessStatusNone, bs.LoadWitnessStatus(h))
@@ -465,7 +520,6 @@ func TestWitnessBasesPrunedBeforeGapScan(t *testing.T) {
 		name          string
 		signedHeaders int64
 		gapPrefix     int64
-		gapHeld       bool
 		query         func(*BlockStore) (int64, bool)
 		wantOldLowest int64
 		wantBefore    int64
@@ -475,7 +529,6 @@ func TestWitnessBasesPrunedBeforeGapScan(t *testing.T) {
 		{
 			name:          "WitnessBase",
 			gapPrefix:     prefixWitnessNotHeld,
-			gapHeld:       false,
 			query:         (*BlockStore).WitnessBase,
 			wantOldLowest: 1,
 			wantBefore:    2,
@@ -485,7 +538,6 @@ func TestWitnessBasesPrunedBeforeGapScan(t *testing.T) {
 		{
 			name:          "ValidatedBase",
 			gapPrefix:     prefixWitnessNotValidated,
-			gapHeld:       true,
 			query:         (*BlockStore).ValidatedBase,
 			wantOldLowest: 1,
 			wantBefore:    2,
@@ -496,7 +548,6 @@ func TestWitnessBasesPrunedBeforeGapScan(t *testing.T) {
 			name:          "WitnessBaseWithSignedHeaders",
 			signedHeaders: 2,
 			gapPrefix:     prefixWitnessNotHeld,
-			gapHeld:       false,
 			query:         (*BlockStore).WitnessBase,
 			wantOldLowest: 3,
 			wantBefore:    4,
@@ -507,7 +558,6 @@ func TestWitnessBasesPrunedBeforeGapScan(t *testing.T) {
 			name:          "ValidatedBaseWithSignedHeaders",
 			signedHeaders: 2,
 			gapPrefix:     prefixWitnessNotValidated,
-			gapHeld:       true,
 			query:         (*BlockStore).ValidatedBase,
 			wantOldLowest: 3,
 			wantBefore:    4,
@@ -526,11 +576,8 @@ func TestWitnessBasesPrunedBeforeGapScan(t *testing.T) {
 
 			// Place a real gap at the old lowest full block so returning it
 			// after pruning is stale relative to both before and after the prune.
-			gapBlock, gapParts, gapSeen, gapWitnessParts, _ := witnessBlock(t, tc.wantOldLowest)
-			if !tc.gapHeld {
-				gapWitnessParts = nil
-			}
-			require.NoError(t, bs.SaveBlockWithWitness(gapBlock, gapParts, gapSeen, gapWitnessParts, WitnessStatusOmitted))
+			gapBlock, gapParts, gapSeen, _, _ := witnessBlock(t, tc.wantOldLowest)
+			require.NoError(t, bs.SaveBlockWithWitness(gapBlock, gapParts, gapSeen, nil, WitnessStatusOmitted))
 
 			for h := tc.wantOldLowest + 1; h <= tc.pruneTo+1; h++ {
 				block, parts, seen, witnessParts, _ := witnessBlock(t, h)
