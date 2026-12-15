@@ -25,6 +25,7 @@ import (
 	sm "github.com/dashpay/tenderdash/internal/state"
 	statefactory "github.com/dashpay/tenderdash/internal/state/test/factory"
 	tmstate "github.com/dashpay/tenderdash/proto/tendermint/state"
+	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	"github.com/dashpay/tenderdash/types"
 	"github.com/dashpay/tenderdash/version"
 )
@@ -790,4 +791,127 @@ func TestStateUpdateTakesAppVersionFromCommittedHeader(t *testing.T) {
 	newState, err := state.Update(types.BlockID{}, &header, &changes)
 	require.NoError(t, err)
 	assert.EqualValues(t, 7, newState.Version.Consensus.App)
+}
+
+func TestStateRejectsUnsupportedConsensusVersion(t *testing.T) {
+	const v3 = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+
+	tearDown, stateDB, state := setupTestCase(t)
+	defer tearDown(t)
+	stateStore := sm.NewStore(stateDB)
+
+	state.LastBlockHeight = 1
+	state.LastValidators = state.Validators
+	state.LastHeightConsensusParamsChanged = 2
+	state.ConsensusParams.Version.ConsensusVersion = v3
+	var zero uint64
+	state.ConsensusParams.Validator.VotingPowerThreshold = &zero
+	require.NoError(t, stateStore.Save(state))
+
+	wantErr := fmt.Sprintf("consensus version %d is not supported; this binary implements 0 to %d",
+		v3, types.MaxConsensusVersion)
+
+	t.Run("Load rejects persisted unsupported version", func(t *testing.T) {
+		_, err := stateStore.Load()
+		require.ErrorContains(t, err, wantErr)
+	})
+
+	t.Run("FromProto rejects unsupported version", func(t *testing.T) {
+		pb, err := state.ToProto()
+		require.NoError(t, err)
+		_, err = sm.FromProto(pb)
+		require.ErrorContains(t, err, wantErr)
+	})
+
+	t.Run("LoadConsensusParams rejects persisted unsupported version", func(t *testing.T) {
+		_, err := stateStore.LoadConsensusParams(2)
+		require.ErrorContains(t, err, wantErr)
+	})
+
+	t.Run("Bootstrap rejects unsupported version", func(t *testing.T) {
+		bootstrapStore := sm.NewStore(dbm.NewMemDB())
+		err := bootstrapStore.Bootstrap(state)
+		require.ErrorContains(t, err, wantErr)
+	})
+
+	t.Run("admitted when test limit is raised", func(t *testing.T) {
+		types.SetMaxConsensusVersionForTesting(t, v3)
+
+		loaded, err := stateStore.Load()
+		require.NoError(t, err)
+		assert.Equal(t, v3, loaded.ConsensusParams.Version.ConsensusVersion)
+		require.NotNil(t, loaded.ConsensusParams.Validator.VotingPowerThreshold)
+		assert.Equal(t, uint64(0), *loaded.ConsensusParams.Validator.VotingPowerThreshold)
+
+		params, err := stateStore.LoadConsensusParams(2)
+		require.NoError(t, err)
+		assert.Equal(t, v3, params.Version.ConsensusVersion)
+		require.NotNil(t, params.Validator.VotingPowerThreshold)
+		assert.Equal(t, uint64(0), *params.Validator.VotingPowerThreshold)
+
+		bootstrapStore := sm.NewStore(dbm.NewMemDB())
+		require.NoError(t, bootstrapStore.Bootstrap(state))
+	})
+}
+
+func TestStatePersistedVersion3RequiresVotingPowerThreshold(t *testing.T) {
+	const v3 = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+	types.SetMaxConsensusVersionForTesting(t, v3)
+	ptr := func(v uint64) *uint64 { return &v }
+
+	for _, tc := range []struct {
+		name      string
+		version   int32
+		threshold *uint64
+		wantErr   string
+	}{
+		{"v2 nil threshold allowed", int32(tmproto.VersionParams_CONSENSUS_VERSION_2), nil, ""},
+		{"v3 nil threshold rejected", v3, nil, "validator.threshold"},
+		{"v3 zero threshold allowed", v3, ptr(0), ""},
+		{"v3 positive threshold allowed", v3, ptr(150), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tearDown, stateDB, state := setupTestCase(t)
+			defer tearDown(t)
+			stateStore := sm.NewStore(stateDB)
+
+			state.LastBlockHeight = 1
+			state.LastValidators = state.Validators
+			state.LastHeightConsensusParamsChanged = 2
+			state.ConsensusParams.Version.ConsensusVersion = tc.version
+			state.ConsensusParams.Validator.VotingPowerThreshold = tc.threshold
+			require.NoError(t, stateStore.Save(state))
+
+			pb, err := state.ToProto()
+			require.NoError(t, err)
+
+			bootstrapStore := sm.NewStore(dbm.NewMemDB())
+
+			if tc.wantErr != "" {
+				_, err = stateStore.Load()
+				assert.ErrorContains(t, err, tc.wantErr)
+				_, err = sm.FromProto(pb)
+				assert.ErrorContains(t, err, tc.wantErr)
+				_, err = stateStore.LoadConsensusParams(2)
+				assert.ErrorContains(t, err, tc.wantErr)
+				err = bootstrapStore.Bootstrap(state)
+				assert.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+
+			loaded, err := stateStore.Load()
+			require.NoError(t, err)
+			assert.Equal(t, tc.threshold, loaded.ConsensusParams.Validator.VotingPowerThreshold)
+
+			decoded, err := sm.FromProto(pb)
+			require.NoError(t, err)
+			assert.Equal(t, tc.threshold, decoded.ConsensusParams.Validator.VotingPowerThreshold)
+
+			params, err := stateStore.LoadConsensusParams(2)
+			require.NoError(t, err)
+			assert.Equal(t, tc.threshold, params.Validator.VotingPowerThreshold)
+
+			require.NoError(t, bootstrapStore.Bootstrap(state))
+		})
+	}
 }

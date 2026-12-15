@@ -3,6 +3,7 @@ package types
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/json"
 	"math"
 	"sort"
 	"strconv"
@@ -705,5 +706,513 @@ func TestConsensusParamsValidationConsensusVersion(t *testing.T) {
 				assert.ErrorContains(t, err, "consensus version")
 			}
 		})
+	}
+}
+
+// The test-only override admits a defined version above MaxConsensusVersion for
+// the rest of the test and restores the production limit afterwards.
+func TestSetMaxConsensusVersionForTesting(t *testing.T) {
+	v3 := int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+	var zero uint64
+	params := DefaultConsensusParams()
+	params.Version.ConsensusVersion = v3
+	params.Validator.VotingPowerThreshold = &zero
+	params.Timeout.ProposerHeartbeat = defaultProposerHeartbeat
+	params.Timeout.ProposerSilence = defaultProposerSilence
+	require.ErrorContains(t, params.ValidateConsensusParams(), "unknown consensus version 3")
+
+	t.Run("override", func(t *testing.T) {
+		SetMaxConsensusVersionForTesting(t, v3)
+		assert.NoError(t, params.ValidateConsensusParams())
+		params.Version.ConsensusVersion = v3 + 1
+		assert.ErrorContains(t, params.ValidateConsensusParams(), "unknown consensus version 4")
+		params.Version.ConsensusVersion = v3
+	})
+
+	assert.ErrorContains(t, params.ValidateConsensusParams(), "unknown consensus version 3")
+}
+
+// A consensus version never decreases: a present version group with 0 is a
+// decrease, because protobuf cannot tell it from an omitted value.
+func TestConsensusParamsValidateUpdateConsensusVersion(t *testing.T) {
+	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
+	thresholdZero := &tmproto.ValidatorParams{
+		PubKeyTypes: valBLS12381,
+		XVotingPowerThreshold: &tmproto.ValidatorParams_VotingPowerThreshold{
+			VotingPowerThreshold: 0,
+		},
+	}
+	for _, tc := range []struct {
+		name      string
+		current   int32
+		update    *tmproto.VersionParams
+		validator *tmproto.ValidatorParams
+		valid     bool
+	}{
+		{"omitted group keeps 2", 2, nil, nil, true},
+		{"present group with 0 lowers 1", 1, &tmproto.VersionParams{}, nil, false},
+		{"present group with 0 keeps 0", 0, &tmproto.VersionParams{}, nil, true},
+		{"1 to 0", 1, &tmproto.VersionParams{ConsensusVersion: 0}, nil, false},
+		{"2 to 1", 2, &tmproto.VersionParams{ConsensusVersion: 1}, nil, false},
+		{"3 to 2", 3, &tmproto.VersionParams{ConsensusVersion: 2}, nil, false},
+		{"2 to 2", 2, &tmproto.VersionParams{ConsensusVersion: 2}, nil, true},
+		{"0 to 2", 0, &tmproto.VersionParams{ConsensusVersion: 2}, nil, true},
+		{"2 to 3", 2, &tmproto.VersionParams{ConsensusVersion: 3}, thresholdZero, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := *DefaultConsensusParams()
+			current.Version.ConsensusVersion = tc.current
+			if current.Version.FullCommitmentEnabled() {
+				var zero uint64
+				current.Validator.VotingPowerThreshold = &zero
+			}
+			next := current.UpdateConsensusParams(&tmproto.ConsensusParams{
+				Version:   tc.update,
+				Validator: tc.validator,
+			})
+			err := current.ValidateUpdate(next)
+			if tc.valid {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorContains(t, err, "consensus version must not decrease")
+			}
+		})
+	}
+}
+
+// The witness parameters (BlockParams fields 4 and 5) survive every
+// conversion, so no update, stored state or genesis silently drops them.
+func TestBlockParamsWitnessFieldsConversions(t *testing.T) {
+	params := *DefaultConsensusParams()
+	assert.Zero(t, params.Block.MaxWitnessBytes)
+	assert.Zero(t, params.Block.WitnessRetention)
+
+	params.Block.MaxWitnessBytes = 1000
+	params.Block.WitnessRetention = 20
+
+	pb := params.ToProto()
+	assert.EqualValues(t, 1000, pb.Block.MaxWitnessBytes)
+	assert.EqualValues(t, 20, pb.Block.WitnessRetention)
+	assert.Equal(t, params, ConsensusParamsFromProto(pb))
+
+	bz, err := json.Marshal(params.Block)
+	require.NoError(t, err)
+	assert.Contains(t, string(bz), `"max_witness_bytes":"1000"`)
+	assert.Contains(t, string(bz), `"witness_retention":"20"`)
+	var decoded BlockParams
+	require.NoError(t, json.Unmarshal(bz, &decoded))
+	assert.Equal(t, params.Block, decoded)
+}
+
+// A present block group replaces all four of its fields: omitted witness
+// fields become zero, resent ones keep their values.
+func TestConsensusParamsUpdateBlockWitnessFields(t *testing.T) {
+	current := *DefaultConsensusParams()
+	current.Block.MaxWitnessBytes = 1000
+	current.Block.WitnessRetention = 20
+
+	omitted := current.UpdateConsensusParams(&tmproto.ConsensusParams{
+		Block: &tmproto.BlockParams{MaxBytes: 2000, MaxGas: 30},
+	})
+	assert.Equal(t, BlockParams{MaxBytes: 2000, MaxGas: 30}, omitted.Block)
+
+	resent := current.UpdateConsensusParams(&tmproto.ConsensusParams{
+		Block: &tmproto.BlockParams{MaxBytes: 2000, MaxGas: 30, MaxWitnessBytes: 1000, WitnessRetention: 20},
+	})
+	assert.Equal(t, BlockParams{MaxBytes: 2000, MaxGas: 30, MaxWitnessBytes: 1000, WitnessRetention: 20}, resent.Block)
+
+	untouched := current.UpdateConsensusParams(&tmproto.ConsensusParams{Abci: &tmproto.ABCIParams{}})
+	assert.Equal(t, current.Block, untouched.Block)
+}
+
+// Until segregated witness is implemented, validation rejects any non-zero
+// witness parameter, at every consensus version.
+func TestConsensusParamsValidationWitnessFields(t *testing.T) {
+	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
+	for _, version := range []int32{0, 2, 3} {
+		for _, tc := range []struct {
+			name                  string
+			maxWitness, retention int64
+			valid                 bool
+		}{
+			{"zero", 0, 0, true},
+			{"max witness bytes", 1000, 20, false},
+			{"retention only", 0, 20, false},
+			{"negative max witness bytes", -1, 0, false},
+			{"negative retention", 0, -1, false},
+		} {
+			t.Run(strconv.Itoa(int(version))+"/"+tc.name, func(t *testing.T) {
+				params := DefaultConsensusParams()
+				params.Version.ConsensusVersion = version
+				if params.Version.FullCommitmentEnabled() {
+					var zero uint64
+					params.Validator.VotingPowerThreshold = &zero
+				}
+				params.Timeout.ProposerHeartbeat = time.Second
+				params.Timeout.ProposerSilence = 5 * time.Second
+				params.Block.MaxWitnessBytes = tc.maxWitness
+				params.Block.WitnessRetention = tc.retention
+				err := params.ValidateConsensusParams()
+				if tc.valid {
+					assert.NoError(t, err)
+				} else {
+					assert.ErrorContains(t, err, "segregated witness")
+				}
+			})
+		}
+	}
+}
+
+// Equals compares the voting threshold by presence and value, so a no-op
+// shortcut cannot hide a threshold change.
+func TestConsensusParamsEqualsVotingPowerThreshold(t *testing.T) {
+	with := func(threshold *uint64) *ConsensusParams {
+		params := DefaultConsensusParams()
+		params.Validator.VotingPowerThreshold = threshold
+		return params
+	}
+	ptr := func(v uint64) *uint64 { return &v }
+
+	assert.True(t, with(nil).Equals(with(nil)))
+	assert.True(t, with(ptr(150)).Equals(with(ptr(150))), "equal values behind different pointers")
+	assert.False(t, with(nil).Equals(with(ptr(0))), "unset and explicit zero differ")
+	assert.False(t, with(ptr(0)).Equals(with(nil)))
+	assert.False(t, with(ptr(150)).Equals(with(ptr(200))))
+	assert.False(t, (&ConsensusParams{Validator: ValidatorParams{VotingPowerThreshold: ptr(0)}}).IsZero())
+}
+
+// Consensus version 3 requires validator.threshold explicitly (0 for quorum
+// default, positive for an override); lower versions still allow nil.
+func TestConsensusParamsValidationVotingPowerThreshold(t *testing.T) {
+	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
+	ptr := func(v uint64) *uint64 { return &v }
+
+	for _, tc := range []struct {
+		name      string
+		version   int32
+		threshold *uint64
+		valid     bool
+	}{
+		{"v0 nil", 0, nil, true},
+		{"v1 nil", 1, nil, true},
+		{"v2 nil", 2, nil, true},
+		{"v2 zero", 2, ptr(0), true},
+		{"v2 positive", 2, ptr(150), true},
+		{"v3 nil", 3, nil, false},
+		{"v3 zero", 3, ptr(0), true},
+		{"v3 positive", 3, ptr(150), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			params := DefaultConsensusParams()
+			params.Version.ConsensusVersion = tc.version
+			params.Validator.VotingPowerThreshold = tc.threshold
+			if params.Version.FullCommitmentEnabled() {
+				params.Timeout.ProposerHeartbeat = defaultProposerHeartbeat
+				params.Timeout.ProposerSilence = defaultProposerSilence
+			}
+			err := params.ValidateConsensusParams()
+			if tc.valid {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorContains(t, err, "validator.threshold")
+			}
+		})
+	}
+}
+
+// Consensus version 3 requires both proposer liveness durations explicitly;
+// versions 0 through 2 keep allowing either or both to be omitted (derived).
+func TestConsensusParamsValidationFullProposerLiveness(t *testing.T) {
+	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
+	var zero uint64
+
+	for _, tc := range []struct {
+		name               string
+		version            int32
+		heartbeat, silence time.Duration
+		wantErr            string
+	}{
+		{"v0 both unset", 0, 0, 0, ""},
+		{"v1 heartbeat only", 1, time.Second, 0, ""},
+		{"v2 both unset", 2, 0, 0, ""},
+		{"v2 heartbeat only", 2, time.Second, 0, ""},
+		{"v2 silence only", 2, 0, 5 * time.Second, ""},
+		{"v3 both unset", 3, 0, 0, "must be greater than 0"},
+		{"v3 heartbeat unset", 3, 0, 5 * time.Second, "must be greater than 0"},
+		{"v3 silence unset", 3, time.Second, 0, "must be greater than 0"},
+		{"v3 both positive", 3, time.Second, 5 * time.Second, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			params := DefaultConsensusParams()
+			params.Version.ConsensusVersion = tc.version
+			if params.Version.FullCommitmentEnabled() {
+				params.Validator.VotingPowerThreshold = &zero
+			}
+			params.Timeout.ProposerHeartbeat = tc.heartbeat
+			params.Timeout.ProposerSilence = tc.silence
+			err := params.ValidateConsensusParams()
+			if tc.wantErr == "" {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorContains(t, err, tc.wantErr)
+			}
+		})
+	}
+}
+
+// An update activating consensus version 3 must set validator.threshold
+// explicitly (0 for quorum default, positive for an override) and cannot
+// inherit it from pre-v3 state when the validator group or field is omitted.
+// Subsequent version 3 partial updates preserve the effective threshold when
+// the group or field is omitted. Below version 3 a present validator group
+// replaces the whole group, as it always has, so replaying history gives the
+// same params.
+func TestConsensusParamsUpdateVotingPowerThreshold(t *testing.T) {
+	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
+	ptr := func(v uint64) *uint64 { return &v }
+	threshold := func(v uint64) *tmproto.ValidatorParams_VotingPowerThreshold {
+		return &tmproto.ValidatorParams_VotingPowerThreshold{VotingPowerThreshold: v}
+	}
+	v2 := &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_CONSENSUS_VERSION_2}
+	v3 := &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_CONSENSUS_VERSION_3}
+	keys := []string{ABCIPubKeyTypeEd25519}
+
+	for _, tc := range []struct {
+		name             string
+		version          int32
+		currentThreshold *uint64
+		update           *tmproto.ConsensusParams
+		want             *uint64
+		valid            bool
+	}{
+		{"below 3, absent clears", 2, ptr(200),
+			&tmproto.ConsensusParams{Validator: &tmproto.ValidatorParams{PubKeyTypes: keys}}, nil, true},
+		{"below 3, 0 sets 0", 2, ptr(200),
+			&tmproto.ConsensusParams{Validator: &tmproto.ValidatorParams{PubKeyTypes: keys, XVotingPowerThreshold: threshold(0)}}, ptr(0), true},
+		{"below 3, positive replaces", 2, ptr(200),
+			&tmproto.ConsensusParams{Validator: &tmproto.ValidatorParams{PubKeyTypes: keys, XVotingPowerThreshold: threshold(150)}}, ptr(150), true},
+		{"below 3, version group kept below 3, absent clears", 1, ptr(200),
+			&tmproto.ConsensusParams{Version: v2, Validator: &tmproto.ValidatorParams{PubKeyTypes: keys}}, nil, true},
+		{"below 3, no validator group keeps", 2, ptr(200),
+			&tmproto.ConsensusParams{Abci: &tmproto.ABCIParams{}}, ptr(200), true},
+		{"activating, missing validator group cannot inherit", 2, ptr(200),
+			&tmproto.ConsensusParams{Version: v3}, nil, false},
+		{"activating, absent threshold cannot inherit", 2, ptr(200),
+			&tmproto.ConsensusParams{Version: v3, Validator: &tmproto.ValidatorParams{PubKeyTypes: keys}}, nil, false},
+		{"activating from nil, missing validator group rejected", 2, nil,
+			&tmproto.ConsensusParams{Version: v3}, nil, false},
+		{"activating, 0 sets quorum default", 2, ptr(200),
+			&tmproto.ConsensusParams{Version: v3, Validator: &tmproto.ValidatorParams{PubKeyTypes: keys, XVotingPowerThreshold: threshold(0)}}, ptr(0), true},
+		{"activating, positive sets override", 2, ptr(200),
+			&tmproto.ConsensusParams{Version: v3, Validator: &tmproto.ValidatorParams{PubKeyTypes: keys, XVotingPowerThreshold: threshold(150)}}, ptr(150), true},
+		{"from 3, absent keeps override", 3, ptr(200),
+			&tmproto.ConsensusParams{Validator: &tmproto.ValidatorParams{PubKeyTypes: keys}}, ptr(200), true},
+		{"from 3, absent keeps 0", 3, ptr(0),
+			&tmproto.ConsensusParams{Validator: &tmproto.ValidatorParams{PubKeyTypes: keys}}, ptr(0), true},
+		{"from 3, 0 clears", 3, ptr(200),
+			&tmproto.ConsensusParams{Validator: &tmproto.ValidatorParams{PubKeyTypes: keys, XVotingPowerThreshold: threshold(0)}}, ptr(0), true},
+		{"from 3, positive replaces", 3, ptr(200),
+			&tmproto.ConsensusParams{Validator: &tmproto.ValidatorParams{PubKeyTypes: keys, XVotingPowerThreshold: threshold(150)}}, ptr(150), true},
+		{"from 3, positive replaces 0", 3, ptr(0),
+			&tmproto.ConsensusParams{Validator: &tmproto.ValidatorParams{PubKeyTypes: keys, XVotingPowerThreshold: threshold(150)}}, ptr(150), true},
+		{"from 3, no validator group keeps override", 3, ptr(200),
+			&tmproto.ConsensusParams{Abci: &tmproto.ABCIParams{}}, ptr(200), true},
+		{"from 3, no validator group keeps 0", 3, ptr(0),
+			&tmproto.ConsensusParams{Abci: &tmproto.ABCIParams{}}, ptr(0), true},
+		{"from 3, repeated v3 without validator group keeps", 3, ptr(200),
+			&tmproto.ConsensusParams{Version: v3}, ptr(200), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := *DefaultConsensusParams()
+			current.Version.ConsensusVersion = tc.version
+			current.Validator.VotingPowerThreshold = tc.currentThreshold
+
+			next := current.UpdateConsensusParams(tc.update)
+			assert.Equal(t, tc.want, next.Validator.VotingPowerThreshold)
+			if tc.update.Validator != nil {
+				assert.Equal(t, keys, next.Validator.PubKeyTypes, "a present group replaces pub_key_types")
+			}
+			assert.Equal(t, tc.currentThreshold, current.Validator.VotingPowerThreshold, "the current params are not modified")
+			if tc.valid {
+				assert.NoError(t, next.ValidateConsensusParams())
+				assert.NoError(t, current.ValidateUpdate(next))
+			} else {
+				assert.ErrorContains(t, next.ValidateConsensusParams(), "validator.threshold")
+				assert.ErrorContains(t, current.ValidateUpdate(next), "validator.threshold")
+			}
+		})
+	}
+}
+
+// From consensus version 3 each proposer liveness duration is merged on its
+// own: an absent one keeps the value in force and a present 0 is set, which
+// validation rejects. Below 3 an update naming either sets the pair from
+// the update alone, so the other is derived again, as history was built.
+func TestConsensusParamsUpdateProposerLivenessPair(t *testing.T) {
+	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
+	dur := func(d time.Duration) *time.Duration { return &d }
+	v3 := &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_CONSENSUS_VERSION_3}
+	v3Val := &tmproto.ValidatorParams{
+		PubKeyTypes: valBLS12381,
+		XVotingPowerThreshold: &tmproto.ValidatorParams_VotingPowerThreshold{
+			VotingPowerThreshold: 0,
+		},
+	}
+	const heartbeat, silence = 2 * time.Second, 10 * time.Second
+
+	for _, tc := range []struct {
+		name                       string
+		version                    int32
+		update                     *tmproto.ConsensusParams
+		wantHeartbeat, wantSilence time.Duration
+		valid                      bool
+	}{
+		{"from 3, heartbeat only keeps silence", 3,
+			&tmproto.ConsensusParams{Timeout: &tmproto.TimeoutParams{ProposerHeartbeat: dur(3 * time.Second)}},
+			3 * time.Second, silence, true},
+		{"from 3, silence only keeps heartbeat", 3,
+			&tmproto.ConsensusParams{Timeout: &tmproto.TimeoutParams{ProposerSilence: dur(20 * time.Second)}},
+			heartbeat, 20 * time.Second, true},
+		{"from 3, both set", 3,
+			&tmproto.ConsensusParams{Timeout: &tmproto.TimeoutParams{
+				ProposerHeartbeat: dur(3 * time.Second), ProposerSilence: dur(20 * time.Second)}},
+			3 * time.Second, 20 * time.Second, true},
+		{"from 3, neither keeps both", 3,
+			&tmproto.ConsensusParams{Timeout: &tmproto.TimeoutParams{Propose: dur(4 * time.Second)}},
+			heartbeat, silence, true},
+		{"from 3, present 0 heartbeat is rejected", 3,
+			&tmproto.ConsensusParams{Timeout: &tmproto.TimeoutParams{ProposerHeartbeat: dur(0)}},
+			0, silence, false},
+		{"from 3, present 0 silence is rejected", 3,
+			&tmproto.ConsensusParams{Timeout: &tmproto.TimeoutParams{ProposerSilence: dur(0)}},
+			heartbeat, 0, false},
+		{"activating 3 from 2, absent keeps both", 2,
+			&tmproto.ConsensusParams{Version: v3, Validator: v3Val},
+			heartbeat, silence, true},
+		{"activating 3 from 2, present 0 is rejected", 2,
+			&tmproto.ConsensusParams{Version: v3, Validator: v3Val, Timeout: &tmproto.TimeoutParams{ProposerSilence: dur(0)}},
+			heartbeat, 0, false},
+		{"below 3, heartbeat only clears silence", 2,
+			&tmproto.ConsensusParams{Timeout: &tmproto.TimeoutParams{ProposerHeartbeat: dur(3 * time.Second)}},
+			3 * time.Second, 0, true},
+		{"below 3, silence only clears heartbeat", 2,
+			&tmproto.ConsensusParams{Timeout: &tmproto.TimeoutParams{ProposerSilence: dur(20 * time.Second)}},
+			0, 20 * time.Second, true},
+		{"below 3, present 0 clears both", 2,
+			&tmproto.ConsensusParams{Timeout: &tmproto.TimeoutParams{ProposerHeartbeat: dur(0)}},
+			0, 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := *DefaultConsensusParams()
+			current.Version.ConsensusVersion = tc.version
+			if current.Version.FullCommitmentEnabled() {
+				var zero uint64
+				current.Validator.VotingPowerThreshold = &zero
+			}
+			current.Timeout.ProposerHeartbeat, current.Timeout.ProposerSilence = heartbeat, silence
+
+			next := current.UpdateConsensusParams(tc.update)
+			assert.Equal(t, tc.wantHeartbeat, next.Timeout.ProposerHeartbeat)
+			assert.Equal(t, tc.wantSilence, next.Timeout.ProposerSilence)
+			if tc.valid {
+				assert.NoError(t, next.ValidateConsensusParams())
+				assert.NoError(t, current.ValidateUpdate(next))
+			} else {
+				assert.ErrorContains(t, next.ValidateConsensusParams(), "must be greater than 0")
+				assert.ErrorContains(t, current.ValidateUpdate(next), "must be greater than 0")
+			}
+		})
+	}
+
+	// Even if a stored v3 state holds the pair unset, UpdateConsensusParams
+	// fills in the values in force so the merged timeouts match an explicit
+	// state, while raw v3 hashing itself rejects the unset pair.
+	t.Run("from 3, an unset pair merges as the values in force", func(t *testing.T) {
+		var zero uint64
+		synced := *DefaultConsensusParams()
+		synced.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+		synced.Validator.VotingPowerThreshold = &zero
+		chain := synced
+		inForce := chain.Timeout.TimeoutParamsOrDefaults()
+		chain.Timeout.ProposerHeartbeat, chain.Timeout.ProposerSilence = inForce.ProposerHeartbeat, inForce.ProposerSilence
+		require.ErrorContains(t, synced.ValidateConsensusParams(), "must be greater than 0")
+		_, err := synced.Hash()
+		require.Error(t, err, "v3 hashing rejects an unset proposer liveness pair")
+		require.NoError(t, chain.ValidateConsensusParams())
+		_, err = chain.Hash()
+		require.NoError(t, err)
+
+		for name, update := range map[string]*tmproto.ConsensusParams{
+			"heartbeat only": {Timeout: &tmproto.TimeoutParams{ProposerHeartbeat: dur(500 * time.Millisecond)}},
+			"other group":    {Abci: &tmproto.ABCIParams{RecheckTx: true}},
+		} {
+			t.Run(name, func(t *testing.T) {
+				fromChain := chain.UpdateConsensusParams(update)
+				fromSynced := synced.UpdateConsensusParams(update)
+				require.NoError(t, fromSynced.ValidateConsensusParams())
+				require.NoError(t, synced.ValidateUpdate(fromSynced))
+				assert.Equal(t, fromChain.Timeout, fromSynced.Timeout)
+				assert.Equal(t, fromChain.HashConsensusParams(), fromSynced.HashConsensusParams())
+			})
+		}
+	})
+}
+
+// Different patches that reach the same state give equal params and hashes.
+func TestConsensusParamsUpdateSameStateFromDifferentPatches(t *testing.T) {
+	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
+	threshold := func(v uint64) *tmproto.ValidatorParams_VotingPowerThreshold {
+		return &tmproto.ValidatorParams_VotingPowerThreshold{VotingPowerThreshold: v}
+	}
+	var zero uint64
+	current := *DefaultConsensusParams()
+	current.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+	current.Validator.VotingPowerThreshold = &zero
+	current.Timeout.ProposerHeartbeat = time.Second
+	current.Timeout.ProposerSilence = 5 * time.Second
+
+	direct := current.UpdateConsensusParams(&tmproto.ConsensusParams{
+		Validator: &tmproto.ValidatorParams{PubKeyTypes: valBLS12381, XVotingPowerThreshold: threshold(150)},
+		Block:     &tmproto.BlockParams{MaxBytes: 2_000_000, MaxGas: 30},
+	})
+	stepwise := current.UpdateConsensusParams(&tmproto.ConsensusParams{
+		Validator: &tmproto.ValidatorParams{PubKeyTypes: valBLS12381, XVotingPowerThreshold: threshold(300)},
+	}).UpdateConsensusParams(&tmproto.ConsensusParams{
+		Block: &tmproto.BlockParams{MaxBytes: 2_000_000, MaxGas: 30},
+	}).UpdateConsensusParams(&tmproto.ConsensusParams{
+		Validator: &tmproto.ValidatorParams{PubKeyTypes: valBLS12381, XVotingPowerThreshold: threshold(150)},
+		Version:   &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_CONSENSUS_VERSION_3},
+	})
+
+	require.NoError(t, direct.ValidateConsensusParams())
+	require.NoError(t, stepwise.ValidateConsensusParams())
+	assert.True(t, direct.Equals(&stepwise))
+	assert.Equal(t, direct.HashConsensusParams(), stepwise.HashConsensusParams())
+	assert.Equal(t, direct.ToProto(), stepwise.ToProto())
+}
+
+// Legacy hashes are part of signed history: blocks at consensus versions 0 to 2
+// must keep the ConsensusHash and NextConsensusHash they were signed with.
+func TestConsensusParamsHashLegacyPinned(t *testing.T) {
+	for _, tc := range []struct {
+		version            int32
+		maxGas             int64
+		heartbeat, silence time.Duration
+		want               string
+	}{
+		{0, -1, 0, 0, "048091BC7DDC283F77BFBF91D73C44DA58C3DF8A9CBC867405D8B7F3DAADA22F"},
+		{0, 0, 0, 0, "C71A56D05AC1E2D0A0D213753AEB9E5A3BB0D26124536188A753823EDBD344FA"},
+		{1, -1, 0, 0, "A76B047F0080C631C7411DB86BE5F7612704460CEDC4725103558A27DF947DF5"},
+		{1, 1000, 3 * time.Second, 20 * time.Second, "8D0FD18357939EBB40307DAF725E8ED5450E1E5200405E0DC2BB9E01E9DBC06F"},
+		{2, -1, 0, 0, "554DF4E132640EA49F8253F353621B335751AA480B463F04C2127CF742A9BCBC"},
+		{2, -1, 2 * time.Second, 10 * time.Second, "9FE27F5C6602985239E97C9A2FC72D4E05CAC1E556E40666186C515822F1923E"},
+		{2, 0, 10 * time.Second, 0, "659C2B98D9AA67FB5B8A182572A779DF3BD292DC71996693345A9EDF0F3127D2"},
+	} {
+		params := *DefaultConsensusParams()
+		params.Version.ConsensusVersion = tc.version
+		params.Block.MaxGas = tc.maxGas
+		params.Timeout.ProposerHeartbeat, params.Timeout.ProposerSilence = tc.heartbeat, tc.silence
+		assert.Equal(t, tc.want, params.HashConsensusParams().String(),
+			"version %d, max gas %d, heartbeat %v, silence %v", tc.version, tc.maxGas, tc.heartbeat, tc.silence)
 	}
 }

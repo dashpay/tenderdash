@@ -16,6 +16,7 @@ import (
 	"github.com/dashpay/tenderdash/crypto"
 	"github.com/dashpay/tenderdash/crypto/bls12381"
 	tmtime "github.com/dashpay/tenderdash/libs/time"
+	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 )
 
 func TestGenesisBad(t *testing.T) {
@@ -412,6 +413,10 @@ func randomGenesisDoc() *GenesisDoc {
 // itself (MaxConsensusVersion), so a complete version 3 genesis fails only that.
 func TestGenesisDocProposerLivenessRequiredFromVersion3(t *testing.T) {
 	genesis := func(version, pair string) []byte {
+		threshold := ""
+		if version == "3" {
+			threshold = `, "threshold": 0`
+		}
 		return []byte(`{
 			"chain_id": "test-chain-liveness-pair",
 			"validator_quorum_type": 100,
@@ -419,7 +424,7 @@ func TestGenesisDocProposerLivenessRequiredFromVersion3(t *testing.T) {
 				"version": {"consensus": "` + version + `"},
 				"synchrony": {"precision": "1", "message_delay": "10"},
 				"timeout": {"propose": "3000000000", "propose_delta": "500000000", "vote": "1000000000", "vote_delta": "500000000"` + pair + `},
-				"validator": {"pub_key_types":["ed25519"]},
+				"validator": {"pub_key_types":["ed25519"]` + threshold + `},
 				"block": {"max_bytes": "100"},
 				"evidence": {"max_age_num_blocks": "100", "max_age_duration": "10"}
 			}
@@ -451,4 +456,88 @@ func TestGenesisDocProposerLivenessRequiredFromVersion3(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A genesis that starts at consensus version 3 or later must set
+// validator.threshold explicitly (0 for quorum default, positive for an
+// override). Older genesis files may still leave it omitted.
+func TestGenesisDocValidatorThresholdRequiredFromVersion3(t *testing.T) {
+	genesis := func(version, threshold string) []byte {
+		return []byte(`{
+			"chain_id": "test-chain-validator-threshold",
+			"validator_quorum_type": 100,
+			"consensus_params": {
+				"version": {"consensus": "` + version + `"},
+				"synchrony": {"precision": "1", "message_delay": "10"},
+				"timeout": {
+					"propose": "3000000000",
+					"propose_delta": "500000000",
+					"vote": "1000000000",
+					"vote_delta": "500000000",
+					"proposer_heartbeat": "1000000000",
+					"proposer_silence": "5000000000"
+				},
+				"validator": {"pub_key_types":["ed25519"]` + threshold + `},
+				"block": {"max_bytes": "100"},
+				"evidence": {"max_age_num_blocks": "100", "max_age_duration": "10"}
+			}
+		}`)
+	}
+	ptr := func(v uint64) *uint64 { return &v }
+
+	t.Run("production version limit", func(t *testing.T) {
+		for _, tc := range []struct {
+			name, version, threshold, err string
+			want                          *uint64
+		}{
+			{"v0 omitted", "0", "", "", nil},
+			{"v2 omitted", "2", "", "", nil},
+			{"v2 zero", "2", `, "threshold": 0`, "", ptr(0)},
+			{"v2 positive", "2", `, "threshold": 150`, "", ptr(150)},
+			{"v3 omitted rejected before version limit", "3", "", "validator.threshold", nil},
+			{"v3 null rejected before version limit", "3", `, "threshold": null`, "validator.threshold", nil},
+			{"v3 zero fails only version limit", "3", `, "threshold": 0`, "unknown consensus version 3", nil},
+			{"v3 positive fails only version limit", "3", `, "threshold": 150`, "unknown consensus version 3", nil},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				genDoc, err := GenesisDocFromJSON(genesis(tc.version, tc.threshold))
+				if tc.err != "" {
+					assert.ErrorContains(t, err, tc.err)
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, genDoc.ConsensusParams.Validator.VotingPowerThreshold)
+			})
+		}
+	})
+
+	t.Run("v3 admitted", func(t *testing.T) {
+		SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
+		for _, tc := range []struct {
+			name, threshold, err string
+			want                 *uint64
+		}{
+			{"v3 omitted rejected", "", "validator.threshold", nil},
+			{"v3 null rejected", `, "threshold": null`, "validator.threshold", nil},
+			{"v3 zero accepted", `, "threshold": 0`, "", ptr(0)},
+			{"v3 positive accepted", `, "threshold": 150`, "", ptr(150)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				genDoc, err := GenesisDocFromJSON(genesis("3", tc.threshold))
+				if tc.err != "" {
+					assert.ErrorContains(t, err, tc.err)
+					return
+				}
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, genDoc.ConsensusParams.Validator.VotingPowerThreshold)
+
+				// Round-trip through JSON preserves explicit 0 vs positive.
+				bz, err := json.Marshal(genDoc)
+				require.NoError(t, err)
+				reloaded, err := GenesisDocFromJSON(bz)
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, reloaded.ConsensusParams.Validator.VotingPowerThreshold)
+			})
+		}
+	})
 }

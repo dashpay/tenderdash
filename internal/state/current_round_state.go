@@ -78,10 +78,14 @@ func (candidate *CurrentRoundState) UpdateBlock(target *types.Block) error {
 	if candidate.Params.Source != PrepareProposalSource {
 		return fmt.Errorf("block can be updated only based on '%s' response, got '%s'", ProcessProposalSource, candidate.Params.Source)
 	}
+	nextConsensusHash, err := candidate.NextConsensusParams.Hash()
+	if err != nil {
+		return fmt.Errorf("next consensus params hash: %w", err)
+	}
 	target.AppHash = candidate.AppHash
 	target.ResultsHash = candidate.ResultsHash
 	target.NextValidatorsHash = candidate.NextValidators.Hash()
-	target.NextConsensusHash = candidate.NextConsensusParams.HashConsensusParams()
+	target.NextConsensusHash = nextConsensusHash
 	target.CoreChainLock = candidate.CoreChainLock
 	if candidate.CoreChainLock != nil {
 		target.CoreChainLockedHeight = candidate.CoreChainLock.CoreBlockHeight
@@ -158,6 +162,16 @@ func (candidate *CurrentRoundState) populateChainlock() error {
 func (candidate *CurrentRoundState) populateConsensusParams() error {
 	updates := candidate.Params.ConsensusParamUpdates
 	if updates == nil || updates.Equal(&tmtypes.ConsensusParams{}) {
+		if err := candidate.Base.ConsensusParams.ValidateVotingPowerThreshold(); err != nil {
+			return fmt.Errorf("error validating consensus params: %w", err)
+		}
+		if updates != nil && candidate.Params.Source == InitChainSource &&
+			candidate.Base.ConsensusParams.Version.FullCommitmentEnabled() {
+			return fmt.Errorf(
+				"error updating consensus params: validator.threshold must be set in InitChain consensus_params at consensus version %d",
+				candidate.Base.ConsensusParams.Version.ConsensusVersion,
+			)
+		}
 		candidate.NextConsensusParams = candidate.Base.ConsensusParams
 		candidate.LastHeightConsensusParamsChanged = candidate.Base.LastHeightConsensusParamsChanged
 		return nil
@@ -171,15 +185,38 @@ func (candidate *CurrentRoundState) populateConsensusParams() error {
 	// NOTE: must not mutate state.ConsensusParams
 	nextParams := current.UpdateConsensusParams(updates)
 	err := nextParams.ValidateConsensusParams()
+	if err == nil {
+		err = current.ValidateUpdate(nextParams)
+	}
+	if err == nil && candidate.Params.Source == InitChainSource &&
+		nextParams.Version.FullCommitmentEnabled() &&
+		!hasExplicitVotingPowerThreshold(updates) {
+		err = fmt.Errorf("validator.threshold must be set in InitChain consensus_params at consensus version %d",
+			nextParams.Version.ConsensusVersion)
+	}
 	if err != nil {
 		return fmt.Errorf("error updating consensus params: %w", err)
 	}
 	candidate.NextConsensusParams = nextParams
 
-	// Change results from this height but only applies to the next height.
-	candidate.LastHeightConsensusParamsChanged = candidate.GetHeight() + 1
+	// A block's update applies from the next height. The InitChain update applies to
+	// the first block itself, like the genesis parameters it amends, so the record of
+	// the initial height must hold them.
+	if candidate.Params.Source == InitChainSource {
+		candidate.LastHeightConsensusParamsChanged = candidate.GetHeight()
+	} else {
+		candidate.LastHeightConsensusParamsChanged = candidate.GetHeight() + 1
+	}
 
 	return nil
+}
+
+func hasExplicitVotingPowerThreshold(updates *tmtypes.ConsensusParams) bool {
+	if updates == nil || updates.Validator == nil {
+		return false
+	}
+	n, ok := updates.Validator.XVotingPowerThreshold.(*tmtypes.ValidatorParams_VotingPowerThreshold)
+	return ok && n != nil
 }
 
 // populateValsetUpdates calculates and populates Validators and LastHeightValidatorsChanged
@@ -197,13 +234,25 @@ func (candidate *CurrentRoundState) populateValsetUpdates() error {
 
 	candidate.NextValidators = newValSet
 
-	if updateSource != InitChainSource && update != nil && len(update.ValidatorUpdates) > 0 {
+	if updateSource != InitChainSource && validatorSetChanged(update, base.Validators, newValSet) {
 		candidate.LastHeightValidatorsChanged = candidate.GetHeight() + 1
 	} else {
 		candidate.LastHeightValidatorsChanged = base.LastHeightValidatorsChanged
 	}
 
 	return nil
+}
+
+func validatorSetChanged(update *abci.ValidatorSetUpdate, prev, next *types.ValidatorSet) bool {
+	if prev.VotingPowerThreshold != next.VotingPowerThreshold {
+		return true
+	}
+	if update == nil {
+		return false
+	}
+	return len(update.ValidatorUpdates) > 0 ||
+		!bytes.Equal(prev.QuorumHash, next.QuorumHash) ||
+		!next.ThresholdPublicKey.Equals(prev.ThresholdPublicKey)
 }
 
 // RoundParams contains parameters received from ABCI which are necessary for reaching a consensus
