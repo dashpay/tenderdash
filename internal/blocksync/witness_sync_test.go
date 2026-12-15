@@ -225,6 +225,7 @@ func TestWrongSidecarMarksItsPeerFaulty(t *testing.T) {
 	resp, err := BlockResponseFromProto(&bcproto.BlockResponse{Block: wb.served, Commit: wb.commit.ToProto()}, "block peer")
 	require.NoError(t, err)
 	require.NoError(t, pool.addBlock(*resp))
+	require.False(t, pool.awaitsSidecar(1))
 	blockClient.On("Send", mock.Anything, mock.MatchedBy(func(peerErr p2p.PeerError) bool {
 		return peerErr.NodeID == "bad" && errors.Is(peerErr.Err, errWrongSidecar)
 	})).Once().Return(nil)
@@ -240,6 +241,9 @@ func TestWrongSidecarMarksItsPeerFaulty(t *testing.T) {
 
 	require.Zero(t, applier.store.Height())
 	require.Contains(t, pool.pendingToApply, int64(1), "the block is not the peer's fault")
+	require.True(t, pool.pendingToApply[1].sidecarNeeded, "the verified block awaits its sidecar")
+	require.True(t, pool.awaitsSidecar(1))
+	require.True(t, pool.stallSnapshot().awaitingSidecar)
 	require.Empty(t, pool.pendingWitness)
 	_, found := pool.peerStore.Get("bad")
 	require.False(t, found)

@@ -922,6 +922,7 @@ func (s *Synchronizer) applyBlock(ctx context.Context) (BlockResponse, error) {
 			s.markSidecarNeeded(resp)
 			return BlockResponse{}, nil
 		case errors.Is(err, errWrongSidecar):
+			s.markSidecarNeeded(resp)
 			return BlockResponse{PeerID: witness.PeerID, ConnID: witness.ConnID, Height: resp.Height},
 				fmt.Errorf("cannot apply block: %w", err)
 		case err != nil:
