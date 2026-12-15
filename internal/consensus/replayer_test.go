@@ -697,6 +697,110 @@ func TestBlockReplayerInitChainVersion3ValidatorThreshold(t *testing.T) {
 	}
 }
 
+func TestHandshakerKVStoreVersion3Genesis(t *testing.T) {
+	ctx := t.Context()
+	const (
+		v3               = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+		maxWitnessBytes  = int64(1 << 20)
+		witnessRetention = int64(100)
+	)
+	ptr := func(v uint64) *uint64 { return &v }
+	keys := []string{tmtypes.ABCIPubKeyTypeBLS12381}
+
+	testCases := []struct {
+		name             string
+		genesisThreshold uint64
+		scheduled        *tmproto.ConsensusParams
+		wantThreshold    uint64
+		wantErr          string
+	}{
+		{
+			name:             "fresh startup without scheduled update retains genesis threshold and witness limits",
+			genesisThreshold: 200,
+			wantThreshold:    200,
+		},
+		{
+			name:             "explicitly scheduled empty update at initial height is preserved and rejected",
+			genesisThreshold: 200,
+			scheduled:        &tmproto.ConsensusParams{},
+			wantErr:          "validator.threshold",
+		},
+		{
+			name:             "explicitly scheduled update at initial height is applied",
+			genesisThreshold: 200,
+			scheduled: &tmproto.ConsensusParams{
+				Validator: &tmproto.ValidatorParams{
+					PubKeyTypes: keys,
+					XVotingPowerThreshold: &tmproto.ValidatorParams_VotingPowerThreshold{
+						VotingPowerThreshold: 150,
+					},
+				},
+			},
+			wantThreshold: 150,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			logger := log.NewNopLogger()
+			eventBus := eventbus.NewDefault(logger)
+			require.NoError(t, eventBus.Start(ctx))
+
+			app, err := kvstore.NewMemoryApp(kvstore.WithLogger(logger))
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = app.Close() })
+
+			params := tmtypes.DefaultConsensusParams()
+			params.Version.ConsensusVersion = v3
+			params.Validator.VotingPowerThreshold = ptr(tc.genesisThreshold)
+			params.Timeout.ProposerHeartbeat = time.Second
+			params.Timeout.ProposerSilence = 5 * time.Second
+			params.Block.MaxWitnessBytes = maxWitnessBytes
+			params.Block.WitnessRetention = witnessRetention
+
+			genDoc, _ := factory.RandGenesisDoc(5, params)
+			require.NoError(t, genDoc.ValidateAndComplete())
+
+			if tc.scheduled != nil {
+				app.AddConsensusParamsUpdate(*tc.scheduled, genDoc.InitialHeight)
+			}
+
+			smState, err := sm.MakeGenesisState(genDoc)
+			require.NoError(t, err)
+
+			proxyApp := proxy.New(abciclient.NewLocalClient(logger, app), logger, proxy.NopMetrics())
+			require.NoError(t, proxyApp.Start(ctx))
+
+			stateStore := sm.NewStore(dbm.NewMemDB())
+			blockStore := store.NewBlockStore(dbm.NewMemDB())
+			proposerProTxHash := smState.GetProposerFromState(genDoc.InitialHeight, 0).ProTxHash
+			replayer := newBlockReplayer(stateStore, blockStore, genDoc, eventBus, proxyApp, proposerProTxHash)
+			handshaker := NewHandshaker(replayer, logger, smState)
+
+			_, err = handshaker.Handshake(ctx, proxyApp)
+			if tc.wantErr != "" {
+				assert.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+
+			loaded, err := stateStore.Load()
+			require.NoError(t, err)
+			assert.Equal(t, v3, loaded.ConsensusParams.Version.ConsensusVersion)
+			assert.Equal(t, ptr(tc.wantThreshold), loaded.ConsensusParams.Validator.VotingPowerThreshold)
+			assert.Equal(t, tc.wantThreshold, loaded.Validators.VotingPowerThreshold)
+			assert.Equal(t, maxWitnessBytes, loaded.ConsensusParams.Block.MaxWitnessBytes)
+			assert.Equal(t, witnessRetention, loaded.ConsensusParams.Block.WitnessRetention)
+
+			storedParams, err := stateStore.LoadConsensusParams(genDoc.InitialHeight)
+			require.NoError(t, err)
+			assert.Equal(t, ptr(tc.wantThreshold), storedParams.Validator.VotingPowerThreshold)
+			assert.Equal(t, maxWitnessBytes, storedParams.Block.MaxWitnessBytes)
+			assert.Equal(t, witnessRetention, storedParams.Block.WitnessRetention)
+		})
+	}
+}
+
 // initChainState runs InitChain through the block replayer for a genesis of
 // factory.MockValidatorSet with params, the application answering with update,
 // and returns the stored state and the error of the replay.
