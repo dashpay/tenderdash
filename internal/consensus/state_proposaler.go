@@ -115,8 +115,9 @@ func (p *Proposaler) Set(
 	}
 	// Only the proposer's signature covers the witness part set header: a
 	// commit that matches the proposal does not.
-	if signed && proposal.WitnessPartSetHeader != nil {
-		collectProposalWitness(rs, *proposal.WitnessPartSetHeader)
+	if signed && p.committedState.ConsensusParams.Version.SegregatedWitnessEnabled() &&
+		proposal.WitnessPartSetHeader != nil {
+		collectProposalWitness(rs, proposal.BlockID, *proposal.WitnessPartSetHeader)
 	}
 
 	p.logger.Info("received proposal",
@@ -134,11 +135,15 @@ func (p *Proposaler) Set(
 // without a POL round.
 func (p *Proposaler) Create(ctx context.Context, height int64, round int32, rs *cstypes.RoundState) error {
 	block, blockParts, polRound := rs.ValidBlock, rs.ValidBlockParts, rs.ValidRound
+	segwitEnabled := p.committedState.ConsensusParams.Version.SegregatedWitnessEnabled()
 	var witnessParts *types.PartSet
-	if w := blockWitness(rs.ValidBlock, rs.ValidWitness); w != nil && w.Verdict == cstypes.WitnessValid {
-		witnessParts = w.Parts
-	}
-	if !p.checkValidBlock(rs) {
+	if p.checkValidBlock(rs) {
+		if segwitEnabled {
+			if w := validBlockWitnessForCreate(rs); w != nil {
+				witnessParts = w.Parts
+			}
+		}
+	} else {
 		// Receivers check the polka at POLRound against the proposed block, and
 		// a new block has none: ValidRound here would make them prevote nil.
 		polRound = -1
@@ -157,7 +162,7 @@ func (p *Proposaler) Create(ctx context.Context, height int64, round int32, rs *
 
 	// Make proposal
 	proposal := makeProposal(height, round, polRound, block, blockParts)
-	if p.committedState.ConsensusParams.Version.SegregatedWitnessEnabled() && block.WitnessPartSetHeader != nil {
+	if segwitEnabled && block.WitnessPartSetHeader != nil {
 		proposal.WitnessPartSetHeader = &types.PartSetHeader{
 			Total: block.WitnessPartSetHeader.Total,
 			Hash:  bytes.Clone(block.WitnessPartSetHeader.Hash),
@@ -177,7 +182,7 @@ func (p *Proposaler) Create(ctx context.Context, height int64, round int32, rs *
 	p.logger.Debug("signed proposal", "proposal", proposal)
 	p.sendMessages(ctx, &ProposalMessage{proposal})
 	p.sendMessages(ctx, blockPartsToMessages(rs.Height, rs.Round, blockParts)...)
-	if witnessParts != nil {
+	if segwitEnabled && witnessParts != nil && witnessParts.IsComplete() {
 		p.sendMessages(ctx, witnessPartsToMessages(rs.Height, rs.Round, witnessParts)...)
 	}
 	return nil
@@ -230,12 +235,12 @@ func (p *Proposaler) checkValidBlock(rs *cstypes.RoundState) bool {
 	if rs.ValidBlock == nil {
 		return false
 	}
-	w := blockWitness(rs.ValidBlock, rs.ValidWitness)
-	if (rs.ValidBlock.WitnessPartSetHeader != nil && (w == nil || w.Verdict != cstypes.WitnessValid)) ||
-		(w != nil && w.Verdict == cstypes.WitnessInvalid) {
-		p.logger.Debug("valid block has no valid witness sidecar held; proposing a new block",
-			"height", rs.Height, "round", rs.ValidRound, "block", rs.ValidBlock.Hash())
-		return false
+	if p.committedState.ConsensusParams.Version.SegregatedWitnessEnabled() {
+		if w := verifiedInvalidWitness(rs.ValidBlock, rs.ValidWitness); w != nil {
+			p.logger.Debug("valid block has an invalid witness sidecar; proposing a new block",
+				"height", rs.Height, "round", rs.ValidRound, "block", rs.ValidBlock.Hash())
+			return false
+		}
 	}
 	sp := p.committedState.ConsensusParams.Synchrony.SynchronyParamsOrDefaults()
 	if rs.Height == p.committedState.InitialHeight {

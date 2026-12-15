@@ -172,6 +172,9 @@ func (c *EnterPrecommitAction) Execute(ctx context.Context, stateEvent StateEven
 		if lockedMatches {
 			logger.Debug("precommit step: +2/3 prevoted locked block; relocking", "hash", blockID.Hash)
 			stateData.LockedRound = round
+			if witnessRulesAt(stateData, stateData.Height) {
+				stateData.LockedWitness = refreshSlotWitness(stateData.LockedBlock, stateData.LockedWitness, stateData.ProposalWitness)
+			}
 
 			c.eventPublisher.PublishRelockEvent(stateData.RoundState)
 			c.voteSigner.signAddVote(ctx, stateData, tmproto.PrecommitType, blockID)

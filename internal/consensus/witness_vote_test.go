@@ -339,8 +339,10 @@ func TestProposalCompleteNeedsSidecar(t *testing.T) {
 	require.Empty(t, h.app.requests())
 }
 
-// A recorded valid block is proposed again only with its valid sidecar.
-func TestReproposalNeedsSidecar(t *testing.T) {
+// A timely recorded valid block is proposed again even while its sidecar is
+// still collecting, shares the sidecar once validated, and is refused when its
+// sidecar is verified invalid.
+func TestReproposalSidecarVerdicts(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	h := newWitnessHarness(ctx, t)
@@ -350,11 +352,14 @@ func TestReproposalNeedsSidecar(t *testing.T) {
 	h.sd.updateValidBlock()
 	h.sd.ValidBlockRecvTime = time.Now()
 	proposer := h.proposaler()
-	require.False(t, proposer.checkValidBlock(&h.sd.RoundState))
+	require.True(t, proposer.checkValidBlock(&h.sd.RoundState), "timely valid block is re-proposed while sidecar is collecting")
 
 	h.recvWitness(p.witnessParts)
 	require.Equal(t, cstypes.WitnessValid, h.sd.ValidWitness.Verdict, "the valid slot shares the sidecar")
 	require.True(t, proposer.checkValidBlock(&h.sd.RoundState))
+
+	h.sd.ValidWitness = h.sd.ValidWitness.With(cstypes.WitnessInvalid, fmt.Errorf("test"))
+	require.False(t, proposer.checkValidBlock(&h.sd.RoundState), "verified invalid sidecar causes a fresh proposal")
 }
 
 // A polka block whose sidecar is not held is not processed for its precommits,

@@ -445,8 +445,22 @@ func (s *StateData) updateValidBlock() bool {
 		}
 		s.ValidBlockParts = s.ProposalBlockParts
 		s.ValidWitness = s.ProposalWitness
+		if witnessRulesAt(s, s.Height) && s.ValidBlockParts != nil {
+			if reused := reusableBlockWitnessForID(&s.RoundState, blockID); reused != nil {
+				s.ValidWitness = reused
+			}
+		}
 
 		return true
+	}
+
+	if witnessRulesAt(s, s.Height) {
+		s.ValidWitness = refreshSlotWitness(s.ValidBlock, s.ValidWitness, s.ProposalWitness)
+		if s.ValidBlockParts != nil {
+			if reused := reusableBlockWitnessForID(&s.RoundState, blockID); reused != nil {
+				s.ValidWitness = reused
+			}
+		}
 	}
 
 	s.logger.Debug("valid block is already up to date, not updating",
@@ -466,6 +480,11 @@ func (s *StateData) updateLockedBlock() {
 	s.LockedBlock = s.ProposalBlock
 	s.LockedBlockParts = s.ProposalBlockParts
 	s.LockedWitness = s.ProposalWitness
+	if witnessRulesAt(s, s.Height) && s.LockedBlock != nil && s.LockedBlockParts != nil {
+		if reused := reusableBlockWitnessForID(&s.RoundState, s.LockedBlock.BlockID(s.LockedBlockParts)); reused != nil {
+			s.LockedWitness = reused
+		}
+	}
 }
 
 // readyToApplyCommit verifies commit's threshold signature against the commit's
@@ -634,12 +653,20 @@ func (s *StateData) retargetTo(blockID types.BlockID, reason retargetReason) {
 		// outliving its parts reads as held over a set with nothing in it.
 		s.ProposalBlock = nil
 		s.ProposalWitness = nil
+		if witnessRulesAt(s, s.Height) {
+			s.ProposalWitness = reusableBlockWitnessForID(&s.RoundState, blockID)
+		}
 		s.metrics.MarkBlockGossipStarted()
 		s.ProposalBlockParts = types.NewPartSetFromHeader(blockID.PartSetHeader)
 	} else if !s.ProposalBlockHasID(blockID) {
 		// The parts are kept, and the sidecar with them: the block assembled
 		// from these parts has the same witness part set header.
 		s.ProposalBlock = nil
+		if witnessRulesAt(s, s.Height) && (s.ProposalWitness == nil || s.ProposalWitness.Verdict == cstypes.WitnessCollecting) {
+			if reused := reusableBlockWitnessForID(&s.RoundState, blockID); reused != nil {
+				s.ProposalWitness = reused
+			}
+		}
 	}
 }
 
@@ -680,9 +707,19 @@ func (s *StateData) replaceProposalBlockOnLockedBlock(blockID types.BlockID) {
 		return
 	}
 	s.dropStaleProposal(blockID, retargetOnLockedBlock)
+	witness := s.LockedWitness
+	if witnessRulesAt(s, s.Height) && verifiedValidWitness(s.LockedBlock, witness) == nil {
+		if w := verifiedValidWitness(s.LockedBlock, s.ProposalWitness); w != nil && s.ProposalBlockParts != nil && s.ProposalBlockHasID(blockID) {
+			witness = w
+			s.LockedWitness = w
+		} else if w := reusableBlockWitnessForID(&s.RoundState, blockID); w != nil {
+			witness = w
+			s.LockedWitness = w
+		}
+	}
 	s.ProposalBlock = s.LockedBlock
 	s.ProposalBlockParts = s.LockedBlockParts
-	s.ProposalWitness = s.LockedWitness
+	s.ProposalWitness = witness
 	s.logger.Trace("commit is for a locked block; set ProposalBlock=LockedBlock", "block_hash", blockID.Hash)
 }
 
