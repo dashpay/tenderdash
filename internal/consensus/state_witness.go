@@ -67,9 +67,10 @@ func witnessHeadersEqual(a, b *types.PartSetHeader) bool {
 
 // collectProposalWitness starts collecting the sidecar a verified proposal
 // names, reusing a complete, validated sidecar already held for blockID and
-// header in the valid or locked slot. Nothing changes if parts for the same
-// header are under way or the assembled block has fixed the sidecar already.
-// The header has been checked against its bounds.
+// header in the valid or locked slot, or resuming parts already collected for
+// that assembled block when no verified verdict is held. Nothing changes if
+// the assembled block has fixed the sidecar already. The header has been
+// checked against its bounds.
 func collectProposalWitness(rs *cstypes.RoundState, blockID types.BlockID, header types.PartSetHeader) {
 	if w := rs.ProposalWitness; w != nil && w.FromBlock {
 		return
@@ -78,19 +79,28 @@ func collectProposalWitness(rs *cstypes.RoundState, blockID types.BlockID, heade
 		rs.ProposalWitness = reused
 		return
 	}
-	if rs.ProposalWitness.Holds(header) {
+	if w := rs.ProposalWitness; w.Holds(header) {
+		if w.Verdict == cstypes.WitnessCollecting && w.Parts != nil &&
+			retainedInvalidBlockWitness(rs, blockID, header) == nil {
+			mergeRetainedCollectingParts(rs, blockID, header, w.Parts)
+		}
 		return
 	}
-	rs.ProposalWitness = &cstypes.BlockWitness{Header: header, Parts: types.NewPartSetFromHeader(header)}
+	parts := types.NewPartSetFromHeader(header)
+	if retainedInvalidBlockWitness(rs, blockID, header) == nil {
+		mergeRetainedCollectingParts(rs, blockID, header, parts)
+	}
+	rs.ProposalWitness = &cstypes.BlockWitness{Header: header, Parts: parts}
 }
 
 // adoptBlockWitness points the round's sidecar at the one the assembled
 // ProposalBlock commits to: a verified valid sidecar already held for this
 // block in the valid or locked slot is reused first, otherwise a block-backed
 // invalid verdict retained in those slots for the same block and commitment is
-// restored, otherwise parts collected for that header are kept and any others
-// dropped. A block whose commitment is not valid gets the invalid verdict at
-// once, with nothing allocated for it.
+// restored, otherwise parts collected for that header — together with any
+// block-backed collecting parts retained for the same block and commitment —
+// are kept and any others dropped. A block whose commitment is not valid gets
+// the invalid verdict at once, with nothing allocated for it.
 func (s *StateData) adoptBlockWitness() {
 	block := s.ProposalBlock
 	if block == nil || !witnessRulesAt(s, s.Height) {
@@ -134,9 +144,23 @@ func (s *StateData) adoptBlockWitness() {
 	if w.Holds(*header) {
 		adopted := *w
 		adopted.FromBlock = true
+		if adopted.Verdict == cstypes.WitnessCollecting {
+			if adopted.Parts == nil || !adopted.Parts.HasHeader(*header) {
+				adopted.Parts = types.NewPartSetFromHeader(*header)
+			}
+			if s.ProposalBlockParts != nil {
+				mergeRetainedCollectingParts(&s.RoundState, block.BlockID(s.ProposalBlockParts), *header, adopted.Parts)
+			}
+		}
 		s.updateProposalWitness(&adopted)
 	} else {
-		s.ProposalWitness = &cstypes.BlockWitness{Header: *header, Parts: types.NewPartSetFromHeader(*header), FromBlock: true}
+		parts := types.NewPartSetFromHeader(*header)
+		if s.ProposalBlockParts != nil {
+			mergeRetainedCollectingParts(&s.RoundState, block.BlockID(s.ProposalBlockParts), *header, parts)
+		}
+		adopted := &cstypes.BlockWitness{Header: *header, Parts: parts, FromBlock: true}
+		s.ProposalWitness = adopted
+		s.syncBlockWitnessSlots(adopted)
 	}
 	s.validateSidecar()
 }
@@ -175,7 +199,7 @@ func (s *StateData) updateProposalWitness(w *cstypes.BlockWitness) {
 	s.syncBlockWitnessSlots(w)
 }
 
-// syncBlockWitnessSlots propagates a block-verified verdict w for ProposalBlock
+// syncBlockWitnessSlots propagates a block-backed witness w for ProposalBlock
 // to ValidWitness and LockedWitness whenever the slot holds the same block and
 // commitment, even across rounds where object identity differs.
 func (s *StateData) syncBlockWitnessSlots(w *cstypes.BlockWitness) {
@@ -191,9 +215,9 @@ func (s *StateData) syncBlockWitnessSlots(w *cstypes.BlockWitness) {
 	}
 }
 
-// refreshSlotWitness returns candidate when it is a block-verified verdict for
-// block that upgrades current, and current otherwise. A verified valid sidecar
-// is never downgraded.
+// refreshSlotWitness returns candidate when it is a block-backed witness for
+// block that upgrades current, and current otherwise. Verified valid and
+// invalid verdicts are never downgraded.
 func refreshSlotWitness(block *types.Block, current, candidate *cstypes.BlockWitness) *cstypes.BlockWitness {
 	if w := verifiedValidWitness(block, candidate); w != nil {
 		return w
@@ -202,6 +226,15 @@ func refreshSlotWitness(block *types.Block, current, candidate *cstypes.BlockWit
 		return current
 	}
 	if w := verifiedInvalidWitness(block, candidate); w != nil {
+		return w
+	}
+	if verifiedInvalidWitness(block, current) != nil {
+		return current
+	}
+	if w := retainedCollectingWitness(block, candidate); w != nil {
+		if prev := retainedCollectingWitness(block, current); prev != nil {
+			mergePartSetParts(w.Parts, prev.Parts)
+		}
 		return w
 	}
 	return current
@@ -277,6 +310,63 @@ func retainedInvalidBlockWitness(
 		}
 	}
 	return nil
+}
+
+// retainedCollectingWitness returns w when it is a block-backed collecting
+// sidecar for block's witness commitment with parts matching its header.
+func retainedCollectingWitness(block *types.Block, w *cstypes.BlockWitness) *cstypes.BlockWitness {
+	if block == nil || block.WitnessPartSetHeader == nil {
+		return nil
+	}
+	w = blockWitness(block, w)
+	if w == nil || !w.FromBlock || w.Verdict != cstypes.WitnessCollecting ||
+		w.Parts == nil || !w.Parts.HasHeader(*block.WitnessPartSetHeader) {
+		return nil
+	}
+	return w
+}
+
+// mergeRetainedCollectingParts copies parts from any block-backed
+// WitnessCollecting sidecar retained in the valid or locked slot for blockID
+// and header into dst.
+func mergeRetainedCollectingParts(
+	rs *cstypes.RoundState,
+	blockID types.BlockID,
+	header types.PartSetHeader,
+	dst *types.PartSet,
+) {
+	if dst == nil || !dst.HasHeader(header) {
+		return
+	}
+	if rs.ValidBlockParts != nil && rs.ValidBlockHasID(blockID) &&
+		rs.ValidBlock.WitnessPartSetHeader != nil && rs.ValidBlock.WitnessPartSetHeader.Equals(header) {
+		if w := retainedCollectingWitness(rs.ValidBlock, rs.ValidWitness); w != nil {
+			mergePartSetParts(dst, w.Parts)
+		}
+	}
+	if rs.LockedBlockParts != nil && rs.LockedBlockHasID(blockID) &&
+		rs.LockedBlock.WitnessPartSetHeader != nil && rs.LockedBlock.WitnessPartSetHeader.Equals(header) {
+		if w := retainedCollectingWitness(rs.LockedBlock, rs.LockedWitness); w != nil {
+			mergePartSetParts(dst, w.Parts)
+		}
+	}
+}
+
+// mergePartSetParts copies any canonically sized parts present in src and
+// missing from dst when both share the same header.
+func mergePartSetParts(dst, src *types.PartSet) {
+	if dst == nil || src == nil || dst == src || !dst.HasHeader(src.Header()) {
+		return
+	}
+	header := dst.Header()
+	for i := 0; i < int(src.Total()); i++ {
+		if dst.GetPart(i) != nil {
+			continue
+		}
+		if part := src.GetPart(i); part != nil && types.ValidateWitnessPartLength(header, part) == nil {
+			_, _ = dst.AddPart(part)
+		}
+	}
 }
 
 // validBlockWitnessForCreate returns a complete, validated sidecar held for

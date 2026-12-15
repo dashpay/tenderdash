@@ -1200,3 +1200,423 @@ func TestAdoptBlockWitnessRestoresRetainedInvalidVerdict(t *testing.T) {
 		require.NotPanics(t, func() { h.sd.haltOnInvalidCommittedBlock() })
 	})
 }
+
+// TestResumeRetainedCollectingWitnessAcrossRounds verifies that when a block is
+// re-proposed in a later round, retained WitnessCollecting parts are resumed
+// only for the matching full BlockID, witness header, and FromBlock binding to
+// the assembled block, preserved across block adoption, never sent or voted on
+// before full validation, and overridden by verified valid or invalid verdicts.
+func TestResumeRetainedCollectingWitnessAcrossRounds(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	for _, slot := range []string{"valid", "locked"} {
+		t.Run("resumes from "+slot+" slot and votes only after remaining part validates", func(t *testing.T) {
+			h := newWitnessHarness(ctx, t)
+			p := h.propose(nil, nil)
+			require.Equal(t, uint32(2), p.witnessParts.Total())
+			blockID := p.block.BlockID(p.parts)
+
+			// Round 1: assemble block and collect only part 0 of 2.
+			h.recvProposal(p.proposal)
+			h.recvBlock(p.parts)
+			require.NoError(t, h.addWitnessPart(p.witnessParts.GetPart(0)))
+			require.Equal(t, cstypes.WitnessCollecting, h.verdict())
+			require.True(t, h.sd.ProposalWitness.FromBlock)
+			retained := h.sd.ProposalWitness
+
+			h.addPolka(1, blockID)
+			if slot == "valid" {
+				require.Same(t, retained, h.sd.ValidWitness)
+				require.Nil(t, h.sd.LockedBlock)
+			} else {
+				h.sd.LockedRound = 1
+				h.sd.LockedBlock = p.block
+				h.sd.LockedBlockParts = p.parts
+				h.sd.LockedWitness = retained
+				h.sd.ValidRound = -1
+				h.sd.ValidBlock = nil
+				h.sd.ValidBlockParts = nil
+				h.sd.ValidWitness = nil
+				require.NoError(t, h.sd.Save())
+			}
+
+			// Parts-sending helper stays valid-only for collecting witnesses.
+			require.Nil(t, validBlockWitnessForCreate(&h.sd.RoundState))
+
+			// Round 2: Proposal* are cleared while the retained slot survives.
+			h.enterRound(2)
+			h.sd.Step = cstypes.RoundStepPropose
+			require.NoError(t, h.sd.Save())
+			require.Nil(t, h.sd.ProposalWitness)
+
+			// Re-proposal resumes part 0 without marking FromBlock or Valid.
+			prop2 := h.reproposalFor(h.vss[0], 2, 1, p.block, p.parts)
+			h.recvProposal(prop2)
+			require.NotSame(t, retained, h.sd.ProposalWitness)
+			require.Equal(t, cstypes.WitnessCollecting, h.verdict())
+			require.False(t, h.sd.ProposalWitness.FromBlock)
+			require.NotNil(t, h.sd.ProposalWitness.Parts.GetPart(0))
+			require.Nil(t, h.sd.ProposalWitness.Parts.GetPart(1))
+
+			// Block adoption preserves part 0 and still forbids voting before full validation.
+			h.drainInternalMsgs()
+			h.recvBlock(p.parts)
+			require.Equal(t, cstypes.WitnessCollecting, h.verdict())
+			require.True(t, h.sd.ProposalWitness.FromBlock)
+			require.NotNil(t, h.sd.ProposalWitness.Parts.GetPart(0))
+			require.Nil(t, h.sd.ProposalWitness.Parts.GetPart(1))
+			require.Equal(t, cstypes.RoundStepPropose, h.sd.Step)
+			require.False(t, h.sd.isProposalComplete())
+			require.ErrorIs(t, h.sd.isValidForPrevote(), errSidecarNotHeld)
+			require.Empty(t, extractPrevotes(h.drainInternalMsgs()))
+			require.Empty(t, h.app.requests())
+
+			// Delivering only the remaining part (part 1) completes, validates, and permits voting.
+			require.NoError(t, h.addWitnessPart(p.witnessParts.GetPart(1)))
+			require.Equal(t, cstypes.WitnessValid, h.verdict())
+			require.True(t, sidecarReady(&h.sd.RoundState))
+			require.Equal(t, cstypes.RoundStepPrevote, h.sd.Step)
+			votes := extractPrevotes(h.drainInternalMsgs())
+			require.Len(t, votes, 1)
+			require.True(t, votes[0].BlockID.Equals(blockID))
+			require.Len(t, h.app.requests(), 1)
+			require.False(t, h.app.requests()[0].WitnessesOmitted)
+			if slot == "valid" {
+				require.Equal(t, cstypes.WitnessValid, h.sd.ValidWitness.Verdict)
+			} else {
+				require.Equal(t, cstypes.WitnessValid, h.sd.LockedWitness.Verdict)
+			}
+		})
+	}
+
+	t.Run("remaining part before block completes and validates on adoption", func(t *testing.T) {
+		h := newWitnessHarness(ctx, t)
+		p := h.propose(nil, nil)
+		require.Equal(t, uint32(2), p.witnessParts.Total())
+		blockID := p.block.BlockID(p.parts)
+
+		h.recvProposal(p.proposal)
+		h.recvBlock(p.parts)
+		require.NoError(t, h.addWitnessPart(p.witnessParts.GetPart(0)))
+		h.addPolka(1, blockID)
+
+		h.enterRound(2)
+		h.sd.Step = cstypes.RoundStepPropose
+		require.NoError(t, h.sd.Save())
+
+		prop2 := h.reproposalFor(h.vss[0], 2, 1, p.block, p.parts)
+		h.recvProposal(prop2)
+		require.NotNil(t, h.sd.ProposalWitness.Parts.GetPart(0))
+		require.Nil(t, h.sd.ProposalWitness.Parts.GetPart(1))
+
+		// Remaining part arrives before block parts: complete, but still unvalidated.
+		h.drainInternalMsgs()
+		require.NoError(t, h.addWitnessPart(p.witnessParts.GetPart(1)))
+		require.True(t, h.sd.ProposalWitness.Parts.IsComplete())
+		require.Equal(t, cstypes.WitnessCollecting, h.verdict())
+		require.False(t, h.sd.ProposalWitness.FromBlock)
+		require.Equal(t, cstypes.RoundStepPropose, h.sd.Step)
+		require.Empty(t, extractPrevotes(h.drainInternalMsgs()))
+		require.Empty(t, h.app.requests())
+
+		// Assembling the block preserves both parts, validates, and permits voting.
+		h.recvBlock(p.parts)
+		require.Equal(t, cstypes.WitnessValid, h.verdict())
+		require.True(t, h.sd.ProposalWitness.FromBlock)
+		require.Equal(t, cstypes.RoundStepPrevote, h.sd.Step)
+		votes := extractPrevotes(h.drainInternalMsgs())
+		require.Len(t, votes, 1)
+		require.True(t, votes[0].BlockID.Equals(blockID))
+		require.Len(t, h.app.requests(), 1)
+		require.False(t, h.app.requests()[0].WitnessesOmitted)
+	})
+
+	t.Run("adoption without prior proposal resumes retained parts and merges proposal parts", func(t *testing.T) {
+		h := newWitnessHarness(ctx, t)
+		p := h.propose(nil, nil)
+		require.Equal(t, uint32(2), p.witnessParts.Total())
+		blockID := p.block.BlockID(p.parts)
+
+		h.recvProposal(p.proposal)
+		h.recvBlock(p.parts)
+		require.NoError(t, h.addWitnessPart(p.witnessParts.GetPart(0)))
+		h.addPolka(1, blockID)
+
+		// Without a prior proposal in round 2, adoption still resumes part 0.
+		h.enterRound(2)
+		h.sd.ProposalBlock = p.block
+		h.sd.ProposalBlockParts = p.parts
+		h.sd.ProposalWitness = nil
+		h.sd.adoptBlockWitness()
+		require.Equal(t, cstypes.WitnessCollecting, h.verdict())
+		require.True(t, h.sd.ProposalWitness.FromBlock)
+		require.NotNil(t, h.sd.ProposalWitness.Parts.GetPart(0))
+		require.Nil(t, h.sd.ProposalWitness.Parts.GetPart(1))
+		require.False(t, sidecarReady(&h.sd.RoundState))
+
+		// Adoption also merges part 1 already in ProposalWitness with retained part 0.
+		h.enterRound(3)
+		onlyPart1 := types.NewPartSetFromHeader(*p.block.WitnessPartSetHeader)
+		_, err := onlyPart1.AddPart(p.witnessParts.GetPart(1))
+		require.NoError(t, err)
+		h.sd.ProposalBlock = p.block
+		h.sd.ProposalBlockParts = p.parts
+		h.sd.ProposalWitness = &cstypes.BlockWitness{
+			Header:  *p.block.WitnessPartSetHeader,
+			Parts:   onlyPart1,
+			Verdict: cstypes.WitnessCollecting,
+		}
+		h.sd.adoptBlockWitness()
+		require.Equal(t, cstypes.WitnessValid, h.verdict())
+		require.True(t, h.sd.ProposalWitness.FromBlock)
+		require.True(t, sidecarReady(&h.sd.RoundState))
+	})
+
+	t.Run("proposer re-proposing incomplete retained sidecar queues no witness parts and prevotes nil until remaining part", func(t *testing.T) {
+		h := newWitnessHarness(ctx, t)
+		p := h.propose(nil, nil)
+		require.Equal(t, uint32(2), p.witnessParts.Total())
+		blockID := p.block.BlockID(p.parts)
+
+		h.recvProposal(p.proposal)
+		h.recvBlock(p.parts)
+		require.NoError(t, h.addWitnessPart(p.witnessParts.GetPart(0)))
+		h.addPolka(1, blockID)
+
+		// Local node proposes round 2: queues proposal and block parts, zero witness parts.
+		h.enterRound(2)
+		h.drainInternalMsgs()
+		h.enterPropose()
+		queued := h.drainInternalMsgs()
+		qp := unpackQueuedProposal(t, queued)
+		require.Equal(t, blockID, qp.proposal.BlockID)
+		require.Equal(t, int32(1), qp.proposal.POLRound)
+		require.Empty(t, qp.witnessParts, "collecting sidecar must never be sent with re-proposal")
+
+		for _, mi := range queued {
+			require.NoError(t, h.cs.msgDispatcher.dispatch(h.ctx, &h.sd, mi))
+		}
+		require.Equal(t, cstypes.WitnessCollecting, h.verdict())
+		require.NotNil(t, h.sd.ProposalWitness.Parts.GetPart(0))
+		require.Nil(t, h.sd.ProposalWitness.Parts.GetPart(1))
+		require.Equal(t, cstypes.RoundStepPropose, h.sd.Step)
+
+		// Entering prevote before remaining part arrives must prevote nil.
+		h.drainInternalMsgs()
+		h.enterPrevote()
+		votes := extractPrevotes(h.drainInternalMsgs())
+		require.Len(t, votes, 1)
+		require.True(t, votes[0].BlockID.IsNil())
+		require.Empty(t, h.app.requests())
+	})
+
+	t.Run("verified valid and invalid verdicts take precedence over retained collecting parts", func(t *testing.T) {
+		for _, invalid := range []bool{false, true} {
+			name := "valid beats collecting"
+			if invalid {
+				name = "invalid beats collecting"
+			}
+			t.Run(name, func(t *testing.T) {
+				h := newWitnessHarness(ctx, t)
+				p := h.propose(nil, nil)
+				blockID := p.block.BlockID(p.parts)
+				partial := types.NewPartSetFromHeader(*p.block.WitnessPartSetHeader)
+				_, err := partial.AddPart(p.witnessParts.GetPart(0))
+				require.NoError(t, err)
+				collecting := &cstypes.BlockWitness{
+					Header:    *p.block.WitnessPartSetHeader,
+					Parts:     partial,
+					Verdict:   cstypes.WitnessCollecting,
+					FromBlock: true,
+				}
+				var verdictWitness *cstypes.BlockWitness
+				if invalid {
+					verdictWitness = &cstypes.BlockWitness{
+						Header:    *p.block.WitnessPartSetHeader,
+						Verdict:   cstypes.WitnessInvalid,
+						FromBlock: true,
+						Fault:     types.ErrMalformedWitnessPair,
+					}
+				} else {
+					verdictWitness = &cstypes.BlockWitness{
+						Header:    *p.block.WitnessPartSetHeader,
+						Parts:     p.witnessParts,
+						Verdict:   cstypes.WitnessValid,
+						FromBlock: true,
+					}
+				}
+				h.sd.ValidRound = 1
+				h.sd.ValidBlock = p.block
+				h.sd.ValidBlockParts = p.parts
+				h.sd.ValidWitness = collecting
+				h.sd.LockedRound = 1
+				h.sd.LockedBlock = p.block
+				h.sd.LockedBlockParts = p.parts
+				h.sd.LockedWitness = verdictWitness
+				require.NoError(t, h.sd.Save())
+
+				h.enterRound(2)
+				h.sd.Step = cstypes.RoundStepPropose
+				require.NoError(t, h.sd.Save())
+
+				prop2 := h.reproposalFor(h.vss[0], 2, 1, p.block, p.parts)
+				h.recvProposal(prop2)
+				if invalid {
+					require.Equal(t, cstypes.WitnessCollecting, h.verdict())
+					require.False(t, h.sd.ProposalWitness.FromBlock)
+					require.Nil(t, h.sd.ProposalWitness.Parts.GetPart(0))
+				} else {
+					require.Same(t, verdictWitness, h.sd.ProposalWitness)
+				}
+
+				h.sd.Commit = nil
+				h.recvBlock(p.parts)
+				require.Same(t, verdictWitness, h.sd.ProposalWitness)
+				require.Same(t, verdictWitness, h.sd.ValidWitness)
+				require.Same(t, verdictWitness, h.sd.LockedWitness)
+				require.Equal(t, blockID, h.sd.ProposalBlock.BlockID(h.sd.ProposalBlockParts))
+			})
+		}
+	})
+
+	t.Run("proposal-only retained collecting witness is not resumed", func(t *testing.T) {
+		h := newWitnessHarness(ctx, t)
+		p := h.propose(nil, nil)
+		require.Equal(t, uint32(2), p.witnessParts.Total())
+		partial := types.NewPartSetFromHeader(*p.block.WitnessPartSetHeader)
+		_, err := partial.AddPart(p.witnessParts.GetPart(0))
+		require.NoError(t, err)
+		proposalOnly := &cstypes.BlockWitness{
+			Header:    *p.block.WitnessPartSetHeader,
+			Parts:     partial,
+			Verdict:   cstypes.WitnessCollecting,
+			FromBlock: false,
+		}
+		h.sd.ValidRound = 1
+		h.sd.ValidBlock = p.block
+		h.sd.ValidBlockParts = p.parts
+		h.sd.ValidWitness = proposalOnly
+		h.sd.LockedRound = 1
+		h.sd.LockedBlock = p.block
+		h.sd.LockedBlockParts = p.parts
+		h.sd.LockedWitness = proposalOnly
+		require.NoError(t, h.sd.Save())
+
+		h.enterRound(2)
+		h.sd.Step = cstypes.RoundStepPropose
+		require.NoError(t, h.sd.Save())
+
+		prop2 := h.reproposalFor(h.vss[0], 2, 1, p.block, p.parts)
+		h.recvProposal(prop2)
+		require.Nil(t, h.sd.ProposalWitness.Parts.GetPart(0))
+
+		h.recvBlock(p.parts)
+		require.Nil(t, h.sd.ProposalWitness.Parts.GetPart(0))
+		require.NoError(t, h.addWitnessPart(p.witnessParts.GetPart(1)))
+		require.Equal(t, cstypes.WitnessCollecting, h.verdict())
+		require.False(t, sidecarReady(&h.sd.RoundState))
+	})
+
+	t.Run("different full BlockID with same witness header is not resumed", func(t *testing.T) {
+		h := newWitnessHarness(ctx, t)
+		p1 := h.propose(nil, nil)
+		require.Equal(t, uint32(2), p1.witnessParts.Total())
+		blockID1 := p1.block.BlockID(p1.parts)
+		h.recvProposal(p1.proposal)
+		h.recvBlock(p1.parts)
+		require.NoError(t, h.addWitnessPart(p1.witnessParts.GetPart(0)))
+		h.addPolka(1, blockID1)
+		h.sd.LockedRound = 1
+		h.sd.LockedBlock = p1.block
+		h.sd.LockedBlockParts = p1.parts
+		h.sd.LockedWitness = h.sd.ValidWitness
+		require.NoError(t, h.sd.Save())
+
+		p2 := h.propose(func(b *types.Block) {
+			b.CoreChainLockedHeight = p1.block.CoreChainLockedHeight + 1
+			b.Txs = p1.block.Txs
+			b.DataHash = p1.block.DataHash
+			b.WitnessPartSetHeader = p1.block.WitnessPartSetHeader
+		}, nil)
+		blockID2 := p2.block.BlockID(p2.parts)
+		require.False(t, blockID1.Equals(blockID2))
+		require.Equal(t, p1.block.WitnessPartSetHeader, p2.block.WitnessPartSetHeader)
+
+		h.enterRound(2)
+		h.sd.Step = cstypes.RoundStepPropose
+		require.NoError(t, h.sd.Save())
+
+		prop2 := h.reproposalFor(h.vss[0], 2, -1, p2.block, p2.parts)
+		h.recvProposal(prop2)
+		require.Nil(t, h.sd.ProposalWitness.Parts.GetPart(0))
+
+		h.recvBlock(p2.parts)
+		require.Nil(t, h.sd.ProposalWitness.Parts.GetPart(0))
+		require.NoError(t, h.addWitnessPart(p1.witnessParts.GetPart(1)))
+		require.Equal(t, cstypes.WitnessCollecting, h.verdict())
+		require.False(t, sidecarReady(&h.sd.RoundState))
+	})
+
+	t.Run("different witness header is not resumed", func(t *testing.T) {
+		h := newWitnessHarness(ctx, t)
+		p := h.propose(nil, nil)
+		require.Equal(t, uint32(2), p.witnessParts.Total())
+		otherSidecar := types.NewPartSetFromData(bytes.Repeat([]byte{0xab}, testWitnessSize), types.BlockPartSizeBytes)
+		otherHeader := otherSidecar.Header()
+		require.False(t, p.block.WitnessPartSetHeader.Equals(otherHeader))
+		otherPartial := types.NewPartSetFromHeader(otherHeader)
+		_, err := otherPartial.AddPart(otherSidecar.GetPart(0))
+		require.NoError(t, err)
+		otherCollecting := &cstypes.BlockWitness{
+			Header:    otherHeader,
+			Parts:     otherPartial,
+			Verdict:   cstypes.WitnessCollecting,
+			FromBlock: true,
+		}
+		h.sd.ValidRound = 1
+		h.sd.ValidBlock = p.block
+		h.sd.ValidBlockParts = p.parts
+		h.sd.ValidWitness = otherCollecting
+		h.sd.LockedRound = 1
+		h.sd.LockedBlock = p.block
+		h.sd.LockedBlockParts = p.parts
+		h.sd.LockedWitness = otherCollecting
+		require.NoError(t, h.sd.Save())
+
+		h.enterRound(2)
+		h.sd.Step = cstypes.RoundStepPropose
+		require.NoError(t, h.sd.Save())
+
+		prop2 := h.reproposalFor(h.vss[0], 2, 1, p.block, p.parts)
+		h.recvProposal(prop2)
+		require.Nil(t, h.sd.ProposalWitness.Parts.GetPart(0))
+
+		h.recvBlock(p.parts)
+		require.Nil(t, h.sd.ProposalWitness.Parts.GetPart(0))
+		require.Equal(t, cstypes.WitnessCollecting, h.verdict())
+		require.False(t, sidecarReady(&h.sd.RoundState))
+
+		// Proposal with matching BlockID but a different witness header does not resume p's parts.
+		h.enterRound(3)
+		h.sd.Step = cstypes.RoundStepPropose
+		partial := types.NewPartSetFromHeader(*p.block.WitnessPartSetHeader)
+		_, err = partial.AddPart(p.witnessParts.GetPart(0))
+		require.NoError(t, err)
+		h.sd.ValidWitness = &cstypes.BlockWitness{
+			Header:    *p.block.WitnessPartSetHeader,
+			Parts:     partial,
+			Verdict:   cstypes.WitnessCollecting,
+			FromBlock: true,
+		}
+		h.sd.LockedWitness = nil
+		require.NoError(t, h.sd.Save())
+
+		prop3 := h.reproposalFor(h.vss[1], 3, 1, p.block, p.parts)
+		prop3.WitnessPartSetHeader = &otherHeader
+		signProposalAs(h.ctx, t, h.cs, h.vss[1], prop3)
+		h.recvProposal(prop3)
+		require.True(t, h.sd.ProposalWitness.Holds(otherHeader))
+		require.Nil(t, h.sd.ProposalWitness.Parts.GetPart(0))
+	})
+}
