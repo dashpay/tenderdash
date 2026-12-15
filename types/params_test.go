@@ -461,6 +461,82 @@ func TestFromProto(t *testing.T) {
 	}
 }
 
+func TestValidatorParamsFromProto(t *testing.T) {
+	ptr := func(v uint64) *uint64 { return &v }
+	keys := []string{ABCIPubKeyTypeEd25519}
+
+	for _, tc := range []struct {
+		name          string
+		pb            *tmproto.ValidatorParams
+		wantKeys      []string
+		wantThreshold *uint64
+	}{
+		{
+			name:          "nil proto",
+			pb:            nil,
+			wantKeys:      []string{},
+			wantThreshold: nil,
+		},
+		{
+			name:          "absent threshold",
+			pb:            &tmproto.ValidatorParams{PubKeyTypes: keys},
+			wantKeys:      keys,
+			wantThreshold: nil,
+		},
+		{
+			name: "typed-nil threshold",
+			pb: &tmproto.ValidatorParams{
+				PubKeyTypes:           keys,
+				XVotingPowerThreshold: (*tmproto.ValidatorParams_VotingPowerThreshold)(nil),
+			},
+			wantKeys:      keys,
+			wantThreshold: nil,
+		},
+		{
+			name: "explicit zero threshold",
+			pb: &tmproto.ValidatorParams{
+				PubKeyTypes:           keys,
+				XVotingPowerThreshold: &tmproto.ValidatorParams_VotingPowerThreshold{VotingPowerThreshold: 0},
+			},
+			wantKeys:      keys,
+			wantThreshold: ptr(0),
+		},
+		{
+			name: "positive threshold",
+			pb: &tmproto.ValidatorParams{
+				PubKeyTypes:           keys,
+				XVotingPowerThreshold: &tmproto.ValidatorParams_VotingPowerThreshold{VotingPowerThreshold: 150},
+			},
+			wantKeys:      keys,
+			wantThreshold: ptr(150),
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var got ValidatorParams
+			require.NotPanics(t, func() {
+				got = ValidatorParamsFromProto(tc.pb)
+			})
+			assert.Equal(t, tc.wantKeys, got.PubKeyTypes)
+			assert.Equal(t, tc.wantThreshold, got.VotingPowerThreshold)
+		})
+	}
+
+	t.Run("copies threshold scalar and pubkey types", func(t *testing.T) {
+		wrapper := &tmproto.ValidatorParams_VotingPowerThreshold{VotingPowerThreshold: 150}
+		pb := &tmproto.ValidatorParams{
+			PubKeyTypes:           []string{ABCIPubKeyTypeEd25519},
+			XVotingPowerThreshold: wrapper,
+		}
+		got := ValidatorParamsFromProto(pb)
+		wrapper.VotingPowerThreshold = 999
+		pb.PubKeyTypes[0] = ABCIPubKeyTypeBLS12381
+
+		require.NotNil(t, got.VotingPowerThreshold)
+		assert.Equal(t, uint64(150), *got.VotingPowerThreshold)
+		assert.Equal(t, []string{ABCIPubKeyTypeEd25519}, got.PubKeyTypes)
+	})
+}
+
 func durationPtr(t time.Duration) *time.Duration {
 	return &t
 }
@@ -780,6 +856,123 @@ func TestConsensusParamsValidateUpdateConsensusVersion(t *testing.T) {
 	}
 }
 
+// completeVersion3Update returns an update that raises the consensus version to
+// 3 and names every parameter group, duration and an explicit zero voting threshold.
+func completeVersion3Update() *tmproto.ConsensusParams {
+	zero := uint64(0)
+	params := *DefaultConsensusParams()
+	params.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+	params.Validator.VotingPowerThreshold = &zero
+	params.Timeout.ProposerHeartbeat, params.Timeout.ProposerSilence = time.Second, 5*time.Second
+	pb := params.ToProto()
+	return &pb
+}
+
+// An update raising the consensus version from below 3 to 3 or later names every
+// group, duration and validator.voting_power_threshold itself (0 for the quorum
+// default or a positive override). Later ordinary partial updates at 3 or later
+// and non-activating updates are not checked for completeness.
+func TestConsensusParamsValidateActivation(t *testing.T) {
+	const missing = "must name every parameter group, duration and validator.voting_power_threshold"
+	ptr := func(v uint64) *uint64 { return &v }
+	v := func(n tmproto.VersionParams_ConsensusVersion) *tmproto.VersionParams {
+		return &tmproto.VersionParams{ConsensusVersion: n}
+	}
+	for _, tc := range []struct {
+		name          string
+		current       int32
+		prevThreshold *uint64
+		mutate        func(*tmproto.ConsensusParams)
+		wantErr       []string
+	}{
+		{"complete from 2 with explicit 0 threshold", 2, nil, func(*tmproto.ConsensusParams) {}, nil},
+		{"complete from 0 with explicit 0 threshold", 0, nil, func(*tmproto.ConsensusParams) {}, nil},
+		{"complete from 2 with explicit 0 threshold replacing positive previous", 2, ptr(7), func(*tmproto.ConsensusParams) {}, nil},
+		{"complete with a positive threshold", 2, nil, func(u *tmproto.ConsensusParams) {
+			u.Validator.XVotingPowerThreshold = &tmproto.ValidatorParams_VotingPowerThreshold{VotingPowerThreshold: 7}
+		}, nil},
+		{"validator.voting_power_threshold omitted", 2, nil, func(u *tmproto.ConsensusParams) {
+			u.Validator.XVotingPowerThreshold = nil
+		}, []string{"validator.voting_power_threshold"}},
+		{"validator.voting_power_threshold omitted with positive previous", 2, ptr(7), func(u *tmproto.ConsensusParams) {
+			u.Validator.XVotingPowerThreshold = nil
+		}, []string{"validator.voting_power_threshold"}},
+		{"validator.voting_power_threshold typed nil", 2, ptr(7), func(u *tmproto.ConsensusParams) {
+			u.Validator.XVotingPowerThreshold = (*tmproto.ValidatorParams_VotingPowerThreshold)(nil)
+		}, []string{"validator.voting_power_threshold"}},
+		{"timeout.proposer_heartbeat zero", 2, nil, func(u *tmproto.ConsensusParams) {
+			zero := time.Duration(0)
+			u.Timeout.ProposerHeartbeat = &zero
+		}, []string{"timeout.proposer_heartbeat"}},
+		{"timeout.proposer_silence zero", 2, nil, func(u *tmproto.ConsensusParams) {
+			zero := time.Duration(0)
+			u.Timeout.ProposerSilence = &zero
+		}, []string{"timeout.proposer_silence"}},
+		{"timeout.proposer_heartbeat negative", 2, nil, func(u *tmproto.ConsensusParams) {
+			negative := -time.Second
+			u.Timeout.ProposerHeartbeat = &negative
+		}, []string{"timeout.proposer_heartbeat"}},
+		{"not activating: already 3", 3, ptr(0), func(u *tmproto.ConsensusParams) {
+			*u = tmproto.ConsensusParams{Block: u.Block}
+		}, nil},
+		{"not activating: already 3, partial validator without threshold", 3, ptr(7), func(u *tmproto.ConsensusParams) {
+			*u = tmproto.ConsensusParams{Validator: &tmproto.ValidatorParams{PubKeyTypes: u.Validator.PubKeyTypes}}
+		}, nil},
+		{"not activating: raises below 3", 0, nil, func(u *tmproto.ConsensusParams) {
+			*u = tmproto.ConsensusParams{Version: v(2)}
+		}, nil},
+		{"not activating: no version group", 2, nil, func(u *tmproto.ConsensusParams) { u.Version = nil }, nil},
+		{"block", 2, nil, func(u *tmproto.ConsensusParams) { u.Block = nil }, []string{"block"}},
+		{"evidence", 2, nil, func(u *tmproto.ConsensusParams) { u.Evidence = nil }, []string{"evidence"}},
+		{"validator", 2, nil, func(u *tmproto.ConsensusParams) { u.Validator = nil }, []string{"validator"}},
+		{"synchrony", 2, nil, func(u *tmproto.ConsensusParams) { u.Synchrony = nil }, []string{"synchrony"}},
+		{"timeout", 2, nil, func(u *tmproto.ConsensusParams) { u.Timeout = nil }, []string{"timeout"}},
+		{"abci", 2, nil, func(u *tmproto.ConsensusParams) { u.Abci = nil }, []string{"abci"}},
+		{"evidence.max_age_duration zero", 2, nil, func(u *tmproto.ConsensusParams) { u.Evidence.MaxAgeDuration = 0 },
+			[]string{"evidence.max_age_duration"}},
+		{"evidence.max_age_duration negative", 2, nil, func(u *tmproto.ConsensusParams) { u.Evidence.MaxAgeDuration = -1 },
+			[]string{"evidence.max_age_duration"}},
+		{"synchrony.message_delay", 2, nil, func(u *tmproto.ConsensusParams) { u.Synchrony.MessageDelay = nil },
+			[]string{"synchrony.message_delay"}},
+		{"synchrony.precision", 2, nil, func(u *tmproto.ConsensusParams) { u.Synchrony.Precision = nil },
+			[]string{"synchrony.precision"}},
+		{"timeout.propose", 2, nil, func(u *tmproto.ConsensusParams) { u.Timeout.Propose = nil },
+			[]string{"timeout.propose"}},
+		{"timeout.propose_delta", 2, nil, func(u *tmproto.ConsensusParams) { u.Timeout.ProposeDelta = nil },
+			[]string{"timeout.propose_delta"}},
+		{"timeout.vote", 2, nil, func(u *tmproto.ConsensusParams) { u.Timeout.Vote = nil },
+			[]string{"timeout.vote"}},
+		{"timeout.vote_delta", 2, nil, func(u *tmproto.ConsensusParams) { u.Timeout.VoteDelta = nil },
+			[]string{"timeout.vote_delta"}},
+		{"timeout.proposer_heartbeat", 2, nil, func(u *tmproto.ConsensusParams) { u.Timeout.ProposerHeartbeat = nil },
+			[]string{"timeout.proposer_heartbeat"}},
+		{"timeout.proposer_silence", 2, nil, func(u *tmproto.ConsensusParams) { u.Timeout.ProposerSilence = nil },
+			[]string{"timeout.proposer_silence"}},
+		{"every omission is listed", 0, nil, func(u *tmproto.ConsensusParams) {
+			*u = tmproto.ConsensusParams{Version: v(3), Timeout: &tmproto.TimeoutParams{Vote: u.Timeout.Vote}}
+		}, []string{"block, evidence, validator, synchrony, timeout.propose, timeout.propose_delta, " +
+			"timeout.vote_delta, timeout.proposer_heartbeat, timeout.proposer_silence, abci"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			current := *DefaultConsensusParams()
+			current.Version.ConsensusVersion = tc.current
+			current.Validator.VotingPowerThreshold = tc.prevThreshold
+			update := completeVersion3Update()
+			tc.mutate(update)
+			err := current.ValidateActivation(update)
+			if tc.wantErr == nil {
+				assert.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, missing)
+			for _, name := range tc.wantErr {
+				assert.ErrorContains(t, err, "missing: "+name)
+			}
+		})
+	}
+	assert.NoError(t, DefaultConsensusParams().ValidateActivation(nil))
+}
+
 // The witness parameters (BlockParams fields 4 and 5) survive every
 // conversion, so no update, stored state or genesis silently drops them.
 func TestBlockParamsWitnessFieldsConversions(t *testing.T) {
@@ -987,6 +1180,11 @@ func TestConsensusParamsUpdateVotingPowerThreshold(t *testing.T) {
 	}{
 		{"below 3, absent clears", 2, ptr(200),
 			&tmproto.ConsensusParams{Validator: &tmproto.ValidatorParams{PubKeyTypes: keys}}, nil, true},
+		{"below 3, typed-nil clears", 2, ptr(200),
+			&tmproto.ConsensusParams{Validator: &tmproto.ValidatorParams{
+				PubKeyTypes:           keys,
+				XVotingPowerThreshold: (*tmproto.ValidatorParams_VotingPowerThreshold)(nil),
+			}}, nil, true},
 		{"below 3, 0 sets 0", 2, ptr(200),
 			&tmproto.ConsensusParams{Validator: &tmproto.ValidatorParams{PubKeyTypes: keys, XVotingPowerThreshold: threshold(0)}}, ptr(0), true},
 		{"below 3, positive replaces", 2, ptr(200),
@@ -999,6 +1197,11 @@ func TestConsensusParamsUpdateVotingPowerThreshold(t *testing.T) {
 			&tmproto.ConsensusParams{Version: v3}, nil, false},
 		{"activating, absent threshold cannot inherit", 2, ptr(200),
 			&tmproto.ConsensusParams{Version: v3, Validator: &tmproto.ValidatorParams{PubKeyTypes: keys}}, nil, false},
+		{"activating, typed-nil threshold cannot inherit", 2, ptr(200),
+			&tmproto.ConsensusParams{Version: v3, Validator: &tmproto.ValidatorParams{
+				PubKeyTypes:           keys,
+				XVotingPowerThreshold: (*tmproto.ValidatorParams_VotingPowerThreshold)(nil),
+			}}, nil, false},
 		{"activating from nil, missing validator group rejected", 2, nil,
 			&tmproto.ConsensusParams{Version: v3}, nil, false},
 		{"activating, 0 sets quorum default", 2, ptr(200),
@@ -1007,6 +1210,11 @@ func TestConsensusParamsUpdateVotingPowerThreshold(t *testing.T) {
 			&tmproto.ConsensusParams{Version: v3, Validator: &tmproto.ValidatorParams{PubKeyTypes: keys, XVotingPowerThreshold: threshold(150)}}, ptr(150), true},
 		{"from 3, absent keeps override", 3, ptr(200),
 			&tmproto.ConsensusParams{Validator: &tmproto.ValidatorParams{PubKeyTypes: keys}}, ptr(200), true},
+		{"from 3, typed-nil keeps override", 3, ptr(200),
+			&tmproto.ConsensusParams{Validator: &tmproto.ValidatorParams{
+				PubKeyTypes:           keys,
+				XVotingPowerThreshold: (*tmproto.ValidatorParams_VotingPowerThreshold)(nil),
+			}}, ptr(200), true},
 		{"from 3, absent keeps 0", 3, ptr(0),
 			&tmproto.ConsensusParams{Validator: &tmproto.ValidatorParams{PubKeyTypes: keys}}, ptr(0), true},
 		{"from 3, 0 clears", 3, ptr(200),

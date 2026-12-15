@@ -184,7 +184,13 @@ func (candidate *CurrentRoundState) populateConsensusParams() error {
 
 	// NOTE: must not mutate state.ConsensusParams
 	nextParams := current.UpdateConsensusParams(updates)
-	err := nextParams.ValidateConsensusParams()
+	var err error
+	if nextParams.Version.ValidateSupported() == nil {
+		err = current.ValidateActivation(updates)
+	}
+	if err == nil {
+		err = nextParams.ValidateConsensusParams()
+	}
 	if err == nil {
 		err = current.ValidateUpdate(nextParams)
 	}

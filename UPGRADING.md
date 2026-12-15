@@ -21,7 +21,14 @@ removed and reserved; `types.VersionParams.AppVersion` is gone.
 - `/consensus_params`, `/genesis` and `/block_results` no longer report it.
 
 A genesis at consensus version 3 or later must set `timeout.proposer_heartbeat`
-and `timeout.proposer_silence`. This release still rejects consensus version 3.
+and `timeout.proposer_silence`. A parameter update raising the consensus
+version from below 3 to 3 or later, including `ResponseInitChain.consensus_params`,
+and any full version 3 snapshot must name all seven parameter groups, every
+duration, and `validator.voting_power_threshold` (`0` for the quorum default or
+a positive override), with `evidence.max_age_duration`,
+`timeout.proposer_heartbeat` and `timeout.proposer_silence` above 0; later
+partial updates at version 3 or later may omit
+`validator.voting_power_threshold`. This release still rejects consensus version 3.
 
 ### BREAKING: consensus parameter updates cannot lower the consensus version
 
