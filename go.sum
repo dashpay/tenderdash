@@ -529,10 +529,10 @@ github.com/nxadm/tail v1.4.4/go.mod h1:kenIhsEOeOJmVchQTgglprH7qJGnHDVpk1VPCcaMI
 github.com/nxadm/tail v1.4.8/go.mod h1:+ncqLTQzXmGhMZNUePPaPqPvBxHAIsmXswZKocGu+AU=
 github.com/nxadm/tail v1.4.11 h1:8feyoE3OzPrcshW5/MJ4sGESc5cqmGkGCWlco4l0bqY=
 github.com/nxadm/tail v1.4.11/go.mod h1:OTaG3NK980DZzxbRq6lEuzgU+mug70nY11sMd4JXXHc=
-github.com/oasisprotocol/curve25519-voi v0.0.0-20251114093237-2ab5a27a1729 h1:yfQ2sO9WJXUAIUR+g7NUkxJSKCAFJcR5sUDu+ZmjTZI=
-github.com/oasisprotocol/curve25519-voi v0.0.0-20251114093237-2ab5a27a1729/go.mod h1:hVoHR2EVESiICEMbg137etN/Lx+lSrHPTD39Z/uE+2s=
-github.com/oasisprotocol/oasis-core/go v0.2605.0 h1:PXLXFovr6lHDeVQNe+eWRpwZ+1iMX2nvTqb3nDps4z0=
-github.com/oasisprotocol/oasis-core/go v0.2605.0/go.mod h1:8kfB7TMTzp0MpxwF24hNqE1iury4dtX/4S4lR6giG6k=
+github.com/oasisprotocol/curve25519-voi v0.0.0-20261124131029-91a58be5f96f h1:RkxHPEC4c9kFpqMeebLBWmqNoDAO8Cqs9nlYGKAX6+M=
+github.com/oasisprotocol/curve25519-voi v0.0.0-20261124131029-91a58be5f96f/go.mod h1:hVoHR2EVESiICEMbg137etN/Lx+lSrHPTD39Z/uE+2s=
+github.com/oasisprotocol/oasis-core/go v0.2606.0 h1:g6mjJ1kq/R/4xq3s75eac8I/fUOpxc/9ZQhJNdp+ntU=
+github.com/oasisprotocol/oasis-core/go v0.2606.0/go.mod h1:1wGeNfbL8YgErnVc+ZIV3LmsGrtw/tu9IlLpOl4XcCg=
 github.com/onsi/ginkgo v1.6.0/go.mod h1:lLunBs/Ym6LB5Z9jYTR76FiuTmxDTDusOGeTQH+WWjE=
 github.com/onsi/ginkgo v1.7.0/go.mod h1:lLunBs/Ym6LB5Z9jYTR76FiuTmxDTDusOGeTQH+WWjE=
 github.com/onsi/ginkgo v1.12.1/go.mod h1:zj2OWP4+oCPe1qIXoGWkgMRwljMUYCdkwsT2108oapk=
