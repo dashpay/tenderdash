@@ -119,6 +119,19 @@ func (s *Synchronizer) markSidecarNeeded(resp BlockResponse) {
 	s.wakeWitnessRequests()
 }
 
+// clearSidecarNeeded allows a verified block that failed to apply after its
+// sidecar arrived to be dropped and requeued with its peer.
+func (s *Synchronizer) clearSidecarNeeded(resp BlockResponse) {
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+	current, ok := s.pendingToApply[resp.Height]
+	if !ok || current.PeerID != resp.PeerID {
+		return
+	}
+	current.sidecarNeeded = false
+	s.pendingToApply[resp.Height] = current
+}
+
 // witnessHeights returns, lowest first, the held blocks with a witness
 // commitment whose sidecar is neither held nor requested and may be requested
 // now. The block to apply is always allowed, so that the blocks held above it

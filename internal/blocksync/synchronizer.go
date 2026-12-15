@@ -453,6 +453,9 @@ func (s *Synchronizer) applyPending(ctx, applyCtx context.Context) error {
 			"height", failed.Height,
 			"peer", failed.PeerID,
 			"error", err.Error())
+		if failed.sidecarNeeded {
+			s.clearSidecarNeeded(failed)
+		}
 		s.RemovePeer(failed.PeerID)
 		_ = s.client.Send(ctx, p2p.PeerError{NodeID: failed.PeerID, Err: err, ConnID: failed.ConnID})
 	}
@@ -855,11 +858,13 @@ func (s *Synchronizer) RemovePeer(peerID types.NodeID) {
 	s.jobGen.pushBack(heights...)
 }
 
-// dropPeer deletes the peer along with its pending responses and in-flight
-// witness requests, returning the heights that have to be fetched again and
-// the cancel functions of the released witness requests. A dropped response
-// must not be kept: it would make addBlock reject the block re-fetched in its
-// place as a duplicate. A dropped sidecar or released witness request wakes the
+// dropPeer deletes the peer along with its unverified pending block responses,
+// pending sidecars and in-flight witness requests, returning the heights that
+// have to be fetched again and the cancel functions of the released witness
+// requests. A verified block awaiting its sidecar is kept so peer rotation
+// disconnecting its provider does not discard it. A dropped block response must
+// not be kept: it would make addBlock reject the block re-fetched in its place
+// as a duplicate. A dropped sidecar or released witness request wakes the
 // witness request loop so another eligible peer can fetch it.
 func (s *Synchronizer) dropPeer(peerID types.NodeID) ([]int64, []context.CancelFunc) {
 	s.mtx.Lock()
@@ -870,7 +875,7 @@ func (s *Synchronizer) dropPeer(peerID types.NodeID) ([]int64, []context.CancelF
 func (s *Synchronizer) dropPeerLocked(peerID types.NodeID) ([]int64, []context.CancelFunc) {
 	var heights []int64
 	for height, resp := range s.pendingToApply {
-		if resp.PeerID == peerID {
+		if resp.PeerID == peerID && !resp.sidecarNeeded {
 			delete(s.pendingToApply, height)
 			heights = append(heights, height)
 		}

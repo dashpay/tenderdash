@@ -1089,3 +1089,307 @@ func TestRemovePeerWitnessFailoverPreservesUnrelatedLiveRequest(t *testing.T) {
 	require.Equal(t, types.NodeID("peer-c"), pool.pendingWitness[3].PeerID)
 	pool.mtx.RUnlock()
 }
+
+// A verified block awaiting its sidecar survives peer rotation disconnecting
+// its provider through RemovePeer, while unverified blocks from that provider
+// are still removed and requeued; sync continues beyond syncTimeout and applies
+// the surviving block once another peer supplies its sidecar.
+func TestVerifiedBlockAwaitingSidecarSurvivesProviderRotation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+
+	applier, wb, _ := newWitnessApplier(ctx, t)
+	blockClient := clientmocks.NewBlockClient(t)
+	clock := clockwork.NewFakeClock()
+
+	const (
+		providerID types.NodeID = "provider"
+		archiveID  types.NodeID = "archive"
+	)
+
+	archiveStarted := make(chan struct{})
+	blockClient.On("GetWitness", mock.Anything, int64(1), archiveID).Once().
+		Return(func(_ context.Context, _ int64, _ types.NodeID) *promise.Promise[*bcproto.WitnessResponse] {
+			close(archiveStarted)
+			return promise.New(func(resolve func(*bcproto.WitnessResponse), _ func(error)) {
+				resolve(&bcproto.WitnessResponse{Height: 1, Witness: wb.sidecar})
+			})
+		}, nil)
+
+	wp := workerpool.New(2)
+	var pool *Synchronizer
+	var rotated []types.NodeID
+	rotator := rotatorFunc(func(peerID types.NodeID) bool {
+		rotated = append(rotated, peerID)
+		pool.RemovePeer(peerID)
+		return true
+	})
+
+	pool = NewSynchronizer(1, blockClient, applier,
+		WithClock(clock),
+		WithWorkerPool(wp),
+		WithPeerRotator(rotator),
+	)
+	pool.segwit = true
+	pool.maxWitnessBytes = testMaxWitnessBytes
+	pool.lastAdvance = clock.Now()
+	pool.lastBlockTime = clock.Now().Add(-2 * staleBlockAge)
+	pool.precision = applier.State().ConsensusParams.Synchrony.SynchronyParamsOrDefaults().Precision
+	wp.Run(ctx)
+
+	waitDone := make(chan bool, 1)
+	waitFinished := make(chan struct{})
+	go func() {
+		defer close(waitFinished)
+		caughtUp, _ := pool.WaitForSync(ctx)
+		waitDone <- caughtUp
+	}()
+	require.NoError(t, clock.BlockUntilContext(ctx, 1))
+	t.Cleanup(func() {
+		cancel()
+		wp.Stop(context.Background())
+		<-waitFinished
+	})
+
+	// Provider holds blocks 1..10 but pruned sidecars below height 5.
+	pool.AddPeer(peerWithWitnessBase(providerID, 1, 10, 5))
+
+	resp1, err := BlockResponseFromProto(&bcproto.BlockResponse{
+		Block:  wb.served,
+		Commit: wb.commit.ToProto(),
+	}, providerID)
+	require.NoError(t, err)
+	require.NoError(t, pool.addBlock(BlockResponse{
+		PeerID: providerID,
+		Height: 2,
+		Size:   1,
+	}))
+
+	// Deliver block 1 through the normal result path so the applier verifies it
+	// and marks it awaiting its sidecar.
+	pool.jobProgressCounter.Add(1)
+	require.NoError(t, wp.Send(ctx, workerpool.NewJob(func(context.Context) workerpool.Result {
+		return workerpool.Result{Value: resp1}
+	})))
+	require.NoError(t, pool.consumeJobResult(ctx, ctx))
+	require.Zero(t, applier.store.Height())
+	require.True(t, pool.awaitsSidecar(1), "applier must verify block 1 and mark it awaiting its sidecar")
+
+	// Witness scheduler wakes from markSidecarNeeded and rotates out provider
+	// through the real RemovePeer path.
+	require.NoError(t, pool.produceWitnessJobs(ctx))
+	require.Equal(t, []types.NodeID{providerID}, rotated)
+	_, providerPresent := pool.peerStore.Get(providerID)
+	require.False(t, providerPresent, "rotated provider must be removed from peer store")
+
+	pool.mtx.RLock()
+	kept, ok := pool.pendingToApply[1]
+	_, unverifiedStillPending := pool.pendingToApply[2]
+	pool.mtx.RUnlock()
+	require.True(t, ok, "verified block awaiting its sidecar must survive provider removal")
+	require.True(t, kept.sidecarNeeded)
+	require.False(t, unverifiedStillPending, "unverified block from removed provider must be dropped")
+
+	pool.jobGen.mtx.RLock()
+	pushedBack := slices.Clone(pool.jobGen.pushedBack)
+	pool.jobGen.mtx.RUnlock()
+	require.Equal(t, []int64{2}, pushedBack, "only unverified height 2 must be requeued")
+	require.True(t, pool.awaitsSidecar(1))
+	require.Equal(t, []int64{1}, pool.witnessHeights())
+
+	// Advance the mock clock past syncTimeout with no connected peers: sync must
+	// keep waiting for the sidecar instead of handing over with nothing to fetch.
+	for elapsed := time.Duration(0); elapsed <= syncTimeout+5*time.Second; elapsed += time.Second {
+		select {
+		case caughtUp := <-waitDone:
+			require.FailNowf(t, "WaitForSync ended prematurely",
+				"ended after %s (caughtUp=%v) while awaiting sidecar after provider rotation", elapsed, caughtUp)
+		default:
+		}
+		clock.Advance(time.Second)
+		time.Sleep(time.Millisecond)
+	}
+	select {
+	case caughtUp := <-waitDone:
+		require.FailNowf(t, "WaitForSync ended prematurely",
+			"ended (caughtUp=%v) while awaiting sidecar after provider rotation", caughtUp)
+	default:
+	}
+	st := pool.stallSnapshot()
+	require.True(t, st.awaitingSidecar)
+	require.False(t, st.hasPeers)
+	require.Greater(t, st.stalledFor, syncTimeout)
+
+	// Another peer connects holding the sidecar for height 1 and supplies it.
+	pool.AddPeer(peerWithWitnessBase(archiveID, 1, 2, 1))
+	prodErr := make(chan error, 1)
+	go func() {
+		prodErr <- pool.produceWitnessJobs(ctx)
+	}()
+	require.NoError(t, clock.BlockUntilContext(ctx, 2))
+	clock.Advance(time.Second)
+	require.NoError(t, <-prodErr)
+
+	select {
+	case <-archiveStarted:
+	case <-time.After(2 * time.Second):
+		require.FailNow(t, "archive peer did not receive sidecar request")
+	}
+
+	require.NoError(t, pool.consumeJobResult(ctx, ctx))
+	require.Equal(t, int64(1), applier.store.Height())
+	require.Equal(t, wb.sidecar, applier.store.LoadWitnessData(1))
+	height, _ := pool.GetStatus()
+	require.Equal(t, int64(2), height)
+
+	clock.Advance(time.Second)
+	select {
+	case caughtUp := <-waitDone:
+		require.True(t, caughtUp)
+	case <-time.After(2 * time.Second):
+		require.FailNow(t, "WaitForSync did not complete after applying the surviving block")
+	}
+}
+
+// Near the tip, WaitForSync still hands over to consensus after tipGrace even
+// when a verified block survived provider rotation and awaits its sidecar.
+func TestWaitForSyncHandsOverAtTipWhileAwaitingSidecarAfterProviderRotation(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+
+	applier, wb, _ := newWitnessApplier(ctx, t)
+	blockClient := clientmocks.NewBlockClient(t)
+	clock := clockwork.NewFakeClock()
+
+	const providerID types.NodeID = "provider"
+
+	wp := workerpool.New(1)
+	var pool *Synchronizer
+	rotator := rotatorFunc(func(peerID types.NodeID) bool {
+		pool.RemovePeer(peerID)
+		return true
+	})
+	pool = NewSynchronizer(1, blockClient, applier,
+		WithClock(clock),
+		WithWorkerPool(wp),
+		WithPeerRotator(rotator),
+	)
+	pool.segwit = true
+	pool.maxWitnessBytes = testMaxWitnessBytes
+	pool.lastAdvance = clock.Now()
+	pool.lastBlockTime = clock.Now()
+	pool.precision = applier.State().ConsensusParams.Synchrony.SynchronyParamsOrDefaults().Precision
+	wp.Run(ctx)
+
+	waitDone := make(chan bool, 1)
+	waitFinished := make(chan struct{})
+	go func() {
+		defer close(waitFinished)
+		caughtUp, _ := pool.WaitForSync(ctx)
+		waitDone <- caughtUp
+	}()
+	require.NoError(t, clock.BlockUntilContext(ctx, 1))
+	t.Cleanup(func() {
+		cancel()
+		wp.Stop(context.Background())
+		<-waitFinished
+	})
+
+	pool.AddPeer(peerWithWitnessBase(providerID, 1, 10, 5))
+	resp1, err := BlockResponseFromProto(&bcproto.BlockResponse{
+		Block:  wb.served,
+		Commit: wb.commit.ToProto(),
+	}, providerID)
+	require.NoError(t, err)
+	pool.jobProgressCounter.Add(1)
+	require.NoError(t, wp.Send(ctx, workerpool.NewJob(func(context.Context) workerpool.Result {
+		return workerpool.Result{Value: resp1}
+	})))
+	require.NoError(t, pool.consumeJobResult(ctx, ctx))
+	require.True(t, pool.awaitsSidecar(1))
+
+	require.NoError(t, pool.produceWitnessJobs(ctx))
+	require.True(t, pool.awaitsSidecar(1), "verified block must survive provider rotation")
+
+	var (
+		ended    bool
+		caughtUp bool
+		elapsed  time.Duration
+	)
+	for ; elapsed <= tipGrace+5*time.Second; elapsed += time.Second {
+		select {
+		case caughtUp = <-waitDone:
+			ended = true
+		default:
+		}
+		if ended {
+			break
+		}
+		clock.Advance(time.Second)
+		time.Sleep(time.Millisecond)
+	}
+	if !ended {
+		select {
+		case caughtUp = <-waitDone:
+			ended = true
+		case <-time.After(2 * time.Second):
+		}
+	}
+	require.True(t, ended, "WaitForSync must still hand over near tip after tipGrace")
+	require.False(t, caughtUp)
+	require.Greater(t, elapsed, tipGrace, "must not terminate early on stopNothingToFetch before tipGrace")
+}
+
+// If a verified block that survived its provider disconnecting later fails
+// commit-extension verification once its sidecar arrives, it is dropped and
+// requeued rather than wedging block sync.
+func TestVerifiedBlockFailedCommitExtensionsIsDroppedAndRequeued(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	realApplier, wb, _ := newWitnessApplier(ctx, t)
+	state := realApplier.State()
+	exec := mocks.NewExecutor(t)
+	blockStore := mocks.NewBlockStore(t)
+	exec.On("VerifyCommit", state, mock.Anything, int64(1), mock.Anything).Twice().Return(types.VerifiedCommit{}, nil)
+	exec.On("ValidateBlock", mock.Anything, state, mock.Anything, types.VerifiedCommit{}).Twice().Return(nil)
+	exec.On("ProcessProposal", mock.Anything, mock.Anything, mock.Anything, wb.commit.Round, state, true, types.VerifiedCommit{}).
+		Once().Return(processedState(state, wb.block, wb.commit.Round), nil)
+	exec.On("VerifyVoteExtension", mock.Anything, mock.Anything).Once().Return(errors.New("invalid vote extension"))
+
+	applier := newBlockApplier(exec, blockStore, applierWithState(state))
+	blockClient := clientmocks.NewBlockClient(t)
+	blockClient.On("Send", mock.Anything, mock.MatchedBy(func(peerErr p2p.PeerError) bool {
+		return peerErr.NodeID == "provider" && errors.Is(peerErr.Err, sm.ErrCommitExtensionsRejected)
+	})).Once().Return(nil)
+
+	pool, resultCh := newWitnessPool(t, blockClient, applier, log.NewNopLogger(),
+		peerWithWitnessBase("provider", 1, 10, 5),
+		peerWithWitnessBase("archive", 1, 10, 1),
+	)
+
+	resp1, err := BlockResponseFromProto(&bcproto.BlockResponse{
+		Block:  wb.served,
+		Commit: wb.commit.ToProto(),
+	}, "provider")
+	require.NoError(t, err)
+	resultCh <- workerpool.Result{Value: resp1}
+	require.NoError(t, pool.consumeJobResult(ctx, ctx))
+	require.True(t, pool.awaitsSidecar(1))
+
+	// Provider disconnects while block 1 awaits its sidecar: block 1 survives.
+	pool.RemovePeer("provider")
+	require.Contains(t, pool.pendingToApply, int64(1))
+	require.Empty(t, pool.jobGen.pushedBack)
+
+	// Archive supplies the valid sidecar; VerifyCommitExtensions fails and drops block 1.
+	reqID, _ := pool.reserveWitnessRequest(1, "archive", nil)
+	resultCh <- workerpool.Result{Value: &WitnessResponse{
+		PeerID:    "archive",
+		Height:    1,
+		Witness:   wb.sidecar,
+		requestID: reqID,
+	}}
+	require.NoError(t, pool.consumeJobResult(ctx, ctx))
+
+	require.NotContains(t, pool.pendingToApply, int64(1), "failing block must be dropped")
+	require.Equal(t, []int64{1}, pool.jobGen.pushedBack, "failing block height must be requeued")
+}
