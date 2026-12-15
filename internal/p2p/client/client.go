@@ -27,7 +27,7 @@ import (
 // These attributes should use as a key in Envelope.Attributes map
 const (
 	// RequestIDAttribute is used to provide unique request-id value
-	RequestIDAttribute = "RequestID"
+	RequestIDAttribute = p2p.RequestIDAttribute
 	// ResponseIDAttribute is used to provide response-id that should be taken from received request-id
 	ResponseIDAttribute = "ResponseID"
 )
