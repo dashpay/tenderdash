@@ -300,7 +300,6 @@ func (app *Application) InitChain(_ context.Context, req *abci.RequestInitChain)
 	if err != nil {
 		return nil, err
 	}
-	consensusParams := app.consensusParamsUpdates[app.initialHeight]
 	vsu := app.getValidatorSetUpdate(app.initialHeight, 0)
 	if vsu == nil {
 		return nil, errors.New("validator-set update cannot be nil")
@@ -310,7 +309,7 @@ func (app *Application) InitChain(_ context.Context, req *abci.RequestInitChain)
 
 	resp := &abci.ResponseInitChain{
 		AppHash:                 app.LastCommittedState.GetAppHash(),
-		ConsensusParams:         &consensusParams,
+		ConsensusParams:         app.getConsensusParamsUpdate(app.initialHeight),
 		ValidatorSetUpdate:      *vsu,
 		InitialCoreHeight:       app.initialCoreLockHeight,
 		NextCoreChainLockUpdate: coreChainLock,
