@@ -723,7 +723,7 @@ func testHandshakeReplay(
 			wal.Wait()
 		})
 		chain, commits = makeBlockchainFromWAL(t, wal)
-		stateDB, genesisState, store = stateAndStore(t, cfg, kvstore.ProtocolVersion)
+		stateDB, genesisState, store = stateAndStore(t, cfg)
 	}
 	proTxHash, err := privVal.GetProTxHash(ctx)
 	require.NoError(t, err)
@@ -877,7 +877,6 @@ func buildAppStateFromChain(
 		appClient.Wait()
 	})
 
-	state.Version.Consensus.App = kvstore.ProtocolVersion // simulate handshake, receive app version
 	validators := types.TM2PB.ValidatorUpdates(state.Validators)
 	_, err := appClient.InitChain(ctx, &abci.RequestInitChain{
 		ValidatorSet: &validators,
@@ -951,7 +950,6 @@ func buildTMStateFromChain(
 		proxyApp.Wait()
 	})
 
-	state.Version.Consensus.App = kvstore.ProtocolVersion // simulate handshake, receive app version
 	validators := types.TM2PB.ValidatorUpdates(state.Validators)
 	_, err := proxyApp.InitChain(ctx, &abci.RequestInitChain{
 		ValidatorSet: &validators,
@@ -1011,10 +1009,9 @@ func TestHandshakeErrorsIfAppReturnsWrongAppHash(t *testing.T) {
 
 	privVal, err := privval.LoadFilePV(cfg.PrivValidator.KeyFile(), cfg.PrivValidator.StateFile())
 	require.NoError(t, err)
-	const appVersion = 0x0
 	proTxHash, err := privVal.GetProTxHash(ctx)
 	require.NoError(t, err)
-	stateDB, state, store := stateAndStore(t, cfg, appVersion)
+	stateDB, state, store := stateAndStore(t, cfg)
 	stateStore := sm.NewStore(stateDB)
 	genDoc, err := sm.MakeGenesisDocFromFile(cfg.GenesisFile())
 	require.NoError(t, err)
@@ -1211,12 +1208,11 @@ func readPieceFromWAL(msg *TimedWALMessage) interface{} {
 }
 
 // fresh state and mock store
-func stateAndStore(t *testing.T, cfg *config.Config, appVersion uint64) (dbm.DB, sm.State, *mockBlockStore) {
+func stateAndStore(t *testing.T, cfg *config.Config) (dbm.DB, sm.State, *mockBlockStore) {
 	stateDB := dbm.NewMemDB()
 	stateStore := sm.NewStore(stateDB)
 	state, err := sm.MakeGenesisStateFromFile(cfg.GenesisFile())
 	require.NoError(t, err)
-	state.Version.Consensus.App = appVersion
 	store := newMockBlockStore(t)
 	require.NoError(t, stateStore.Save(state))
 
@@ -1332,7 +1328,7 @@ func TestHandshakeUpdatesValidators(t *testing.T) {
 
 	proTxHash, err := privVal.GetProTxHash(ctx)
 	require.NoError(t, err)
-	stateDB, state, store := stateAndStore(t, cfg, 0x0)
+	stateDB, state, store := stateAndStore(t, cfg)
 	stateStore := sm.NewStore(stateDB)
 
 	oldValProTxHash := state.Validators.Validators[0].ProTxHash
@@ -1379,7 +1375,7 @@ func TestHandshakeInitialCoreLockHeight(t *testing.T) {
 
 	proTxHash, err := privVal.GetProTxHash(ctx)
 	require.NoError(t, err)
-	stateDB, state, store := stateAndStore(t, conf, 0x0)
+	stateDB, state, store := stateAndStore(t, conf)
 	stateStore := sm.NewStore(stateDB)
 	proxyApp := proxy.New(client, logger, proxy.NopMetrics())
 	require.NoError(t, proxyApp.Start(ctx), "Error starting proxy app connections")
@@ -1398,10 +1394,9 @@ func TestHandshakeInitialCoreLockHeight(t *testing.T) {
 	assert.Equal(t, InitialCoreHeight, state.LastCoreChainLockedBlockHeight)
 }
 
-// The application version recorded at height 0 comes from ResponseInfo. InitChain
-// carries none, so processing its response must not reset it, even when the
-// application returns a version parameter group.
-func TestHandshakeInitChainKeepsInfoAppVersion(t *testing.T) {
+// The handshake returns the application version from ResponseInfo, which the
+// node reports in NodeInfo, and still applies the InitChain parameters.
+func TestHandshakeReturnsInfoAppVersion(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -1426,7 +1421,7 @@ func TestHandshakeInitChainKeepsInfoAppVersion(t *testing.T) {
 
 	proTxHash, err := privVal.GetProTxHash(ctx)
 	require.NoError(t, err)
-	stateDB, state, store := stateAndStore(t, conf, 0x0)
+	stateDB, state, store := stateAndStore(t, conf)
 	stateStore := sm.NewStore(stateDB)
 	proxyApp := proxy.New(client, logger, proxy.NopMetrics())
 	require.NoError(t, proxyApp.Start(ctx), "Error starting proxy app connections")
@@ -1435,12 +1430,12 @@ func TestHandshakeInitChainKeepsInfoAppVersion(t *testing.T) {
 	replayer := newBlockReplayer(stateStore, store, genDoc, eventBus, proxyApp, proTxHash)
 	handshaker := NewHandshaker(replayer, logger, state)
 
-	_, err = handshaker.Handshake(ctx, proxyApp)
+	appVersion, err := handshaker.Handshake(ctx, proxyApp)
 	require.NoError(t, err, "error on abci handshake")
+	assert.Equal(t, infoAppVersion, appVersion)
 
 	state, err = stateStore.Load()
 	require.NoError(t, err)
-	assert.Equal(t, infoAppVersion, state.Version.Consensus.App)
 	assert.EqualValues(t, tmproto.VersionParams_CONSENSUS_VERSION_1, state.ConsensusParams.Version.ConsensusVersion)
 }
 
@@ -1510,7 +1505,7 @@ func testWALRoundsSkipper(t *testing.T, slowProposer bool) {
 	t.Cleanup(func() { cancel(); wal.Wait() })
 	chain, commits := makeBlockchainFromWAL(t, wal)
 
-	stateDB, state, blockStore := stateAndStore(t, cfg, kvstore.ProtocolVersion)
+	stateDB, state, blockStore := stateAndStore(t, cfg)
 
 	stateStore := sm.NewStore(stateDB)
 	blockStore.chain = chain[:chainLen-1]

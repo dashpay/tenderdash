@@ -1429,9 +1429,7 @@ func generateBlockResponses(t *testing.T, blocks []*types.Block) []*blocksync.Bl
 func fakeInitialState(valSet *types.ValidatorSet) sm.State {
 	return sm.State{
 		Version: sm.Version{
-			Consensus: version.Consensus{
-				Block: version.BlockProtocol,
-			},
+			Consensus: sm.ConsensusVersion{Block: version.BlockProtocol},
 		},
 		ChainID:        "test-chain",
 		InitialHeight:  1,

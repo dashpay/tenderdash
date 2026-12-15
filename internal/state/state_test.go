@@ -618,9 +618,7 @@ func TestStateMakeBlock(t *testing.T) {
 	tearDown, _, state := setupTestCase(t)
 	defer tearDown(t)
 
-	stateVersion := state.Version.Consensus
-	// temporary workaround; state.Version.Consensus is deprecated and will be removed
-	stateVersion.App = kvstore.ProtocolVersion
+	stateVersion := version.Consensus{Block: state.Version.Consensus.Block, App: kvstore.ProtocolVersion}
 	var height int64 = 2
 	state.LastBlockHeight = height - 1
 	proposerProTxHash := state.GetProposerFromState(height, 0).ProTxHash
@@ -772,25 +770,79 @@ func assertLLMQDataWithValidatorSet(t *testing.T, ld *llmq.Data, valSet *types.V
 	require.Equal(t, ld.ThresholdPubKey, valSet.ThresholdPublicKey)
 }
 
-// The application version recorded in state follows the committed block header,
-// which the proposer's PrepareProposal response sets; consensus parameters carry
-// no application version.
-func TestStateUpdateTakesAppVersionFromCommittedHeader(t *testing.T) {
+// A legacy height-0 state saved before the first commit may carry handshake
+// app Info in Version.Consensus.App; loading clears it and does not write it back.
+func TestStateFromProtoIgnoresStoredAppVersion(t *testing.T) {
 	tearDown, _, state := setupTestCase(t)
 	defer tearDown(t)
 
-	state.Version.Consensus.App = 1
-	ctx := dash.ContextWithProTxHash(context.Background(), state.Validators.GetByIndex(0).ProTxHash)
-	changes, err := state.NewStateChangeset(ctx, sm.RoundParams{})
+	pb, err := state.ToProto()
+	require.NoError(t, err)
+	pb.Version.Consensus.App = 7
+	stored, err := pb.Marshal()
 	require.NoError(t, err)
 
-	header := types.Header{
-		Version: version.Consensus{Block: version.BlockProtocol, App: 7},
-		Height:  state.LastBlockHeight + 1,
-	}
-	newState, err := state.Update(types.BlockID{}, &header, &changes)
+	var decoded tmstate.State
+	require.NoError(t, decoded.Unmarshal(stored))
+	loaded, err := sm.FromProto(&decoded)
 	require.NoError(t, err)
-	assert.EqualValues(t, 7, newState.Version.Consensus.App)
+	assert.Equal(t, state.Version.Consensus.Block, loaded.Version.Consensus.Block)
+
+	reencoded, err := loaded.ToProto()
+	require.NoError(t, err)
+	assert.Zero(t, reencoded.Version.Consensus.App)
+}
+
+func TestStateFromProtoLegacyAppVersion(t *testing.T) {
+	t.Run("height zero clears stale pre-first-commit app info", func(t *testing.T) {
+		for _, initialHeight := range []int64{1, 10} {
+			tearDown, _, state := setupTestCase(t)
+			defer tearDown(t)
+
+			state.InitialHeight = initialHeight
+			state.LastBlockHeight = 0
+
+			pb, err := state.ToProto()
+			require.NoError(t, err)
+			pb.Version.Consensus.App = 7
+			stored, err := pb.Marshal()
+			require.NoError(t, err)
+
+			var decoded tmstate.State
+			require.NoError(t, decoded.Unmarshal(stored))
+			loaded, err := sm.FromProto(&decoded)
+			require.NoError(t, err)
+			assert.Equal(t, state.Version.Consensus.Block, loaded.Version.Consensus.Block)
+
+			reencoded, err := loaded.ToProto()
+			require.NoError(t, err)
+			assert.Zero(t, reencoded.Version.Consensus.App)
+		}
+	})
+
+	t.Run("after first commit preserves stored committed app version", func(t *testing.T) {
+		tearDown, _, state := setupTestCase(t)
+		defer tearDown(t)
+
+		state.LastBlockHeight = 1
+		state.LastValidators = state.Validators.Copy()
+
+		pb, err := state.ToProto()
+		require.NoError(t, err)
+		pb.Version.Consensus.App = 7
+		stored, err := pb.Marshal()
+		require.NoError(t, err)
+
+		var decoded tmstate.State
+		require.NoError(t, decoded.Unmarshal(stored))
+		loaded, err := sm.FromProto(&decoded)
+		require.NoError(t, err)
+		assert.Equal(t, state.Version.Consensus.Block, loaded.Version.Consensus.Block)
+
+		reencoded, err := loaded.ToProto()
+		require.NoError(t, err)
+		assert.EqualValues(t, 7, reencoded.Version.Consensus.App)
+	})
 }
 
 func TestStateRejectsUnsupportedConsensusVersion(t *testing.T) {
