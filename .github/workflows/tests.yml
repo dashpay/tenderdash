@@ -37,7 +37,7 @@ jobs:
       runners: >-
         ${{ steps.choose.outcome == 'success'
         && contains(fromJSON(steps.choose.outputs.use-runner || '[]'), 'lklimek-tenderdash')
-        && '["lklimek-tenderdash","ubuntu-26.04","ubuntu-26.04","ubuntu-26.04","ubuntu-26.04","ubuntu-26.04"]'
+        && '["lklimek-tenderdash","lklimek-tenderdash","ubuntu-26.04","ubuntu-26.04","ubuntu-26.04","ubuntu-26.04"]'
         || '["ubuntu-26.04","ubuntu-26.04","ubuntu-26.04","ubuntu-26.04","ubuntu-26.04","ubuntu-26.04"]' }}
       attempt: ${{ github.run_attempt }}
     steps:
