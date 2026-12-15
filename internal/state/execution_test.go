@@ -632,7 +632,7 @@ func TestPrepareProposalVersionApp(t *testing.T) {
 
 	// Height 1: no previous committed block -> RequestPrepareProposal.Version.App must be 0.
 	var capturedReq1 *abci.RequestPrepareProposal
-	pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(txs).Once()
+	pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything, mock.Anything).Return(txs, types.WitnessData(nil)).Once()
 	app.On("PrepareProposal", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
 		req := args.Get(1).(*abci.RequestPrepareProposal)
 		reqCopy := *req
@@ -649,7 +649,7 @@ func TestPrepareProposalVersionApp(t *testing.T) {
 	}, nil).Once()
 
 	proposer1 := state.GetProposerFromState(1, round)
-	block1, roundState1, err := blockExec.CreateProposalBlock(
+	block1, _, roundState1, err := blockExec.CreateProposalBlock(
 		ctx, 1, round, *state, types.NewCommit(0, 0, types.BlockID{}, nil, nil), proposer1.ProTxHash, handshakeInfoVer,
 	)
 	require.NoError(t, err)
@@ -669,7 +669,7 @@ func TestPrepareProposalVersionApp(t *testing.T) {
 
 	// Height 2: must convey block 1's committed Header.Version.App (not 0 and not handshakeInfoVer).
 	var capturedReq2 *abci.RequestPrepareProposal
-	pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(txs).Once()
+	pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything, mock.Anything).Return(txs, types.WitnessData(nil)).Once()
 	app.On("PrepareProposal", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
 		req := args.Get(1).(*abci.RequestPrepareProposal)
 		reqCopy := *req
@@ -687,7 +687,7 @@ func TestPrepareProposalVersionApp(t *testing.T) {
 
 	proposer2 := reloaded1.GetProposerFromState(2, round)
 	lastCommit1 := types.NewCommit(1, 0, block1.BlockID(nil), nil, nil)
-	block2, roundState2, err := blockExec.CreateProposalBlock(
+	block2, _, roundState2, err := blockExec.CreateProposalBlock(
 		ctx, 2, round, reloaded1, lastCommit1, proposer2.ProTxHash, handshakeInfoVer,
 	)
 	require.NoError(t, err)
@@ -700,13 +700,13 @@ func TestPrepareProposalVersionApp(t *testing.T) {
 
 	// Existing ABCI validation still rejects a zero ResponsePrepareProposal.AppVersion
 	// even when RequestPrepareProposal.Version.App is nonzero.
-	pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(txs).Once()
+	pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything, mock.Anything).Return(txs, types.WitnessData(nil)).Once()
 	app.On("PrepareProposal", mock.Anything, mock.Anything).Return(&abci.ResponsePrepareProposal{
 		TxRecords: txsToTxRecords(txs),
 		AppHash:   rand.Bytes(crypto.DefaultAppHashSize),
 		TxResults: txResults,
 	}, nil).Once()
-	_, _, err = blockExec.CreateProposalBlock(
+	_, _, _, err = blockExec.CreateProposalBlock(
 		ctx, 2, round, reloaded1, lastCommit1, proposer2.ProTxHash, handshakeInfoVer,
 	)
 	require.ErrorContains(t, err, "app version cannot be 0")
@@ -716,7 +716,7 @@ func TestPrepareProposalVersionApp(t *testing.T) {
 	require.NoError(t, err)
 
 	var capturedReq3 *abci.RequestPrepareProposal
-	pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(txs).Once()
+	pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything, mock.Anything).Return(txs, types.WitnessData(nil)).Once()
 	app.On("PrepareProposal", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
 		req := args.Get(1).(*abci.RequestPrepareProposal)
 		reqCopy := *req
@@ -733,7 +733,7 @@ func TestPrepareProposalVersionApp(t *testing.T) {
 	}, nil).Once()
 
 	proposer3 := updated2.GetProposerFromState(3, round)
-	_, _, err = blockExec.CreateProposalBlock(
+	_, _, _, err = blockExec.CreateProposalBlock(
 		ctx, 3, round, updated2, types.NewCommit(2, 0, block2.BlockID(nil), nil, nil), proposer3.ProTxHash, handshakeInfoVer,
 	)
 	require.NoError(t, err)
@@ -754,7 +754,7 @@ func TestPrepareProposalVersionApp(t *testing.T) {
 	require.NoError(t, err)
 
 	var capturedLegacyReq *abci.RequestPrepareProposal
-	pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(txs).Once()
+	pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything, mock.Anything).Return(txs, types.WitnessData(nil)).Once()
 	app.On("PrepareProposal", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
 		req := args.Get(1).(*abci.RequestPrepareProposal)
 		reqCopy := *req
@@ -770,7 +770,7 @@ func TestPrepareProposalVersionApp(t *testing.T) {
 		AppVersion: legacyCommittedVer,
 	}, nil).Once()
 
-	_, _, err = blockExec.CreateProposalBlock(
+	_, _, _, err = blockExec.CreateProposalBlock(
 		ctx, 2, round, *legacyLoaded, lastCommit1, proposer2.ProTxHash, handshakeInfoVer,
 	)
 	require.NoError(t, err)
