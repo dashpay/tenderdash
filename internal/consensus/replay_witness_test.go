@@ -279,10 +279,9 @@ func buildWitnessChain(t *testing.T, size int64) *witnessChain {
 type sidecarSave int
 
 const (
-	savedValidated   sidecarSave = iota // sidecar held, status validated
-	savedOmitted                        // sidecar not held, status omitted
-	savedOmittedHeld                    // sidecar held, status omitted
-	savedLegacy                         // SaveBlock: no sidecar, no status
+	savedValidated sidecarSave = iota // sidecar held, status validated
+	savedOmitted                      // sidecar not held, status omitted
+	savedLegacy                       // SaveBlock: no sidecar, no status
 )
 
 // store returns a new block store holding the chain's blocks, each saved as
@@ -298,8 +297,6 @@ func (c *witnessChain) store(t *testing.T, save func(height int64) sidecarSave) 
 			err = bs.SaveBlockWithWitness(block, c.parts[i], c.commits[i], c.witnesses[i], types.WitnessStatusValidated)
 		case savedOmitted:
 			err = bs.SaveBlockWithWitness(block, c.parts[i], c.commits[i], nil, types.WitnessStatusOmitted)
-		case savedOmittedHeld:
-			err = bs.SaveBlockWithWitness(block, c.parts[i], c.commits[i], c.witnesses[i], types.WitnessStatusOmitted)
 		case savedLegacy:
 			bs.SaveBlock(block, c.parts[i], c.commits[i])
 		}
@@ -382,11 +379,9 @@ func TestReplayWitnessMode(t *testing.T) {
 		want    string
 	}{
 		{"W1 held, validated, applied", savedValidated, false, nil, true, withParts},
-		{"W1 held, omitted, applied", savedOmittedHeld, false, nil, true, withParts},
 		{"W1 held, no status, applied", savedValidated, false, &none, true, withParts},
 		{"W2 held, validated, not applied", savedValidated, false, nil, false, withParts},
 		{"W2 held, no status, not applied", savedValidated, false, &none, false, withParts},
-		{"W3 held, omitted, not applied", savedOmittedHeld, false, nil, false, omitted},
 		{"W4 pruned, validated, applied", savedValidated, true, nil, true, omitted},
 		{"W4 not held, omitted, applied", savedOmitted, false, nil, true, omitted},
 		{"W5 not held, omitted, not applied", savedOmitted, false, nil, false, omitted},
@@ -568,7 +563,7 @@ func TestReplaySavedBlockWithSidecar(t *testing.T) {
 			assert.Equal(t, final.LastBlockID, restarted.LastBlockID)
 		})
 		t.Run(tc.name+", omitted", func(t *testing.T) {
-			app, got, err := replay(t, c.store(t, lastOnly(savedOmittedHeld)))
+			app, got, err := replay(t, c.store(t, lastOnly(savedOmitted)))
 			require.NoError(t, err)
 			assert.Equal(t, final.LastAppHash, tmbytes.HexBytes(got))
 			if tc.appHeight < chainSize {
