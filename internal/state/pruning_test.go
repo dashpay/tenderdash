@@ -2,10 +2,12 @@ package state
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"testing"
 	"time"
 
+	"github.com/google/orderedcode"
 	"github.com/stretchr/testify/require"
 
 	"github.com/dashpay/tenderdash/internal/store"
@@ -25,9 +27,14 @@ type pruneFixture struct {
 
 func newPruneFixture(t *testing.T, last int64, retention func(int64) int64) *pruneFixture {
 	t.Helper()
+	return newPruneFixtureWithStateDB(t, last, retention, dbm.NewMemDB())
+}
+
+func newPruneFixtureWithStateDB(t *testing.T, last int64, retention func(int64) int64, stateDB dbm.DB) *pruneFixture {
+	t.Helper()
 	f := &pruneFixture{
 		blockStore: store.NewBlockStore(dbm.NewMemDB()),
-		stateStore: NewStore(dbm.NewMemDB()),
+		stateStore: NewStore(stateDB),
 	}
 	for h := int64(1); h <= last; h++ {
 		f.saveBlock(t, h)
@@ -246,4 +253,84 @@ func TestCopyKeepsSidecarPruning(t *testing.T) {
 	f := newPruneFixture(t, 10, retentionSteps(map[int64]int64{1: 3}))
 	f.executor(BlockExecWithSidecarPruning(5)).Copy().pruneBlocks(f.state, 0)
 	f.requireSidecarsFrom(t, 6)
+}
+
+type failConsensusParamsGetDB struct {
+	dbm.DB
+	prefix     []byte
+	failOnRead int
+	reads      int
+	err        error
+}
+
+func newFailConsensusParamsGetDB(t *testing.T, base dbm.DB) *failConsensusParamsGetDB {
+	t.Helper()
+	prefix, err := orderedcode.Append(nil, prefixConsensusParams)
+	require.NoError(t, err)
+	return &failConsensusParamsGetDB{
+		DB:     base,
+		prefix: prefix,
+	}
+}
+
+func (db *failConsensusParamsGetDB) Get(key []byte) ([]byte, error) {
+	if db.failOnRead > 0 && bytes.HasPrefix(key, db.prefix) {
+		db.reads++
+		if db.reads == db.failOnRead {
+			return nil, db.err
+		}
+	}
+	return db.DB.Get(key)
+}
+
+// TestPruneBlocksSkipsOnRetentionWindowDBError checks that a backing DB read
+// failure on a historical consensus-params lookup after the newest span
+// succeeds propagates from LoadRetentionWindowStart and causes pruneBlocks to
+// skip pruning so protected blocks, states, and sidecars remain intact.
+func TestPruneBlocksSkipsOnRetentionWindowDBError(t *testing.T) {
+	injectedErr := errors.New("injected consensus params read error")
+
+	// Retention drops from 8 to 0 at height 11 (newest span stored directly at
+	// 11). The real retention window at height 10 is 3..10; ignoring the older
+	// span would look like an empty window and allow pruning through height 10.
+	retention := retentionSteps(map[int64]int64{1: 8, 11: 0})
+
+	for name, failOnRead := range map[string]int{
+		"second read (older span height)": 2,
+		"third read (older span pointer)": 3,
+	} {
+		t.Run(name, func(t *testing.T) {
+			stateDB := newFailConsensusParamsGetDB(t, dbm.NewMemDB())
+			f := newPruneFixtureWithStateDB(t, 10, retention, stateDB)
+
+			gotStart, err := f.stateStore.LoadRetentionWindowStart(f.state.LastBlockHeight, 1)
+			require.NoError(t, err)
+			require.EqualValues(t, 3, gotStart)
+
+			stateDB.failOnRead = failOnRead
+			stateDB.err = injectedErr
+			stateDB.reads = 0
+
+			_, err = f.stateStore.LoadRetentionWindowStart(f.state.LastBlockHeight, 1)
+			require.ErrorIs(t, err, injectedErr)
+			require.Equal(t, failOnRead, stateDB.reads)
+
+			stateDB.reads = 0
+			f.executor(BlockExecWithSidecarPruning(0)).pruneBlocks(f.state, 10)
+			require.Equal(t, failOnRead, stateDB.reads)
+
+			require.EqualValues(t, 1, f.blockStore.Base())
+			for h := int64(3); h <= 10; h++ {
+				require.NotNil(t, f.blockStore.LoadBlockMeta(h), "protected block meta %d", h)
+				require.NotNil(t, f.blockStore.LoadBlockPart(h, 0), "protected block part %d", h)
+			}
+			f.requireSidecarsFrom(t, 1)
+
+			stateDB.failOnRead = 0
+			for h := int64(1); h <= 11; h++ {
+				_, err := f.stateStore.LoadConsensusParams(h)
+				require.NoError(t, err, "state consensus params at height %d", h)
+			}
+		})
+	}
 }

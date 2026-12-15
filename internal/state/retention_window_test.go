@@ -152,3 +152,41 @@ func TestRetentionWindowStartAfterStatePruning(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 18, got)
 }
+
+// TestRetentionWindowStartAfterStateSync checks that the walk stops cleanly
+// below a state-synced height where older consensus parameters were never stored.
+func TestRetentionWindowStartAfterStateSync(t *testing.T) {
+	stateStore := sm.NewStore(dbm.NewMemDB())
+	vals, _ := types.RandValidatorSet(1)
+
+	params10 := *types.DefaultConsensusParams()
+	params10.Block.WitnessRetention = 2
+	bootstrapped := sm.State{
+		InitialHeight:                    1,
+		LastBlockHeight:                  9,
+		ConsensusParams:                  params10,
+		LastHeightConsensusParamsChanged: 10,
+		Validators:                       vals,
+		LastValidators:                   vals,
+		LastHeightValidatorsChanged:      10,
+	}
+	require.NoError(t, stateStore.Bootstrap(bootstrapped))
+
+	got, err := stateStore.LoadRetentionWindowStart(9, 1)
+	require.NoError(t, err)
+	require.EqualValues(t, 8, got)
+
+	// After a subsequent parameter change, the walk crosses the bootstrapped
+	// span and stops when it hits the missing pre-sync height.
+	params11 := *types.DefaultConsensusParams()
+	params11.Block.WitnessRetention = 0
+	nextState := bootstrapped
+	nextState.LastBlockHeight = 10
+	nextState.ConsensusParams = params11
+	nextState.LastHeightConsensusParamsChanged = 11
+	require.NoError(t, stateStore.Save(nextState))
+
+	got, err = stateStore.LoadRetentionWindowStart(10, 1)
+	require.NoError(t, err)
+	require.EqualValues(t, 9, got)
+}

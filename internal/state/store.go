@@ -749,6 +749,10 @@ var (
 	emptypb = tmproto.ConsensusParams{}
 )
 
+// errEmptyConsensusParams marks a missing or empty consensus-params record
+// returned by a successful backing DB Get.
+var errEmptyConsensusParams = errors.New("value retrieved from db is empty")
+
 // LoadConsensusParams loads the ConsensusParams for a given height.
 func (store dbStore) LoadConsensusParams(height int64) (types.ConsensusParams, error) {
 	paramsInfo, err := store.loadConsensusParamsInfo(height)
@@ -802,10 +806,10 @@ func (store dbStore) LoadRetentionWindowStart(height, floor int64) (int64, error
 			}
 		}
 		if err != nil {
-			if next == height+1 {
-				return 0, fmt.Errorf("load consensus params of height %d for the retention window: %w", next, err)
+			if next < height+1 && errors.Is(err, errEmptyConsensusParams) {
+				break
 			}
-			break
+			return 0, fmt.Errorf("load consensus params of height %d for the retention window: %w", next, err)
 		}
 		changed := min(info.LastHeightChanged, next)
 		if changed <= 0 {
@@ -829,7 +833,7 @@ func (store dbStore) loadConsensusParamsInfo(height int64) (*tmstate.ConsensusPa
 		return nil, err
 	}
 	if len(buf) == 0 {
-		return nil, errors.New("value retrieved from db is empty")
+		return nil, errEmptyConsensusParams
 	}
 
 	paramsInfo := new(tmstate.ConsensusParamsInfo)
