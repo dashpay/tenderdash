@@ -247,6 +247,7 @@ func (blockExec *BlockExecutor) CreateProposalBlock(
 
 	localLastCommit := buildLastCommitInfo(block, state.InitialHeight)
 	version := block.Version.ToProto()
+	version.App = state.lastCommittedAppVersion()
 	request := abci.RequestPrepareProposal{
 		MaxTxBytes:         maxDataBytes,
 		Txs:                block.Txs.ToSliceOfBytes(),
@@ -840,6 +841,7 @@ func (state State) Update(
 		LastBlockHeight:                  header.Height,
 		LastBlockID:                      blockID,
 		LastBlockTime:                    header.Time,
+		LastBlockAppVersion:              header.Version.App,
 		LastCoreChainLockedBlockHeight:   state.LastCoreChainLockedBlockHeight,
 		Validators:                       state.Validators.Copy(),
 		LastValidators:                   state.Validators.Copy(),

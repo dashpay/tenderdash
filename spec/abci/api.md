@@ -521,7 +521,7 @@ constraints, response validation and the exact conditions for preparing a fresh 
 | core_chain_locked_height | [uint32](#uint32) |  | Core chain lock height to be used when signing this block. |
 | proposer_pro_tx_hash | [bytes](#bytes) |  | ProTxHash of the original proposer of the block. |
 | proposed_app_version | [uint64](#uint64) |  | Proposer&#39;s latest available app protocol version. |
-| version | [tendermint.version.Consensus](../../proto/tendermint/version/) |  | Block version used to generate the block. The app version is not set: the application sets the block&#39;s app version in ResponsePrepareProposal.app_version. |
+| version | [tendermint.version.Consensus](../../proto/tendermint/version/) |  | Block version used to generate the block, and the previous committed block&#39;s header.Version.App (0 when there is no previous block). The application sets the proposed block&#39;s app version in ResponsePrepareProposal.app_version. |
 | quorum_hash | [bytes](#bytes) |  | quorum_hash contains hash of validator quorum that will sign the block |
 
 

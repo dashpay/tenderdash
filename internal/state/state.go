@@ -29,8 +29,8 @@ type Version struct {
 	Software  string           ` json:"software"`
 }
 
-// ConsensusVersion is the block protocol version of the state. The application
-// version is not part of the state: block headers carry it.
+// ConsensusVersion is the block protocol version of the state. The last
+// committed block's application version is stored in State.LastBlockAppVersion.
 type ConsensusVersion struct {
 	Block uint64 `json:"block,string"`
 }
@@ -48,7 +48,9 @@ func (v *Version) ToProto() tmstate.Version {
 	}
 }
 
-// VersionFromProto ignores the application version that older releases stored.
+// VersionFromProto decodes the block protocol and software versions.
+// stateFromProto reads v.Consensus.App into State.LastBlockAppVersion when a
+// block has been committed.
 func VersionFromProto(v tmstate.Version) Version {
 	return Version{
 		Consensus: ConsensusVersion{Block: v.Consensus.Block},
@@ -79,6 +81,9 @@ type State struct {
 	LastBlockRound  int32
 	LastBlockID     types.BlockID
 	LastBlockTime   time.Time
+	// LastBlockAppVersion is Header.Version.App of the last committed block,
+	// or 0 when no block has been committed yet.
+	LastBlockAppVersion uint64
 
 	// Last Chain Lock is the last known chain locked height in consensus
 	// It does not go to 0 if a block had no chain lock and should stay the same as the previous block
@@ -124,10 +129,11 @@ func (state State) Copy() State {
 		ChainID:       state.ChainID,
 		InitialHeight: state.InitialHeight,
 
-		LastBlockHeight: state.LastBlockHeight,
-		LastBlockRound:  state.LastBlockRound,
-		LastBlockID:     state.LastBlockID,
-		LastBlockTime:   state.LastBlockTime,
+		LastBlockHeight:     state.LastBlockHeight,
+		LastBlockRound:      state.LastBlockRound,
+		LastBlockID:         state.LastBlockID,
+		LastBlockTime:       state.LastBlockTime,
+		LastBlockAppVersion: state.LastBlockAppVersion,
 
 		LastCoreChainLockedBlockHeight: state.LastCoreChainLockedBlockHeight,
 
@@ -185,6 +191,7 @@ func (state *State) ToProto() (*tmstate.State, error) {
 	sm := new(tmstate.State)
 
 	sm.Version = state.Version.ToProto()
+	sm.Version.Consensus.App = state.lastCommittedAppVersion()
 	sm.ChainID = state.ChainID
 	sm.InitialHeight = state.InitialHeight
 	sm.LastBlockHeight = state.LastBlockHeight
@@ -241,6 +248,9 @@ func stateFromProto(pb *tmstate.State, decodeValidatorSet func(*tmproto.Validato
 	state.LastBlockHeight = pb.LastBlockHeight
 	state.LastBlockRound = pb.LastBlockRound
 	state.LastBlockTime = pb.LastBlockTime
+	if state.LastBlockHeight > 0 && !state.IsInitialHeight() {
+		state.LastBlockAppVersion = pb.Version.Consensus.App
+	}
 
 	state.LastCoreChainLockedBlockHeight = pb.LastCoreChainLockedBlockHeight
 
@@ -350,6 +360,13 @@ func (state State) NewStateChangeset(ctx context.Context, rp RoundParams) (Curre
 
 func (state State) IsInitialHeight() bool {
 	return state.LastBlockHeight < state.InitialHeight
+}
+
+func (state State) lastCommittedAppVersion() uint64 {
+	if state.LastBlockHeight <= 0 || state.IsInitialHeight() {
+		return 0
+	}
+	return state.LastBlockAppVersion
 }
 
 //------------------------------------------------------------------------

@@ -3,6 +3,8 @@ package statesync
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -17,13 +19,17 @@ import (
 
 	dbm "github.com/dashpay/tenderdash/libs/db"
 
+	abciclient "github.com/dashpay/tenderdash/abci/client"
 	clientmocks "github.com/dashpay/tenderdash/abci/client/mocks"
 	abci "github.com/dashpay/tenderdash/abci/types"
+	abcimocks "github.com/dashpay/tenderdash/abci/types/mocks"
 	"github.com/dashpay/tenderdash/config"
 	"github.com/dashpay/tenderdash/crypto"
 	dashcore "github.com/dashpay/tenderdash/dash/core"
 
+	"github.com/dashpay/tenderdash/internal/eventbus"
 	"github.com/dashpay/tenderdash/internal/evidence"
+	mpmocks "github.com/dashpay/tenderdash/internal/mempool/mocks"
 	"github.com/dashpay/tenderdash/internal/p2p"
 	"github.com/dashpay/tenderdash/internal/proxy"
 	sm "github.com/dashpay/tenderdash/internal/state"
@@ -32,9 +38,12 @@ import (
 	"github.com/dashpay/tenderdash/internal/store"
 	"github.com/dashpay/tenderdash/internal/test/factory"
 	"github.com/dashpay/tenderdash/libs/log"
+	tmrand "github.com/dashpay/tenderdash/libs/rand"
 	"github.com/dashpay/tenderdash/light/provider"
 	ssproto "github.com/dashpay/tenderdash/proto/tendermint/statesync"
 	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
+	"github.com/dashpay/tenderdash/rpc/coretypes"
+	rpcserver "github.com/dashpay/tenderdash/rpc/jsonrpc/server"
 	"github.com/dashpay/tenderdash/types"
 	"github.com/dashpay/tenderdash/version"
 )
@@ -1908,4 +1917,224 @@ func TestStateProviderRejectsMissingLocalState(t *testing.T) {
 	rts.reactor.stateStore = sm.NewStore(dbm.NewMemDB())
 	require.ErrorContains(t, rts.reactor.initStateProvider(ctx, factory.DefaultTestChainID, 1000), "without locally trusted state")
 	require.Nil(t, rts.reactor.getStateProvider())
+}
+
+// TestStateProviderRestoresLastCommittedAppVersion verifies both P2P and RPC
+// state providers when snapshot height H and successor height H+1 carry
+// deliberately different Header.Version.App values:
+//   - State(H) restores H's Header.Version.App so RequestPrepareProposal for
+//     height H+1 after state sync conveys H's app version (not 0 and not H+1).
+//   - AppVersion(H) still returns H+1's Header.Version.App for verifyApp.
+func TestStateProviderRestoresLastCommittedAppVersion(t *testing.T) {
+	const (
+		snapshotHeight   uint64 = 5
+		snapshotAppVer   uint64 = 7
+		successorAppVer  uint64 = 11
+		proposedAppVer   uint64 = 13
+		nextProposalAppV uint64 = 17
+	)
+
+	assertRestoredPrepareProposal := func(
+		t *testing.T,
+		ctx context.Context,
+		sp StateProvider,
+		chain map[int64]*types.LightBlock,
+	) {
+		t.Helper()
+		require.NotEqual(t, chain[int64(snapshotHeight)].Version.App, chain[int64(snapshotHeight+1)].Version.App)
+
+		restoredState, err := sp.State(ctx, snapshotHeight)
+		require.NoError(t, err)
+
+		commit, err := sp.Commit(ctx, snapshotHeight)
+		require.NoError(t, err)
+
+		// The separate state sync compatibility check continues to use H+1.
+		compatAppVer, err := sp.AppVersion(ctx, snapshotHeight)
+		require.NoError(t, err)
+		require.Equal(t, successorAppVer, compatAppVer, "state sync verifyApp compatibility check must remain height H+1")
+
+		// Persist via Bootstrap and reload, as the statesync reactor does.
+		stateStore := sm.NewStore(dbm.NewMemDB())
+		require.NoError(t, stateStore.Bootstrap(restoredState))
+		loaded, err := stateStore.Load()
+		require.NoError(t, err)
+
+		// Prepare proposal for H+1 and capture RequestPrepareProposal.Version.App.
+		logger := log.NewNopLogger()
+		app := abcimocks.NewApplication(t)
+		cc := abciclient.NewLocalClient(logger, app)
+		proxyApp := proxy.New(cc, logger, proxy.NopMetrics())
+		require.NoError(t, proxyApp.Start(ctx))
+
+		eventBus := eventbus.NewDefault(logger)
+		require.NoError(t, eventBus.Start(ctx))
+
+		pool := new(mpmocks.Mempool)
+		pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(types.Txs(nil)).Once()
+
+		var capturedReq *abci.RequestPrepareProposal
+		app.On("PrepareProposal", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+			req := args.Get(1).(*abci.RequestPrepareProposal)
+			reqCopy := *req
+			if req.Version != nil {
+				v := *req.Version
+				reqCopy.Version = &v
+			}
+			capturedReq = &reqCopy
+		}).Return(&abci.ResponsePrepareProposal{
+			AppHash:    tmrand.Bytes(crypto.DefaultAppHashSize),
+			AppVersion: nextProposalAppV,
+		}, nil).Once()
+
+		blockExec := sm.NewBlockExecutor(
+			stateStore,
+			proxyApp,
+			pool,
+			sm.EmptyEvidencePool{},
+			store.NewBlockStore(dbm.NewMemDB()),
+			eventBus,
+		)
+		nextHeight := int64(snapshotHeight + 1)
+		proposer := loaded.GetProposerFromState(nextHeight, 0)
+		_, _, err = blockExec.CreateProposalBlock(ctx, nextHeight, 0, loaded, commit, proposer.ProTxHash, proposedAppVer)
+		require.NoError(t, err)
+		require.NotNil(t, capturedReq)
+		require.NotNil(t, capturedReq.Version)
+		require.Equal(t, version.BlockProtocol, capturedReq.Version.Block)
+		require.Equal(
+			t,
+			snapshotAppVer,
+			capturedReq.Version.App,
+			"RequestPrepareProposal after state sync must convey snapshot height H's Header.Version.App, not 0 or H+1",
+		)
+		require.Equal(t, proposedAppVer, capturedReq.ProposedAppVersion)
+	}
+
+	t.Run("p2p", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		rts := setup(ctx, t, nil, nil, nil, 2)
+
+		peerA := types.NodeID(strings.Repeat("a", 2*types.NodeIDByteLength))
+		peerB := types.NodeID(strings.Repeat("b", 2*types.NodeIDByteLength))
+		rts.peerUpdateCh <- p2p.PeerUpdate{NodeID: peerA, Status: p2p.PeerStatusUp}
+		rts.peerUpdateCh <- p2p.PeerUpdate{NodeID: peerB, Status: p2p.PeerStatusUp}
+
+		closeCh := make(chan struct{})
+		defer close(closeCh)
+
+		chain := buildLightBlockChainWithAppVersions(ctx, t, 1, 10, time.Now(), rts.privVal, map[int64]uint64{
+			int64(snapshotHeight):     snapshotAppVer,
+			int64(snapshotHeight + 1): successorAppVer,
+		})
+		registerMockCoreQuorums(t, rts.dashcoreClient, chain)
+		go handleLightBlockRequests(ctx, t, chain, rts.blockOutCh, rts.blockInCh, closeCh, 0, 0)
+		go handleConsensusParamsRequest(ctx, t, rts.paramsOutCh, rts.paramsInCh, closeCh)
+
+		rts.reactor.cfg.UseP2P = true
+		for _, p := range []types.NodeID{peerA, peerB} {
+			if !rts.reactor.peers.Contains(p) {
+				rts.reactor.peers.Append(p)
+			}
+		}
+
+		ictx, icancel := context.WithTimeout(ctx, 2*time.Second)
+		defer icancel()
+		require.NoError(t, rts.reactor.initStateProvider(ictx, factory.DefaultTestChainID, 1))
+
+		actx, acancel := context.WithTimeout(ctx, 5*time.Second)
+		defer acancel()
+		assertRestoredPrepareProposal(t, actx, rts.reactor.getStateProvider(), chain)
+	})
+
+	t.Run("rpc", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		privVal := types.NewMockPV()
+		chain := buildLightBlockChainWithAppVersions(ctx, t, 1, 10, time.Now(), privVal, map[int64]uint64{
+			int64(snapshotHeight):     snapshotAppVer,
+			int64(snapshotHeight + 1): successorAppVer,
+		})
+		dashCoreClient := dashcore.NewMockClient(factory.DefaultTestChainID, llmqType, privVal, true)
+		registerMockCoreQuorums(t, dashCoreClient, chain)
+
+		newLightRPCServer := func() *httptest.Server {
+			mux := http.NewServeMux()
+			routes := map[string]*rpcserver.RPCFunc{
+				"commit": rpcserver.NewRPCFunc(func(_ context.Context, req *coretypes.RequestBlockInfo) (*coretypes.ResultCommit, error) {
+					var h int64
+					if req.Height == nil || *req.Height == 0 {
+						h = 9
+					} else {
+						h = int64(*req.Height)
+					}
+					lb, ok := chain[h]
+					if !ok {
+						return nil, fmt.Errorf("light block %d not found", h)
+					}
+					return &coretypes.ResultCommit{
+						SignedHeader:    *lb.SignedHeader,
+						CanonicalCommit: true,
+					}, nil
+				}),
+				"validators": rpcserver.NewRPCFunc(func(_ context.Context, req *coretypes.RequestValidators) (*coretypes.ResultValidators, error) {
+					var h int64
+					if req.Height == nil || *req.Height == 0 {
+						h = 9
+					} else {
+						h = int64(*req.Height)
+					}
+					lb, ok := chain[h]
+					if !ok {
+						return nil, fmt.Errorf("validator set %d not found", h)
+					}
+					valSet := lb.ValidatorSet
+					thPubKey := valSet.ThresholdPublicKey
+					quorumHash := valSet.QuorumHash
+					return &coretypes.ResultValidators{
+						BlockHeight:        h,
+						Validators:         valSet.Validators,
+						Count:              len(valSet.Validators),
+						Total:              len(valSet.Validators),
+						ThresholdPublicKey: &thPubKey,
+						QuorumType:         valSet.QuorumType,
+						QuorumHash:         &quorumHash,
+					}, nil
+				}),
+				"consensus_params": rpcserver.NewRPCFunc(func(_ context.Context, req *coretypes.RequestConsensusParams) (*coretypes.ResultConsensusParams, error) {
+					h := int64(9)
+					if req.Height != nil {
+						h = int64(*req.Height)
+					}
+					return &coretypes.ResultConsensusParams{
+						BlockHeight:     h,
+						ConsensusParams: *types.DefaultConsensusParams(),
+					}, nil
+				}),
+			}
+			rpcserver.RegisterRPCFuncs(mux, routes, log.NewNopLogger())
+			srv := httptest.NewServer(mux)
+			t.Cleanup(srv.Close)
+			return srv
+		}
+
+		srv1 := newLightRPCServer()
+		srv2 := newLightRPCServer()
+
+		sp, err := NewRPCStateProvider(
+			ctx,
+			factory.DefaultTestChainID,
+			1,
+			[]string{srv1.URL, srv2.URL},
+			log.NewNopLogger(),
+			dashCoreClient,
+		)
+		require.NoError(t, err)
+
+		actx, acancel := context.WithTimeout(ctx, 5*time.Second)
+		defer acancel()
+		assertRestoredPrepareProposal(t, actx, sp, chain)
+	})
 }

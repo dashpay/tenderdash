@@ -11,9 +11,13 @@ removed and reserved; `types.VersionParams.AppVersion` is gone.
 
 - Applications must stop setting it. Older applications that still send it are
   not rejected: protobuf decoding drops the field.
-- Node state records no application version. `Header.Version.App` comes only
-  from `ResponsePrepareProposal.app_version`, which must be nonzero, and
-  `RequestPrepareProposal.version.app` is always 0.
+- Node state preserves only the previous committed block's `Header.Version.App`
+  (`0` before the first commit; handshake `ResponseInfo.app_version` is never
+  stored in state, and legacy height-0 stores carrying it are cleared on load).
+  `RequestPrepareProposal.version.app` conveys that previous committed block's
+  `Header.Version.App` (`0` when there is no previous block). `Header.Version.App`
+  for the proposed block comes only from `ResponsePrepareProposal.app_version`,
+  which must be nonzero.
 - `NodeInfo.protocol_version.app` (`/status` `node_info`) is the
   `ResponseInfo.app_version` returned at the startup handshake, also after a
   restart, which for Dash Platform is the version it wants to run, not the one

@@ -1199,8 +1199,9 @@ type RequestPrepareProposal struct {
 	ProposerProTxHash []byte `protobuf:"bytes,10,opt,name=proposer_pro_tx_hash,json=proposerProTxHash,proto3" json:"proposer_pro_tx_hash,omitempty"`
 	// Proposer's latest available app protocol version.
 	ProposedAppVersion uint64 `protobuf:"varint,11,opt,name=proposed_app_version,json=proposedAppVersion,proto3" json:"proposed_app_version,omitempty"`
-	// Block version used to generate the block. The app version is not set: the application
-	// sets the block's app version in ResponsePrepareProposal.app_version.
+	// Block version used to generate the block, and the previous committed block's
+	// header.Version.App (0 when there is no previous block). The application sets
+	// the proposed block's app version in ResponsePrepareProposal.app_version.
 	Version *version.Consensus `protobuf:"bytes,12,opt,name=version,proto3" json:"version,omitempty"`
 	// quorum_hash contains hash of validator quorum that will sign the block
 	QuorumHash []byte `protobuf:"bytes,13,opt,name=quorum_hash,json=quorumHash,proto3" json:"quorum_hash,omitempty"`

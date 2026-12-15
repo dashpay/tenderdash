@@ -59,7 +59,9 @@ that happens on startup.
 * During the startup handshake, `app_version` supplies this node's advertised
   version: `NodeInfo.ProtocolVersion.App`, and `Header.ProposedAppVersion` when
   the node proposes a block. Another proposer may advertise a different version.
-  Node state does not record an application version.
+  Handshake `Info.app_version` is never stored in node state; node state records
+  only the previous committed block's `Header.Version.App` (`0` before the first
+  block).
 * `Header.Version.App` is the version used for the proposed block's execution.
   It is taken only from `ResponsePrepareProposal.app_version`, which must be
   nonzero. Changing `Info.app_version` on an existing chain does not by itself
@@ -320,6 +322,11 @@ The application should be prepared to reset and accept it or abort as appropriat
 * Use the linked request/response schemas for field names and numbers;
   proposal preparation, processing and finalization have different request shapes.
 * The height and time values match the values from the header of the proposed block.
+* `RequestPrepareProposal.version.block` is the block protocol version and
+  `RequestPrepareProposal.version.app` is the previous committed block's
+  `Header.Version.App` (`0` when there is no previous block). The proposed
+  block's `Header.Version.App` comes only from
+  `ResponsePrepareProposal.app_version`, which must be nonzero.
 * `RequestPrepareProposal` contains a preliminary set of transactions `txs` that Tenderdash considers to be a good block proposal, called _raw proposal_. The Application can modify this set via `ResponsePrepareProposal.tx_records` (see [TxRecord](#txrecord)).
     * The Application _can_ reorder, remove or add transactions to the raw proposal. Let `tx` be a transaction in `txs`:
         * If the Application considers that `tx` should not be proposed in this block, e.g., there are other transactions with higher priority, then it should not include it in `tx_records`. In this case, Tenderdash won't remove `tx` from the mempool. The Application should be extra-careful, as abusing this feature may cause transactions to stay forever in the mempool.

@@ -80,10 +80,11 @@ func Rollback(bs BlockStore, ss Store) (int64, []byte, error) {
 		ChainID:       invalidState.ChainID,
 		InitialHeight: invalidState.InitialHeight,
 
-		LastBlockHeight: rollbackBlock.Header.Height,
-		LastBlockRound:  invalidState.LastBlockRound,
-		LastBlockID:     rollbackBlock.BlockID,
-		LastBlockTime:   rollbackBlock.Header.Time,
+		LastBlockHeight:     rollbackBlock.Header.Height,
+		LastBlockRound:      invalidState.LastBlockRound,
+		LastBlockID:         rollbackBlock.BlockID,
+		LastBlockTime:       rollbackBlock.Header.Time,
+		LastBlockAppVersion: rollbackBlock.Header.Version.App,
 
 		LastCoreChainLockedBlockHeight: rollbackBlock.Header.CoreChainLockedHeight,
 

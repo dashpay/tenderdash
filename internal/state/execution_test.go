@@ -36,6 +36,7 @@ import (
 	"github.com/dashpay/tenderdash/internal/test/metricspy"
 	"github.com/dashpay/tenderdash/libs/log"
 	"github.com/dashpay/tenderdash/libs/rand"
+	tmstate "github.com/dashpay/tenderdash/proto/tendermint/state"
 	tmtypes "github.com/dashpay/tenderdash/proto/tendermint/types"
 	"github.com/dashpay/tenderdash/types"
 	"github.com/dashpay/tenderdash/version"
@@ -525,7 +526,7 @@ func TestOverrideAppVersion(t *testing.T) {
 	lastCommit := types.NewCommit(height-1, 0, types.BlockID{}, nil, nil)
 	txResults := factory.ExecTxResults(txs)
 
-	// PrepareProposal carries only the block version; the application chooses the app version.
+	// At the initial height there is no previous committed block, so PrepareProposal carries app version 0.
 	app.On("PrepareProposal", mock.Anything,
 		mock.MatchedBy(func(r *abci.RequestPrepareProposal) bool {
 			return r.Version.Block == version.BlockProtocol && r.Version.App == 0
@@ -570,6 +571,210 @@ func TestOverrideAppVersion(t *testing.T) {
 	}, nil).Once()
 	_, _, err = blockExec.CreateProposalBlock(ctx, height, round, state, lastCommit, proposer.ProTxHash, 1)
 	require.ErrorContains(t, err, "app version cannot be 0")
+
+	app.AssertExpectations(t)
+}
+
+func TestPrepareProposalVersionApp(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	const (
+		round              int32  = 0
+		staleLegacyAppVer  uint64 = 99
+		handshakeInfoVer   uint64 = 11
+		block1AppVer       uint64 = 5
+		block2AppVer       uint64 = 8
+		legacyCommittedVer uint64 = 7
+	)
+
+	logger := log.NewNopLogger()
+	app := abcimocks.NewApplication(t)
+	cc := abciclient.NewLocalClient(logger, app)
+	proxyApp := proxy.New(cc, logger, proxy.NopMetrics())
+	require.NoError(t, proxyApp.Start(ctx))
+
+	genesisState, stateDB, _ := makeState(t, 1, 1)
+	stateStore := sm.NewStore(stateDB)
+	blockStore := store.NewBlockStore(dbm.NewMemDB())
+
+	eventBus := eventbus.NewDefault(logger)
+	require.NoError(t, eventBus.Start(ctx))
+
+	txs := factory.MakeNTxs(1, 2)
+	txResults := factory.ExecTxResults(txs)
+	pool := new(mpmocks.Mempool)
+
+	blockExec := sm.NewBlockExecutor(
+		stateStore,
+		proxyApp,
+		pool,
+		sm.EmptyEvidencePool{},
+		blockStore,
+		eventBus,
+	)
+
+	// Load a legacy pre-first-block state (LastBlockHeight == 0) that carried a
+	// stale nonzero Info app version from an older release.
+	legacyPreFirstPB, err := genesisState.ToProto()
+	require.NoError(t, err)
+	legacyPreFirstPB.Version.Consensus.App = staleLegacyAppVer
+	legacyPreFirstBytes, err := legacyPreFirstPB.Marshal()
+	require.NoError(t, err)
+
+	var decodedPreFirst tmstate.State
+	require.NoError(t, decodedPreFirst.Unmarshal(legacyPreFirstBytes))
+	state, err := sm.FromProto(&decodedPreFirst)
+	require.NoError(t, err)
+	require.EqualValues(t, 0, state.LastBlockHeight)
+
+	// Height 1: no previous committed block -> RequestPrepareProposal.Version.App must be 0.
+	var capturedReq1 *abci.RequestPrepareProposal
+	pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(txs).Once()
+	app.On("PrepareProposal", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		req := args.Get(1).(*abci.RequestPrepareProposal)
+		reqCopy := *req
+		if req.Version != nil {
+			v := *req.Version
+			reqCopy.Version = &v
+		}
+		capturedReq1 = &reqCopy
+	}).Return(&abci.ResponsePrepareProposal{
+		TxRecords:  txsToTxRecords(txs),
+		AppHash:    rand.Bytes(crypto.DefaultAppHashSize),
+		TxResults:  txResults,
+		AppVersion: block1AppVer,
+	}, nil).Once()
+
+	proposer1 := state.GetProposerFromState(1, round)
+	block1, roundState1, err := blockExec.CreateProposalBlock(
+		ctx, 1, round, *state, types.NewCommit(0, 0, types.BlockID{}, nil, nil), proposer1.ProTxHash, handshakeInfoVer,
+	)
+	require.NoError(t, err)
+	require.NotNil(t, capturedReq1)
+	require.NotNil(t, capturedReq1.Version)
+	assert.Equal(t, version.BlockProtocol, capturedReq1.Version.Block)
+	assert.Zero(t, capturedReq1.Version.App, "initial height must convey 0 even after loading stale height-0 state")
+	assert.Equal(t, handshakeInfoVer, capturedReq1.ProposedAppVersion)
+	assert.Equal(t, block1AppVer, block1.Version.App)
+
+	// Commit block 1 and reload state from persistence.
+	updated1, err := state.Update(block1.BlockID(nil), &block1.Header, &roundState1)
+	require.NoError(t, err)
+	require.NoError(t, stateStore.Save(updated1))
+	reloaded1, err := stateStore.Load()
+	require.NoError(t, err)
+
+	// Height 2: must convey block 1's committed Header.Version.App (not 0 and not handshakeInfoVer).
+	var capturedReq2 *abci.RequestPrepareProposal
+	pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(txs).Once()
+	app.On("PrepareProposal", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		req := args.Get(1).(*abci.RequestPrepareProposal)
+		reqCopy := *req
+		if req.Version != nil {
+			v := *req.Version
+			reqCopy.Version = &v
+		}
+		capturedReq2 = &reqCopy
+	}).Return(&abci.ResponsePrepareProposal{
+		TxRecords:  txsToTxRecords(txs),
+		AppHash:    rand.Bytes(crypto.DefaultAppHashSize),
+		TxResults:  txResults,
+		AppVersion: block2AppVer,
+	}, nil).Once()
+
+	proposer2 := reloaded1.GetProposerFromState(2, round)
+	lastCommit1 := types.NewCommit(1, 0, block1.BlockID(nil), nil, nil)
+	block2, roundState2, err := blockExec.CreateProposalBlock(
+		ctx, 2, round, reloaded1, lastCommit1, proposer2.ProTxHash, handshakeInfoVer,
+	)
+	require.NoError(t, err)
+	require.NotNil(t, capturedReq2)
+	require.NotNil(t, capturedReq2.Version)
+	assert.Equal(t, version.BlockProtocol, capturedReq2.Version.Block)
+	assert.Equal(t, block1AppVer, capturedReq2.Version.App, "height 2 must convey block 1 committed Header.Version.App")
+	assert.Equal(t, handshakeInfoVer, capturedReq2.ProposedAppVersion)
+	assert.Equal(t, block2AppVer, block2.Version.App)
+
+	// Existing ABCI validation still rejects a zero ResponsePrepareProposal.AppVersion
+	// even when RequestPrepareProposal.Version.App is nonzero.
+	pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(txs).Once()
+	app.On("PrepareProposal", mock.Anything, mock.Anything).Return(&abci.ResponsePrepareProposal{
+		TxRecords: txsToTxRecords(txs),
+		AppHash:   rand.Bytes(crypto.DefaultAppHashSize),
+		TxResults: txResults,
+	}, nil).Once()
+	_, _, err = blockExec.CreateProposalBlock(
+		ctx, 2, round, reloaded1, lastCommit1, proposer2.ProTxHash, handshakeInfoVer,
+	)
+	require.ErrorContains(t, err, "app version cannot be 0")
+
+	// Commit block 2 with bumped app version and confirm height 3 sees block 2's version.
+	updated2, err := reloaded1.Update(block2.BlockID(nil), &block2.Header, &roundState2)
+	require.NoError(t, err)
+
+	var capturedReq3 *abci.RequestPrepareProposal
+	pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(txs).Once()
+	app.On("PrepareProposal", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		req := args.Get(1).(*abci.RequestPrepareProposal)
+		reqCopy := *req
+		if req.Version != nil {
+			v := *req.Version
+			reqCopy.Version = &v
+		}
+		capturedReq3 = &reqCopy
+	}).Return(&abci.ResponsePrepareProposal{
+		TxRecords:  txsToTxRecords(txs),
+		AppHash:    rand.Bytes(crypto.DefaultAppHashSize),
+		TxResults:  txResults,
+		AppVersion: block2AppVer,
+	}, nil).Once()
+
+	proposer3 := updated2.GetProposerFromState(3, round)
+	_, _, err = blockExec.CreateProposalBlock(
+		ctx, 3, round, updated2, types.NewCommit(2, 0, block2.BlockID(nil), nil, nil), proposer3.ProTxHash, handshakeInfoVer,
+	)
+	require.NoError(t, err)
+	require.NotNil(t, capturedReq3)
+	require.NotNil(t, capturedReq3.Version)
+	assert.Equal(t, block2AppVer, capturedReq3.Version.App, "height 3 must convey block 2 committed Header.Version.App")
+
+	// Legacy state persisted after the first commit preserves its stored committed app version.
+	legacyPostCommitPB, err := updated1.ToProto()
+	require.NoError(t, err)
+	legacyPostCommitPB.Version.Consensus.App = legacyCommittedVer
+	legacyPostCommitBytes, err := legacyPostCommitPB.Marshal()
+	require.NoError(t, err)
+
+	var decodedPostCommit tmstate.State
+	require.NoError(t, decodedPostCommit.Unmarshal(legacyPostCommitBytes))
+	legacyLoaded, err := sm.FromProto(&decodedPostCommit)
+	require.NoError(t, err)
+
+	var capturedLegacyReq *abci.RequestPrepareProposal
+	pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(txs).Once()
+	app.On("PrepareProposal", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
+		req := args.Get(1).(*abci.RequestPrepareProposal)
+		reqCopy := *req
+		if req.Version != nil {
+			v := *req.Version
+			reqCopy.Version = &v
+		}
+		capturedLegacyReq = &reqCopy
+	}).Return(&abci.ResponsePrepareProposal{
+		TxRecords:  txsToTxRecords(txs),
+		AppHash:    rand.Bytes(crypto.DefaultAppHashSize),
+		TxResults:  txResults,
+		AppVersion: legacyCommittedVer,
+	}, nil).Once()
+
+	_, _, err = blockExec.CreateProposalBlock(
+		ctx, 2, round, *legacyLoaded, lastCommit1, proposer2.ProTxHash, handshakeInfoVer,
+	)
+	require.NoError(t, err)
+	require.NotNil(t, capturedLegacyReq)
+	require.NotNil(t, capturedLegacyReq.Version)
+	assert.Equal(t, legacyCommittedVer, capturedLegacyReq.Version.App, "legacy post-commit state must convey its committed app version")
 
 	app.AssertExpectations(t)
 }

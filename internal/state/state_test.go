@@ -770,8 +770,8 @@ func assertLLMQDataWithValidatorSet(t *testing.T, ld *llmq.Data, valSet *types.V
 	require.Equal(t, ld.ThresholdPubKey, valSet.ThresholdPublicKey)
 }
 
-// A state stored while it carried the application version still loads; the
-// version is ignored and not written back.
+// A legacy height-0 state saved before the first commit may carry handshake
+// app Info in Version.Consensus.App; loading clears it and does not write it back.
 func TestStateFromProtoIgnoresStoredAppVersion(t *testing.T) {
 	tearDown, _, state := setupTestCase(t)
 	defer tearDown(t)
@@ -791,6 +791,58 @@ func TestStateFromProtoIgnoresStoredAppVersion(t *testing.T) {
 	reencoded, err := loaded.ToProto()
 	require.NoError(t, err)
 	assert.Zero(t, reencoded.Version.Consensus.App)
+}
+
+func TestStateFromProtoLegacyAppVersion(t *testing.T) {
+	t.Run("height zero clears stale pre-first-commit app info", func(t *testing.T) {
+		for _, initialHeight := range []int64{1, 10} {
+			tearDown, _, state := setupTestCase(t)
+			defer tearDown(t)
+
+			state.InitialHeight = initialHeight
+			state.LastBlockHeight = 0
+
+			pb, err := state.ToProto()
+			require.NoError(t, err)
+			pb.Version.Consensus.App = 7
+			stored, err := pb.Marshal()
+			require.NoError(t, err)
+
+			var decoded tmstate.State
+			require.NoError(t, decoded.Unmarshal(stored))
+			loaded, err := sm.FromProto(&decoded)
+			require.NoError(t, err)
+			assert.Equal(t, state.Version.Consensus.Block, loaded.Version.Consensus.Block)
+
+			reencoded, err := loaded.ToProto()
+			require.NoError(t, err)
+			assert.Zero(t, reencoded.Version.Consensus.App)
+		}
+	})
+
+	t.Run("after first commit preserves stored committed app version", func(t *testing.T) {
+		tearDown, _, state := setupTestCase(t)
+		defer tearDown(t)
+
+		state.LastBlockHeight = 1
+		state.LastValidators = state.Validators.Copy()
+
+		pb, err := state.ToProto()
+		require.NoError(t, err)
+		pb.Version.Consensus.App = 7
+		stored, err := pb.Marshal()
+		require.NoError(t, err)
+
+		var decoded tmstate.State
+		require.NoError(t, decoded.Unmarshal(stored))
+		loaded, err := sm.FromProto(&decoded)
+		require.NoError(t, err)
+		assert.Equal(t, state.Version.Consensus.Block, loaded.Version.Consensus.Block)
+
+		reencoded, err := loaded.ToProto()
+		require.NoError(t, err)
+		assert.EqualValues(t, 7, reencoded.Version.Consensus.App)
+	})
 }
 
 func TestStateRejectsUnsupportedConsensusVersion(t *testing.T) {
