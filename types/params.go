@@ -136,6 +136,18 @@ func (params ConsensusParams) ValidateVotingPowerThreshold() error {
 	return nil
 }
 
+// validateFullProposerLiveness reports an error if FULL parameters do not set
+// both proposer liveness timeouts to positive durations.
+func (params ConsensusParams) validateFullProposerLiveness() error {
+	if params.Version.FullCommitmentEnabled() &&
+		(params.Timeout.ProposerHeartbeat <= 0 || params.Timeout.ProposerSilence <= 0) {
+		return fmt.Errorf("timeout.proposer_heartbeat (%s) and timeout.proposer_silence (%s) must be greater than 0 "+
+			"at consensus version %d", params.Timeout.ProposerHeartbeat, params.Timeout.ProposerSilence,
+			params.Version.ConsensusVersion)
+	}
+	return nil
+}
+
 // FullCommitmentEnabled reports whether the parameters are FULL, which
 // CONSENSUS_VERSION_3 introduced: genesis, InitChain consensus_params updates,
 // and activating updates must set the voting threshold explicitly (0 for quorum
@@ -486,8 +498,8 @@ func (params ConsensusParams) ValidateConsensusParams() error {
 		return fmt.Errorf("timeout.VoteDelta must be greater than 0. Got: %d", params.Timeout.VoteDelta)
 	}
 
-	// Zero means the default for these two: chains that started before
-	// CONSENSUS_VERSION_2 have no value stored for them.
+	// Below CONSENSUS_VERSION_3, zero means the default for these two: chains
+	// that started before CONSENSUS_VERSION_2 have no value stored for them.
 	if params.Timeout.ProposerHeartbeat < 0 {
 		return fmt.Errorf("timeout.ProposerHeartbeat must not be negative. Got: %d", params.Timeout.ProposerHeartbeat)
 	}
@@ -510,6 +522,10 @@ func (params ConsensusParams) ValidateConsensusParams() error {
 		return fmt.Errorf("unknown consensus version %d; this binary implements 0 to %d", v, maxV)
 	}
 
+	if err := params.validateFullProposerLiveness(); err != nil {
+		return err
+	}
+
 	if err := params.ValidateVotingPowerThreshold(); err != nil {
 		return err
 	}
@@ -530,12 +546,19 @@ func (params ConsensusParams) ValidateConsensusParams() error {
 	return nil
 }
 
-// Hash returns a hash of a subset of the parameters to store in the block header.
-// Only the Block.MaxBytes and Block.MaxGas are included in the hash.
-// This allows the ConsensusParams to evolve more without breaking the block
-// protocol. No need for a Merkle tree here, just a small struct to hash.
-// TODO: We should hash the other parameters as well
+// HashConsensusParams returns Hash of params that passed ValidateConsensusParams,
+// which cannot fail. It panics on an error.
 func (params ConsensusParams) HashConsensusParams() tmbytes.HexBytes {
+	hash, err := params.Hash()
+	if err != nil {
+		panic(err)
+	}
+	return hash
+}
+
+// legacyHash returns the hash of the HashedParams subset, which commits params
+// below CONSENSUS_VERSION_3.
+func (params ConsensusParams) legacyHash() (tmbytes.HexBytes, error) {
 	hp := tmproto.HashedParams{
 		BlockMaxBytes:    params.Block.MaxBytes,
 		BlockMaxGas:      params.Block.MaxGas,
@@ -556,12 +579,12 @@ func (params ConsensusParams) HashConsensusParams() tmbytes.HexBytes {
 
 	bz, err := hp.Marshal()
 	if err != nil {
-		panic(err)
+		return nil, fmt.Errorf("encoding hashed consensus params: %w", err)
 	}
 
 	sum := sha256.Sum256(bz)
 
-	return sum[:]
+	return sum[:], nil
 }
 
 // ValidateUpdate checks that next, the result of an update to params, does not
@@ -574,11 +597,8 @@ func (params ConsensusParams) ValidateUpdate(next ConsensusParams) error {
 		return fmt.Errorf("consensus version must not decrease: %d to %d",
 			params.Version.ConsensusVersion, next.Version.ConsensusVersion)
 	}
-	if next.Version.FullCommitmentEnabled() &&
-		(next.Timeout.ProposerHeartbeat <= 0 || next.Timeout.ProposerSilence <= 0) {
-		return fmt.Errorf("timeout.proposer_heartbeat (%s) and timeout.proposer_silence (%s) must be greater than 0 "+
-			"at consensus version %d", next.Timeout.ProposerHeartbeat, next.Timeout.ProposerSilence,
-			next.Version.ConsensusVersion)
+	if err := next.validateFullProposerLiveness(); err != nil {
+		return err
 	}
 	if err := next.ValidateVotingPowerThreshold(); err != nil {
 		return err
@@ -694,7 +714,7 @@ func (params ConsensusParams) UpdateConsensusParams(params2 *tmproto.ConsensusPa
 	// FULL params merge each on its own, the update raising the version to 3
 	// included unless it also turns proposer liveness on: an absent one keeps
 	// the value in force, stored explicitly so params that hash alike stay
-	// alike; a present 0 is set, and ValidateUpdate rejects it.
+	// alike; a present 0 is set, and validation rejects it.
 	heartbeat, silence := params2.GetTimeout().GetProposerHeartbeat(), params2.GetTimeout().GetProposerSilence()
 	activating := !params.Version.ProposerLivenessEnabled() && res.Version.ProposerLivenessEnabled()
 	switch {

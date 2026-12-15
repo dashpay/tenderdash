@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -16,6 +17,7 @@ import (
 	"github.com/dashpay/tenderdash/libs/log"
 	lcmock "github.com/dashpay/tenderdash/light/rpc/mocks"
 	tmcrypto "github.com/dashpay/tenderdash/proto/tendermint/crypto"
+	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	rpcclient "github.com/dashpay/tenderdash/rpc/client"
 	rpcmock "github.com/dashpay/tenderdash/rpc/client/mocks"
 	"github.com/dashpay/tenderdash/rpc/coretypes"
@@ -233,6 +235,135 @@ func TestPrimaryResponsesMustMatchTheTrustedBlockCompletely(t *testing.T) {
 			assert.Equal(t, tc.wantBlockErr && !tc.bodyOnly, err != nil, "BlockchainInfo: %v", err)
 			_, err = c.HeaderByHash(ctx, block.Hash())
 			assert.Equal(t, tc.wantHeaderErr, err != nil, "HeaderByHash: %v", err)
+		})
+	}
+}
+
+// TestConsensusParamsValidation verifies that Client.ConsensusParams validates
+// peer responses before querying the light client and checks the verified hash
+// without panicking, rejecting FULL snapshots with missing proposer liveness
+// durations while keeping v0-2 behavior unchanged.
+func TestConsensusParamsValidation(t *testing.T) {
+	const height = int64(10)
+	const v2 = int32(tmproto.VersionParams_CONSENSUS_VERSION_2)
+	const v3 = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+	types.SetMaxConsensusVersionForTesting(t, v3)
+
+	var zero uint64
+	v2Params := *types.DefaultConsensusParams()
+	v2Params.Version.ConsensusVersion = v2
+	v2Hash, err := v2Params.Hash()
+	require.NoError(t, err)
+
+	v3Valid := *types.DefaultConsensusParams()
+	v3Valid.Version.ConsensusVersion = v3
+	v3Valid.Validator.VotingPowerThreshold = &zero
+	v3Valid.Timeout.ProposerHeartbeat = time.Second
+	v3Valid.Timeout.ProposerSilence = 5 * time.Second
+	v3Hash, err := v3Valid.Hash()
+	require.NoError(t, err)
+
+	v3MissingHeartbeat := v3Valid
+	v3MissingHeartbeat.Timeout.ProposerHeartbeat = 0
+
+	v3MissingSilence := v3Valid
+	v3MissingSilence.Timeout.ProposerSilence = 0
+
+	v3MissingBoth := v3Valid
+	v3MissingBoth.Timeout.ProposerHeartbeat = 0
+	v3MissingBoth.Timeout.ProposerSilence = 0
+
+	testCases := []struct {
+		name          string
+		params        types.ConsensusParams
+		trustedHash   tmbytes.HexBytes
+		expectLCCall  bool
+		wantErrSubstr string
+	}{
+		{
+			name:         "v2 with omitted liveness durations succeeds",
+			params:       v2Params,
+			trustedHash:  v2Hash,
+			expectLCCall: true,
+		},
+		{
+			name:         "v3 complete snapshot succeeds",
+			params:       v3Valid,
+			trustedHash:  v3Hash,
+			expectLCCall: true,
+		},
+		{
+			name:          "v3 complete snapshot with mismatched hash fails",
+			params:        v3Valid,
+			trustedHash:   tmbytes.HexBytes("wrong-consensus-hash"),
+			expectLCCall:  true,
+			wantErrSubstr: "does not match trusted hash",
+		},
+		{
+			name:          "v3 missing proposer heartbeat fails validation",
+			params:        v3MissingHeartbeat,
+			trustedHash:   v3Hash,
+			wantErrSubstr: "must be greater than 0",
+		},
+		{
+			name:          "v3 missing proposer silence fails validation",
+			params:        v3MissingSilence,
+			trustedHash:   v3Hash,
+			wantErrSubstr: "must be greater than 0",
+		},
+		{
+			name:          "v3 missing both liveness durations fails validation",
+			params:        v3MissingBoth,
+			trustedHash:   v3Hash,
+			wantErrSubstr: "must be greater than 0",
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+
+			next := &rpcmock.Client{}
+			next.On("ConsensusParams", mock.Anything, mock.Anything).
+				Return(&coretypes.ResultConsensusParams{
+					BlockHeight:     height,
+					ConsensusParams: tc.params,
+				}, nil)
+
+			lc := &lcmock.LightClient{}
+			if tc.expectLCCall {
+				lb := &types.LightBlock{
+					SignedHeader: &types.SignedHeader{
+						Header: &types.Header{
+							Height:        height,
+							ConsensusHash: tc.trustedHash,
+						},
+					},
+				}
+				lc.On("VerifyLightBlockAtHeight", mock.Anything, height, mock.Anything).Return(lb, nil)
+			}
+
+			c := NewClient(log.NewNopLogger(), next, lc)
+			h := height
+
+			var res *coretypes.ResultConsensusParams
+			var callErr error
+			require.NotPanics(t, func() {
+				res, callErr = c.ConsensusParams(ctx, &h)
+			})
+
+			if tc.wantErrSubstr != "" {
+				require.ErrorContains(t, callErr, tc.wantErrSubstr)
+				assert.Nil(t, res)
+				if !tc.expectLCCall {
+					lc.AssertNotCalled(t, "VerifyLightBlockAtHeight", mock.Anything, mock.Anything, mock.Anything)
+				}
+				return
+			}
+			require.NoError(t, callErr)
+			require.NotNil(t, res)
+			assert.Equal(t, tc.params, res.ConsensusParams)
+			lc.AssertCalled(t, "VerifyLightBlockAtHeight", mock.Anything, height, mock.Anything)
 		})
 	}
 }

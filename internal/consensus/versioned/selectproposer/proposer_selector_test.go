@@ -3,6 +3,7 @@ package selectproposer_test
 import (
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -27,6 +28,8 @@ func TestNewProposerSelectorCoversValidatedVersions(t *testing.T) {
 			if cp.Version.FullCommitmentEnabled() {
 				var zero uint64
 				cp.Validator.VotingPowerThreshold = &zero
+				cp.Timeout.ProposerHeartbeat = time.Second
+				cp.Timeout.ProposerSilence = 5 * time.Second
 			}
 			validErr := cp.ValidateConsensusParams()
 			_, selErr := selectproposer.NewProposerSelector(cp, vset.Copy(), 1, 0, nil, nil)

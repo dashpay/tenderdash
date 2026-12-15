@@ -717,6 +717,8 @@ func TestSetMaxConsensusVersionForTesting(t *testing.T) {
 	params := DefaultConsensusParams()
 	params.Version.ConsensusVersion = v3
 	params.Validator.VotingPowerThreshold = &zero
+	params.Timeout.ProposerHeartbeat = defaultProposerHeartbeat
+	params.Timeout.ProposerSilence = defaultProposerSilence
 	require.ErrorContains(t, params.ValidateConsensusParams(), "unknown consensus version 3")
 
 	t.Run("override", func(t *testing.T) {
@@ -904,11 +906,55 @@ func TestConsensusParamsValidationVotingPowerThreshold(t *testing.T) {
 			params := DefaultConsensusParams()
 			params.Version.ConsensusVersion = tc.version
 			params.Validator.VotingPowerThreshold = tc.threshold
+			if params.Version.FullCommitmentEnabled() {
+				params.Timeout.ProposerHeartbeat = defaultProposerHeartbeat
+				params.Timeout.ProposerSilence = defaultProposerSilence
+			}
 			err := params.ValidateConsensusParams()
 			if tc.valid {
 				assert.NoError(t, err)
 			} else {
 				assert.ErrorContains(t, err, "validator.threshold")
+			}
+		})
+	}
+}
+
+// Consensus version 3 requires both proposer liveness durations explicitly;
+// versions 0 through 2 keep allowing either or both to be omitted (derived).
+func TestConsensusParamsValidationFullProposerLiveness(t *testing.T) {
+	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
+	var zero uint64
+
+	for _, tc := range []struct {
+		name               string
+		version            int32
+		heartbeat, silence time.Duration
+		wantErr            string
+	}{
+		{"v0 both unset", 0, 0, 0, ""},
+		{"v1 heartbeat only", 1, time.Second, 0, ""},
+		{"v2 both unset", 2, 0, 0, ""},
+		{"v2 heartbeat only", 2, time.Second, 0, ""},
+		{"v2 silence only", 2, 0, 5 * time.Second, ""},
+		{"v3 both unset", 3, 0, 0, "must be greater than 0"},
+		{"v3 heartbeat unset", 3, 0, 5 * time.Second, "must be greater than 0"},
+		{"v3 silence unset", 3, time.Second, 0, "must be greater than 0"},
+		{"v3 both positive", 3, time.Second, 5 * time.Second, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			params := DefaultConsensusParams()
+			params.Version.ConsensusVersion = tc.version
+			if params.Version.FullCommitmentEnabled() {
+				params.Validator.VotingPowerThreshold = &zero
+			}
+			params.Timeout.ProposerHeartbeat = tc.heartbeat
+			params.Timeout.ProposerSilence = tc.silence
+			err := params.ValidateConsensusParams()
+			if tc.wantErr == "" {
+				assert.NoError(t, err)
+			} else {
+				assert.ErrorContains(t, err, tc.wantErr)
 			}
 		})
 	}
@@ -1000,7 +1046,7 @@ func TestConsensusParamsUpdateVotingPowerThreshold(t *testing.T) {
 
 // From consensus version 3 each proposer liveness duration is merged on its
 // own: an absent one keeps the value in force and a present 0 is set, which
-// ValidateUpdate rejects. Below 3 an update naming either sets the pair from
+// validation rejects. Below 3 an update naming either sets the pair from
 // the update alone, so the other is derived again, as history was built.
 func TestConsensusParamsUpdateProposerLivenessPair(t *testing.T) {
 	SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
@@ -1068,18 +1114,19 @@ func TestConsensusParamsUpdateProposerLivenessPair(t *testing.T) {
 			next := current.UpdateConsensusParams(tc.update)
 			assert.Equal(t, tc.wantHeartbeat, next.Timeout.ProposerHeartbeat)
 			assert.Equal(t, tc.wantSilence, next.Timeout.ProposerSilence)
-			require.NoError(t, next.ValidateConsensusParams())
-			err := current.ValidateUpdate(next)
 			if tc.valid {
-				assert.NoError(t, err)
+				assert.NoError(t, next.ValidateConsensusParams())
+				assert.NoError(t, current.ValidateUpdate(next))
 			} else {
-				assert.ErrorContains(t, err, "must be greater than 0")
+				assert.ErrorContains(t, next.ValidateConsensusParams(), "must be greater than 0")
+				assert.ErrorContains(t, current.ValidateUpdate(next), "must be greater than 0")
 			}
 		})
 	}
 
-	// A node that state-synced may hold the pair unset where the chain holds the
-	// derived values explicitly: both hash alike, so both must merge alike.
+	// Even if a stored v3 state holds the pair unset, UpdateConsensusParams
+	// fills in the values in force so the merged timeouts match an explicit
+	// state, while raw v3 hashing itself rejects the unset pair.
 	t.Run("from 3, an unset pair merges as the values in force", func(t *testing.T) {
 		var zero uint64
 		synced := *DefaultConsensusParams()
@@ -1088,7 +1135,12 @@ func TestConsensusParamsUpdateProposerLivenessPair(t *testing.T) {
 		chain := synced
 		inForce := chain.Timeout.TimeoutParamsOrDefaults()
 		chain.Timeout.ProposerHeartbeat, chain.Timeout.ProposerSilence = inForce.ProposerHeartbeat, inForce.ProposerSilence
-		require.Equal(t, chain.HashConsensusParams(), synced.HashConsensusParams())
+		require.ErrorContains(t, synced.ValidateConsensusParams(), "must be greater than 0")
+		_, err := synced.Hash()
+		require.Error(t, err, "v3 hashing rejects an unset proposer liveness pair")
+		require.NoError(t, chain.ValidateConsensusParams())
+		_, err = chain.Hash()
+		require.NoError(t, err)
 
 		for name, update := range map[string]*tmproto.ConsensusParams{
 			"heartbeat only": {Timeout: &tmproto.TimeoutParams{ProposerHeartbeat: dur(500 * time.Millisecond)}},
@@ -1097,8 +1149,10 @@ func TestConsensusParamsUpdateProposerLivenessPair(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				fromChain := chain.UpdateConsensusParams(update)
 				fromSynced := synced.UpdateConsensusParams(update)
+				require.NoError(t, fromSynced.ValidateConsensusParams())
 				require.NoError(t, synced.ValidateUpdate(fromSynced))
 				assert.Equal(t, fromChain.Timeout, fromSynced.Timeout)
+				assert.Equal(t, fromChain.HashConsensusParams(), fromSynced.HashConsensusParams())
 			})
 		}
 	})
@@ -1135,4 +1189,30 @@ func TestConsensusParamsUpdateSameStateFromDifferentPatches(t *testing.T) {
 	assert.True(t, direct.Equals(&stepwise))
 	assert.Equal(t, direct.HashConsensusParams(), stepwise.HashConsensusParams())
 	assert.Equal(t, direct.ToProto(), stepwise.ToProto())
+}
+
+// Legacy hashes are part of signed history: blocks at consensus versions 0 to 2
+// must keep the ConsensusHash and NextConsensusHash they were signed with.
+func TestConsensusParamsHashLegacyPinned(t *testing.T) {
+	for _, tc := range []struct {
+		version            int32
+		maxGas             int64
+		heartbeat, silence time.Duration
+		want               string
+	}{
+		{0, -1, 0, 0, "048091BC7DDC283F77BFBF91D73C44DA58C3DF8A9CBC867405D8B7F3DAADA22F"},
+		{0, 0, 0, 0, "C71A56D05AC1E2D0A0D213753AEB9E5A3BB0D26124536188A753823EDBD344FA"},
+		{1, -1, 0, 0, "A76B047F0080C631C7411DB86BE5F7612704460CEDC4725103558A27DF947DF5"},
+		{1, 1000, 3 * time.Second, 20 * time.Second, "8D0FD18357939EBB40307DAF725E8ED5450E1E5200405E0DC2BB9E01E9DBC06F"},
+		{2, -1, 0, 0, "554DF4E132640EA49F8253F353621B335751AA480B463F04C2127CF742A9BCBC"},
+		{2, -1, 2 * time.Second, 10 * time.Second, "9FE27F5C6602985239E97C9A2FC72D4E05CAC1E556E40666186C515822F1923E"},
+		{2, 0, 10 * time.Second, 0, "659C2B98D9AA67FB5B8A182572A779DF3BD292DC71996693345A9EDF0F3127D2"},
+	} {
+		params := *DefaultConsensusParams()
+		params.Version.ConsensusVersion = tc.version
+		params.Block.MaxGas = tc.maxGas
+		params.Timeout.ProposerHeartbeat, params.Timeout.ProposerSilence = tc.heartbeat, tc.silence
+		assert.Equal(t, tc.want, params.HashConsensusParams().String(),
+			"version %d, max gas %d, heartbeat %v, silence %v", tc.version, tc.maxGas, tc.heartbeat, tc.silence)
+	}
 }
