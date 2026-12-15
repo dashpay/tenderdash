@@ -31,7 +31,7 @@ func startLifecycleRecheck(t *testing.T, mp *TxMempool) {
 	t.Helper()
 	mp.Lock()
 	defer mp.Unlock()
-	require.NoError(t, mp.Update(context.Background(), mp.height+1, nil, nil, nil, nil, true))
+	require.NoError(t, mp.Update(context.Background(), mp.height+1, nil, nil, nil, nil, nil, true))
 }
 
 func TestStopRechecksJoinsSupersededBatches(t *testing.T) {
@@ -138,7 +138,7 @@ func TestStopRechecksRacesAdmission(t *testing.T) {
 		go func() {
 			<-start
 			mp.Lock()
-			err := mp.Update(context.Background(), 1, nil, nil, nil, nil, true)
+			err := mp.Update(context.Background(), 1, nil, nil, nil, nil, nil, true)
 			mp.Unlock()
 			updated <- err
 		}()

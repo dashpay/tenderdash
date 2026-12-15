@@ -46,7 +46,7 @@ func NewRoutesMap(svc RPCService, opts *RouteOptions) RoutesMap {
 		"block_by_hash":        rpc.NewRPCFunc(svc.BlockByHash),
 		"block_results":        rpc.NewRPCFunc(svc.BlockResults),
 		"commit":               rpc.NewRPCFunc(svc.Commit),
-		"check_tx":             rpc.NewRPCFunc(svc.CheckTx),
+		"check_tx":             rpc.NewRPCFunc(svc.CheckTx).MinPositionalArgs(1),
 		"remove_tx":            rpc.NewRPCFunc(svc.RemoveTx),
 		"tx":                   rpc.NewRPCFunc(svc.Tx),
 		"tx_search":            rpc.NewRPCFunc(svc.TxSearch),
@@ -60,12 +60,12 @@ func NewRoutesMap(svc RPCService, opts *RouteOptions) RoutesMap {
 		"num_unconfirmed_txs":  rpc.NewRPCFunc(svc.NumUnconfirmedTxs),
 
 		// tx broadcast API
-		"broadcast_tx": rpc.NewRPCFunc(svc.BroadcastTx),
+		"broadcast_tx": rpc.NewRPCFunc(svc.BroadcastTx).MinPositionalArgs(1),
 		// TODO remove after 0.36
 		// deprecated broadcast tx methods:
-		"broadcast_tx_commit": rpc.NewRPCFunc(svc.BroadcastTxCommit),
-		"broadcast_tx_sync":   rpc.NewRPCFunc(svc.BroadcastTx),
-		"broadcast_tx_async":  rpc.NewRPCFunc(svc.BroadcastTxAsync),
+		"broadcast_tx_commit": rpc.NewRPCFunc(svc.BroadcastTxCommit).MinPositionalArgs(1),
+		"broadcast_tx_sync":   rpc.NewRPCFunc(svc.BroadcastTx).MinPositionalArgs(1),
+		"broadcast_tx_async":  rpc.NewRPCFunc(svc.BroadcastTxAsync).MinPositionalArgs(1),
 
 		// abci API
 		"abci_query": rpc.NewRPCFunc(svc.ABCIQuery),

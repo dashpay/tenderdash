@@ -169,6 +169,7 @@ func createMempoolReactor(
 		mempool.WithMetrics(memplMetrics),
 		mempool.WithPreCheck(sm.TxPreCheckFromStore(store)),
 		mempool.WithPostCheck(sm.TxPostCheckFromStore(store)),
+		mempool.WithConsensusParamsSource(sm.ConsensusParamsFromStore(store)),
 	)
 
 	reactor := mempool.NewReactor(

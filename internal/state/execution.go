@@ -803,6 +803,7 @@ func (blockExec *BlockExecutor) flushMempool(
 		txResults,
 		TxPreCheckForState(state),
 		TxPostCheckForState(state),
+		&state.ConsensusParams,
 		state.ConsensusParams.ABCI.RecheckTx,
 	)
 

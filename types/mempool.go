@@ -23,6 +23,21 @@ func (e ErrTxAlreadyCommitted) Error() string {
 
 func (e ErrTxAlreadyCommitted) Unwrap() error { return ErrTxInCache }
 
+// ErrWitnessesForbidden is returned for a transaction submitted with a witness
+// while the consensus parameters in force forbid witnesses.
+var ErrWitnessesForbidden = errors.New("witnesses are forbidden")
+
+// ErrWitnessTooLarge is returned for a witness that, encoded as one sidecar
+// entry of Actual bytes, exceeds Block.MaxWitnessBytes (Max).
+type ErrWitnessTooLarge struct {
+	Max    int64
+	Actual int64
+}
+
+func (e ErrWitnessTooLarge) Error() string {
+	return fmt.Sprintf("witness too large: it takes %d bytes in a sidecar, max %d", e.Actual, e.Max)
+}
+
 // TxKey is the fixed length array key used as an index.
 type TxKey [sha256.Size]byte
 

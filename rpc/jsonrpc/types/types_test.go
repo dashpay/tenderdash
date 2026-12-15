@@ -88,6 +88,9 @@ func TestRPCRequestMakeErrorMapsCodes(t *testing.T) {
 		{"tx already in cache", types.ErrTxInCache, CodeTxAlreadyExists},
 		{"tx already committed", fmt.Errorf("%w", types.ErrTxAlreadyCommitted{Height: 1}), CodeTxAlreadyCommitted},
 		{"tx too large", types.ErrTxTooLarge{Max: 1, Actual: 2}, CodeTxTooLarge},
+		{"witness too large", fmt.Errorf("%w", types.ErrWitnessTooLarge{Max: 1, Actual: 2}), CodeTxTooLarge},
+		{"tx malformed", fmt.Errorf("%w: envelope without witness", types.ErrMalformedWitnessPair), CodeTxMalformed},
+		{"witnesses forbidden", fmt.Errorf("%w", types.ErrWitnessesForbidden), CodeWitnessesForbidden},
 		{"mempool full", types.ErrMempoolIsFull{}, CodeMempoolIsFull},
 		{"deadline exceeded", context.DeadlineExceeded, CodeTimeout},
 		{"too many requests sentinel", coretypes.ErrTooManyRequests, CodeTooManyRequests},
@@ -115,4 +118,22 @@ func TestRPCRequestMakeErrorTxAlreadyCommitted(t *testing.T) {
 	out, err := json.Marshal(resp)
 	require.NoError(t, err)
 	assert.JSONEq(t, `{"jsonrpc":"2.0","id":"1","error":{"code":-32006,"message":"Tx already committed","data":"12345"}}`, string(out))
+}
+
+func TestRPCRequestMakeErrorWitnessRefusals(t *testing.T) {
+	testCases := []struct {
+		err     error
+		code    int
+		message string
+	}{
+		{types.ErrMalformedWitnessPair, -32007, "Tx malformed"},
+		{types.ErrWitnessesForbidden, -32008, "Witnesses forbidden"},
+	}
+	for _, tc := range testCases {
+		resp := RPCRequest{id: json.RawMessage(`"1"`)}.MakeError(tc.err)
+		require.NotNil(t, resp.Error)
+		assert.Equal(t, tc.code, resp.Error.Code)
+		assert.Equal(t, tc.message, resp.Error.Message)
+		assert.Equal(t, tc.err.Error(), resp.Error.Data)
+	}
 }
