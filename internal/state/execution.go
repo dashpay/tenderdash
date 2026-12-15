@@ -236,7 +236,7 @@ func (blockExec *BlockExecutor) CreateProposalBlock(
 	evidence, evSize := blockExec.evpool.PendingEvidence(state.ConsensusParams.Evidence.MaxBytes)
 
 	// Fetch a limited amount of valid txs
-	maxDataBytes, err := types.MaxDataBytes(maxBytes, commit, evSize)
+	maxDataBytes, err := types.MaxDataBytes(maxBytes, commit, evSize, state.ConsensusParams.Block.MaxWitnessBytes)
 	if err != nil {
 		return nil, CurrentRoundState{}, fmt.Errorf("create proposal block: %w", err)
 	}

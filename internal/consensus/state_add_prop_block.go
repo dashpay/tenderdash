@@ -176,7 +176,7 @@ func (c *AddProposalBlockPartAction) addProposalBlockPart(
 			return added, err
 		}
 
-		block, err := types.BlockFromProto(pbb)
+		block, err := types.ReceivedBlockFromProto(pbb)
 		if err != nil {
 			return added, err
 		}
