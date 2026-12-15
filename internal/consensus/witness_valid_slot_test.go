@@ -979,3 +979,224 @@ func TestWitnessVersionGateForProposalAndSlotReuse(t *testing.T) {
 	require.False(t, h.sd.updateValidBlock())
 	require.Same(t, prevValid, h.sd.ValidWitness)
 }
+
+// TestAdoptBlockWitnessRestoresRetainedInvalidVerdict verifies that
+// adoptBlockWitness restores a block-backed invalid verdict retained in the
+// valid or locked slot only for the identical full BlockID and witness
+// commitment, triggering the existing committed-block halt once the same
+// assembled block is adopted, while keeping verified valid precedence, the
+// parts-sending helper separate, and proposal-only and different block/header
+// exclusions intact.
+func TestAdoptBlockWitnessRestoresRetainedInvalidVerdict(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+
+	for _, slot := range []string{"valid", "locked"} {
+		t.Run("restores from "+slot+" slot and halts on later-round commit", func(t *testing.T) {
+			h := newWitnessHarness(ctx, t)
+			p := h.propose(nil, nil)
+			blockID := p.block.BlockID(p.parts)
+			retainedInvalid := &cstypes.BlockWitness{
+				Header:    *p.block.WitnessPartSetHeader,
+				Verdict:   cstypes.WitnessInvalid,
+				FromBlock: true,
+				Fault:     types.ErrMalformedWitnessPair,
+			}
+			if slot == "valid" {
+				h.sd.ValidRound = 1
+				h.sd.ValidBlock = p.block
+				h.sd.ValidBlockParts = p.parts
+				h.sd.ValidWitness = retainedInvalid
+			} else {
+				h.sd.LockedRound = 1
+				h.sd.LockedBlock = p.block
+				h.sd.LockedBlockParts = p.parts
+				h.sd.LockedWitness = retainedInvalid
+			}
+			require.NoError(t, h.sd.Save())
+
+			h.enterRound(2)
+			h.sd.Step = cstypes.RoundStepPropose
+			h.sd.Commit = &types.Commit{Height: h.sd.Height, Round: 2, BlockID: blockID}
+			require.NoError(t, h.sd.Save())
+
+			// Parts-sending helper stays valid-only and never returns an invalid verdict.
+			require.Nil(t, validBlockWitnessForCreate(&h.sd.RoundState))
+
+			// Proposal alone must not restore a retained invalid verdict.
+			prop2 := h.reproposalFor(h.vss[0], 2, 1, p.block, p.parts)
+			h.recvProposal(prop2)
+			require.NotSame(t, retainedInvalid, h.sd.ProposalWitness)
+			require.Equal(t, cstypes.WitnessCollecting, h.verdict())
+			require.False(t, h.sd.ProposalWitness.FromBlock)
+
+			// Adopting the same assembled block restores the retained invalid verdict and halts.
+			requireHalt(t, func() { h.recvBlock(p.parts) })
+			require.Same(t, retainedInvalid, h.sd.ProposalWitness)
+			require.Empty(t, h.app.requests())
+		})
+	}
+
+	for _, tc := range []struct {
+		name       string
+		validFirst bool
+	}{
+		{name: "valid slot valid beats locked slot invalid", validFirst: true},
+		{name: "locked slot valid beats valid slot invalid", validFirst: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newWitnessHarness(ctx, t)
+			p := h.propose(nil, nil)
+			validWitness := &cstypes.BlockWitness{
+				Header:    *p.block.WitnessPartSetHeader,
+				Parts:     p.witnessParts,
+				Verdict:   cstypes.WitnessValid,
+				FromBlock: true,
+			}
+			retainedInvalid := &cstypes.BlockWitness{
+				Header:    *p.block.WitnessPartSetHeader,
+				Verdict:   cstypes.WitnessInvalid,
+				FromBlock: true,
+				Fault:     types.ErrMalformedWitnessPair,
+			}
+			h.sd.ValidRound = 1
+			h.sd.ValidBlock = p.block
+			h.sd.ValidBlockParts = p.parts
+			h.sd.LockedRound = 1
+			h.sd.LockedBlock = p.block
+			h.sd.LockedBlockParts = p.parts
+			if tc.validFirst {
+				h.sd.ValidWitness = validWitness
+				h.sd.LockedWitness = retainedInvalid
+			} else {
+				h.sd.ValidWitness = retainedInvalid
+				h.sd.LockedWitness = validWitness
+			}
+			require.NoError(t, h.sd.Save())
+
+			require.Same(t, validWitness, validBlockWitnessForCreate(&h.sd.RoundState))
+
+			h.enterRound(2)
+			h.sd.ProposalBlock = p.block
+			h.sd.ProposalBlockParts = p.parts
+			h.sd.ProposalWitness = nil
+			h.sd.adoptBlockWitness()
+
+			require.Same(t, validWitness, h.sd.ProposalWitness)
+			require.Same(t, validWitness, h.sd.ValidWitness)
+			require.Same(t, validWitness, h.sd.LockedWitness)
+		})
+	}
+
+	t.Run("proposal-only retained invalid verdict is not restored", func(t *testing.T) {
+		h := newWitnessHarness(ctx, t)
+		p := h.propose(nil, nil)
+		blockID := p.block.BlockID(p.parts)
+		proposalOnlyInvalid := &cstypes.BlockWitness{
+			Header:    *p.block.WitnessPartSetHeader,
+			Verdict:   cstypes.WitnessInvalid,
+			FromBlock: false,
+			Fault:     types.ErrMalformedWitnessPair,
+		}
+		h.sd.ValidRound = 1
+		h.sd.ValidBlock = p.block
+		h.sd.ValidBlockParts = p.parts
+		h.sd.ValidWitness = proposalOnlyInvalid
+		h.sd.LockedRound = 1
+		h.sd.LockedBlock = p.block
+		h.sd.LockedBlockParts = p.parts
+		h.sd.LockedWitness = proposalOnlyInvalid
+		require.NoError(t, h.sd.Save())
+
+		h.enterRound(2)
+		h.sd.Commit = &types.Commit{Height: h.sd.Height, Round: 2, BlockID: blockID}
+		h.sd.ProposalBlock = p.block
+		h.sd.ProposalBlockParts = p.parts
+		h.sd.ProposalWitness = nil
+		h.sd.adoptBlockWitness()
+
+		require.NotSame(t, proposalOnlyInvalid, h.sd.ProposalWitness)
+		require.Equal(t, cstypes.WitnessCollecting, h.verdict())
+		require.True(t, h.sd.ProposalWitness.FromBlock)
+		require.NotPanics(t, func() { h.sd.haltOnInvalidCommittedBlock() })
+	})
+
+	t.Run("different block with same commitment does not restore retained invalid", func(t *testing.T) {
+		h := newWitnessHarness(ctx, t)
+		p1 := h.propose(nil, nil)
+		blockID1 := p1.block.BlockID(p1.parts)
+		p2 := h.propose(func(b *types.Block) {
+			b.CoreChainLockedHeight = p1.block.CoreChainLockedHeight + 1
+			b.Txs = p1.block.Txs
+			b.DataHash = p1.block.DataHash
+			b.WitnessPartSetHeader = p1.block.WitnessPartSetHeader
+		}, nil)
+		blockID2 := p2.block.BlockID(p2.parts)
+		require.False(t, blockID1.Equals(blockID2))
+		require.Equal(t, p1.block.WitnessPartSetHeader, p2.block.WitnessPartSetHeader)
+
+		retainedInvalid := &cstypes.BlockWitness{
+			Header:    *p1.block.WitnessPartSetHeader,
+			Verdict:   cstypes.WitnessInvalid,
+			FromBlock: true,
+			Fault:     types.ErrMalformedWitnessPair,
+		}
+		h.sd.ValidRound = 1
+		h.sd.ValidBlock = p1.block
+		h.sd.ValidBlockParts = p1.parts
+		h.sd.ValidWitness = retainedInvalid
+		h.sd.LockedRound = 1
+		h.sd.LockedBlock = p1.block
+		h.sd.LockedBlockParts = p1.parts
+		h.sd.LockedWitness = retainedInvalid
+		require.NoError(t, h.sd.Save())
+
+		h.enterRound(2)
+		h.sd.Commit = &types.Commit{Height: h.sd.Height, Round: 2, BlockID: blockID2}
+		h.sd.ProposalBlock = p2.block
+		h.sd.ProposalBlockParts = p2.parts
+		h.sd.ProposalWitness = nil
+		h.sd.adoptBlockWitness()
+
+		require.NotSame(t, retainedInvalid, h.sd.ProposalWitness)
+		require.Equal(t, cstypes.WitnessCollecting, h.verdict())
+		require.True(t, h.sd.ProposalWitness.FromBlock)
+		require.NotPanics(t, func() { h.sd.haltOnInvalidCommittedBlock() })
+	})
+
+	t.Run("different witness header does not restore retained invalid", func(t *testing.T) {
+		h := newWitnessHarness(ctx, t)
+		p := h.propose(nil, nil)
+		blockID := p.block.BlockID(p.parts)
+		otherHeader := types.PartSetHeader{Total: 1, Hash: bytes.Repeat([]byte{0xee}, 32)}
+		require.False(t, p.block.WitnessPartSetHeader.Equals(otherHeader))
+
+		otherInvalid := &cstypes.BlockWitness{
+			Header:    otherHeader,
+			Verdict:   cstypes.WitnessInvalid,
+			FromBlock: true,
+			Fault:     types.ErrMalformedWitnessPair,
+		}
+		h.sd.ValidRound = 1
+		h.sd.ValidBlock = p.block
+		h.sd.ValidBlockParts = p.parts
+		h.sd.ValidWitness = otherInvalid
+		h.sd.LockedRound = 1
+		h.sd.LockedBlock = p.block
+		h.sd.LockedBlockParts = p.parts
+		h.sd.LockedWitness = otherInvalid
+		require.NoError(t, h.sd.Save())
+
+		h.enterRound(2)
+		h.sd.Commit = &types.Commit{Height: h.sd.Height, Round: 2, BlockID: blockID}
+		h.sd.ProposalBlock = p.block
+		h.sd.ProposalBlockParts = p.parts
+		h.sd.ProposalWitness = nil
+		h.sd.adoptBlockWitness()
+
+		require.NotSame(t, otherInvalid, h.sd.ProposalWitness)
+		require.Equal(t, cstypes.WitnessCollecting, h.verdict())
+		require.True(t, h.sd.ProposalWitness.FromBlock)
+		require.NotPanics(t, func() { h.sd.haltOnInvalidCommittedBlock() })
+	})
+}

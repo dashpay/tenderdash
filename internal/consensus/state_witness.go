@@ -85,10 +85,12 @@ func collectProposalWitness(rs *cstypes.RoundState, blockID types.BlockID, heade
 }
 
 // adoptBlockWitness points the round's sidecar at the one the assembled
-// ProposalBlock commits to: a verified sidecar already held for this block in
-// the valid or locked slot is reused, otherwise parts collected for that header
-// are kept and any others dropped. A block whose commitment is not valid gets
-// the invalid verdict at once, with nothing allocated for it.
+// ProposalBlock commits to: a verified valid sidecar already held for this
+// block in the valid or locked slot is reused first, otherwise a block-backed
+// invalid verdict retained in those slots for the same block and commitment is
+// restored, otherwise parts collected for that header are kept and any others
+// dropped. A block whose commitment is not valid gets the invalid verdict at
+// once, with nothing allocated for it.
 func (s *StateData) adoptBlockWitness() {
 	block := s.ProposalBlock
 	if block == nil || !witnessRulesAt(s, s.Height) {
@@ -116,9 +118,16 @@ func (s *StateData) adoptBlockWitness() {
 		return
 	}
 	if s.ProposalBlockParts != nil {
-		if reused := reusableBlockWitness(&s.RoundState, block.BlockID(s.ProposalBlockParts), *header); reused != nil {
+		blockID := block.BlockID(s.ProposalBlockParts)
+		if reused := reusableBlockWitness(&s.RoundState, blockID, *header); reused != nil {
 			s.updateProposalWitness(reused)
 			return
+		}
+		if verifiedValidWitness(block, s.ProposalWitness) == nil {
+			if invalid := retainedInvalidBlockWitness(&s.RoundState, blockID, *header); invalid != nil {
+				s.updateProposalWitness(invalid)
+				return
+			}
 		}
 	}
 	w := s.ProposalWitness
@@ -243,6 +252,29 @@ func reusableBlockWitnessForID(rs *cstypes.RoundState, blockID types.BlockID) *c
 func reusableBlockWitness(rs *cstypes.RoundState, blockID types.BlockID, header types.PartSetHeader) *cstypes.BlockWitness {
 	if w := reusableBlockWitnessForID(rs, blockID); w != nil && w.Holds(header) {
 		return w
+	}
+	return nil
+}
+
+// retainedInvalidBlockWitness returns a block-backed invalid verdict held in
+// the valid or locked slot for blockID and header, or nil when neither slot
+// holds one.
+func retainedInvalidBlockWitness(
+	rs *cstypes.RoundState,
+	blockID types.BlockID,
+	header types.PartSetHeader,
+) *cstypes.BlockWitness {
+	if rs.ValidBlockParts != nil && rs.ValidBlockHasID(blockID) &&
+		rs.ValidBlock.WitnessPartSetHeader != nil && rs.ValidBlock.WitnessPartSetHeader.Equals(header) {
+		if w := verifiedInvalidWitness(rs.ValidBlock, rs.ValidWitness); w != nil && w.Holds(header) {
+			return w
+		}
+	}
+	if rs.LockedBlockParts != nil && rs.LockedBlockHasID(blockID) &&
+		rs.LockedBlock.WitnessPartSetHeader != nil && rs.LockedBlock.WitnessPartSetHeader.Equals(header) {
+		if w := verifiedInvalidWitness(rs.LockedBlock, rs.LockedWitness); w != nil && w.Holds(header) {
+			return w
+		}
 	}
 	return nil
 }
