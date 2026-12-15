@@ -1,6 +1,7 @@
 package mempool
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -40,6 +41,19 @@ type reactorTestSuite struct {
 
 func setupReactors(ctx context.Context, t *testing.T, logger log.Logger, numNodes int, chBuf uint) *reactorTestSuite {
 	t.Helper()
+	return setupReactorsWithApp(ctx, t, logger, numNodes, chBuf, nil)
+}
+
+func setupReactorsWithApp(
+	ctx context.Context,
+	t *testing.T,
+	logger log.Logger,
+	numNodes int,
+	chBuf uint,
+	newApp func(types.NodeID) abci.Application,
+	mempoolOpts ...TxMempoolOption,
+) *reactorTestSuite {
+	t.Helper()
 
 	cfg, err := config.ResetTestRoot(t.TempDir(), strings.ReplaceAll(t.Name(), "/", "|"))
 	require.NoError(t, err)
@@ -56,13 +70,20 @@ func setupReactors(ctx context.Context, t *testing.T, logger log.Logger, numNode
 	}
 
 	for nodeID := range rts.network.Nodes {
-		rts.kvstores[nodeID] = mustKvStore(t)
+		var app abci.Application
+		if newApp != nil {
+			app = newApp(nodeID)
+		} else {
+			kv := mustKvStore(t)
+			rts.kvstores[nodeID] = kv
+			app = kv
+		}
 
-		client := abciclient.NewLocalClient(logger, rts.kvstores[nodeID])
+		client := abciclient.NewLocalClient(logger, app)
 		require.NoError(t, client.Start(ctx))
 		t.Cleanup(client.Wait)
 
-		mempool := setup(t, client, 1<<20)
+		mempool := setup(t, client, 1<<20, mempoolOpts...)
 		rts.mempools[nodeID] = mempool
 
 		rts.peerChans[nodeID] = make(chan p2p.PeerUpdate, chBuf)
@@ -407,4 +428,55 @@ func TestBroadcastTxForPeerStopsWhenPeerStops(t *testing.T) {
 	require.Equal(t, 4, len(txs))
 	require.Equal(t, 4, rts.mempools[primary].Size())
 	require.Equal(t, 0, rts.mempools[secondary].Size())
+}
+
+func TestReactorBroadcastTxWithWitness(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+
+	params := segwitParams(1000)
+	apps := make(map[types.NodeID]*witnessApp, 2)
+	rts := setupReactorsWithApp(
+		ctx,
+		t,
+		log.NewNopLogger(),
+		2,
+		2,
+		func(nodeID types.NodeID) abci.Application {
+			app := &witnessApp{}
+			app.response.Store(accepted())
+			apps[nodeID] = app
+			return app
+		},
+		WithConsensusParamsSource(fixedParams(*params)),
+	)
+
+	sender, receiver := rts.nodes[0], rts.nodes[1]
+	require.NotEqual(t, sender, receiver)
+	senderApp, receiverApp := apps[sender], apps[receiver]
+	require.NotSame(t, senderApp, receiverApp)
+
+	witness := []byte{0x00, 0x01, 0xfe, 0xff, 'w', 'i', 't', 'n', 'e', 's', 's'}
+	tx := envelope(witness, "body")
+	wantTx := bytes.Clone(tx)
+	wantWitness := bytes.Clone(witness)
+
+	rsp, err := submitPair(ctx, rts.mempools[sender], tx, witness)
+	require.NoError(t, err)
+	require.NotNil(t, rsp)
+	require.Equal(t, abci.CodeTypeOK, rsp.Code)
+	require.Equal(t, 1, senderApp.calls())
+	require.Zero(t, receiverApp.calls())
+
+	rts.start(ctx, t)
+
+	require.Eventually(t, func() bool {
+		return receiverApp.calls() > 0 && rts.mempools[receiver].Size() == 1
+	}, 10*time.Second, 10*time.Millisecond, "receiver did not admit gossiped tx/witness pair")
+
+	require.Equal(t, 1, receiverApp.calls())
+	req := receiverApp.lastRequest()
+	require.Equal(t, abci.CheckTxType_New, req.Type)
+	require.Equal(t, wantTx, req.Tx)
+	require.Equal(t, wantWitness, req.Witness)
 }
