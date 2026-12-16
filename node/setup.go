@@ -357,6 +357,8 @@ func createRouter(
 	transportConf.SendRate = cfg.P2P.SendRate
 	transportConf.RecvRate = cfg.P2P.RecvRate
 	transportConf.MaxPacketMsgPayloadSize = cfg.P2P.MaxPacketMsgPayloadSize
+	// One budget shared by every connection bounds total receive-path assembly memory.
+	transportConf.RecvBudget = conn.NewRecvBudget(cfg.P2P.RecvBudgetBytes)
 	transport := p2p.NewMConnTransport(
 		p2pLogger, transportConf, channelDescriptors(cfg),
 		mconnTransportOptions(cfg),
