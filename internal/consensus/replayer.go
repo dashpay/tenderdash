@@ -222,7 +222,7 @@ func (r *BlockReplayer) replayBlocks(
 	// Note that we don't have an old version of the state,
 	// so we by-pass state validation/mutation using sm.ExecCommitBlock.
 	// This also means we won't be saving validator sets if they change during this period.
-	// TODO: Load the historical information to fix this and just use state.ApplyBlock
+	// TODO: Load historical state so replay can use ApplyBlockWithWitnesses.
 	//
 	// If mutateState == true, the final block is replayed with r.syncStateAt()
 	var err error

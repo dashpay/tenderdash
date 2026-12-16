@@ -77,15 +77,14 @@ func (c *ApplyCommitAction) Execute(ctx context.Context, stateEvent StateEvent) 
 	// has saved the block.
 	//
 	// If we crash before writing this EndHeightMessage{}, we will recover by
-	// running ApplyBlock during the ABCI handshake when we restart.  If we
+	// replaying the block during the ABCI handshake on restart. If we
 	// didn't save the block to the blockstore before writing
 	// EndHeightMessage{}, we'd have to change WAL replay -- currently it
 	// complains about replaying for heights where an #ENDHEIGHT entry already
 	// exists.
 	//
-	// Either way, the State should not be resumed until we
-	// successfully call ApplyBlock (ie. later here, or in Handshake after
-	// restart).
+	// Resume only after successfully finalizing the block here or during
+	// the handshake on restart.
 	endMsg := EndHeightMessage{height}
 	if err := c.wal.WriteSync(endMsg); err != nil { // NOTE: fsync
 		panic(fmt.Errorf(
