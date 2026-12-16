@@ -48,6 +48,10 @@ var (
 	ErrProposalBlockNotSet       = errors.New("proposal block is not set")
 
 	ErrPrivValidatorNotSet = errors.New("priv-validator is not set")
+
+	// ErrInvalidProposalWitnessHeader is a proposal whose witness part set
+	// header is out of the bounds of its height.
+	ErrInvalidProposalWitnessHeader = errors.New("invalid proposal witness part set header")
 )
 
 // msgInfoQueue must fit info about all votes from all validators 100 for Dash Evo mainnet),
@@ -1147,7 +1151,8 @@ func (cs *State) handleLivenessMessage(
 // Only used in tests.
 func (cs *State) CreateProposalBlock(ctx context.Context) (*types.Block, error) {
 	stateData := cs.GetStateData()
-	return cs.blockExecutor.create(ctx, &stateData.RoundState, stateData.Round)
+	block, _, err := cs.blockExecutor.create(ctx, &stateData.RoundState, stateData.Round)
+	return block, err
 }
 
 // PublishCommitEvent ...

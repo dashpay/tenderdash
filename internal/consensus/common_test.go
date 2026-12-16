@@ -279,7 +279,7 @@ func decideProposal(
 		_ = stateData.Save()
 	}()
 
-	block, err := cs1.blockExecutor.create(ctx, &stateData.RoundState, round)
+	block, _, err := cs1.blockExecutor.create(ctx, &stateData.RoundState, round)
 	require.NoError(t, err)
 	blockParts, err := block.MakePartSet(types.BlockPartSizeBytes)
 	require.NoError(t, err)
