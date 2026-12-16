@@ -224,8 +224,8 @@ round the quorum signed.
       / `LoadSeenCommit`).
 - For a lagging peer, `GossipPartsForCatchup` serves up to one stored block
   part and, when witness gossip is active, one stored witness part per tick.
-  Each part set has a budget based on its missing parts. Both share the quiet
-  gap of `catchupResendInterval` between passes.
+  Each part set has a budget based on its missing parts and observes
+  `catchupResendInterval` between its own passes.
 - A non-validator peer at the current height receives block parts once it
   has announced a commit (`shouldBlockPartsBeGossiped`).
 - `VoteSetMaj23` for the stored commit is sent to validator peers that

@@ -14,6 +14,7 @@ import (
 
 	cstypes "github.com/dashpay/tenderdash/internal/consensus/types"
 	sm "github.com/dashpay/tenderdash/internal/state"
+	"github.com/dashpay/tenderdash/libs/bits"
 	"github.com/dashpay/tenderdash/libs/log"
 	tmcons "github.com/dashpay/tenderdash/proto/tendermint/consensus"
 	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
@@ -25,8 +26,8 @@ type Gossiper interface {
 	GossipProposal(ctx context.Context, rs cstypes.RoundState, prs *cstypes.PeerRoundState)
 	GossipProposalBlockParts(ctx context.Context, rs cstypes.RoundState, prs *cstypes.PeerRoundState)
 	// GossipPartsForCatchup sends up to one missing block part and, when enabled,
-	// one missing witness part per tick. Both sets share the quiet interval
-	// between passes. Each peer's gossip worker calls this from one goroutine.
+	// one missing witness part per tick. Each set observes the same quiet
+	// interval after its own pass. Each peer's gossip worker calls this from one goroutine.
 	GossipPartsForCatchup(ctx context.Context, prs *cstypes.PeerRoundState, witness bool)
 	GossipVote(ctx context.Context, rs cstypes.RoundState, prs *cstypes.PeerRoundState)
 	GossipVoteSetMaj23(ctx context.Context, rs cstypes.RoundState, prs *cstypes.PeerRoundState)
@@ -50,28 +51,18 @@ type msgGossiper struct {
 	optimistic bool
 	clock      clockwork.Clock
 
-	// Each part set has a budget fixed at pass open. Spare slots for one set
-	// cannot fund replays of the other. The shared retry deadline can only be
-	// in the future when both budgets are spent.
-	//
-	// catchupRetrySticky distinguishes why catchupRetryAt is currently armed,
-	// for the height-change branch: true means the pass that armed it did NOT
-	// finish rendering service (interrupted before exhausting its own budget,
-	// or ended by endCatchupPass) and the deadline must survive a height
-	// change - including a chain of several in a row, none of which get a
-	// chance to open a pass while it's still pending. false means the pass
-	// closed because it had genuinely nothing left to do (spent its own
-	// budget in full, or the peer reported complete) and a peer that then
-	// reports a new height owes nothing carried over from it.
-	catchupMu          sync.Mutex
-	catchupHeight      int64
-	catchupRemaining   catchupBudget
-	catchupRetryAt     time.Time
-	catchupRetrySticky bool
+	blockCatchup   catchupPass
+	witnessCatchup catchupPass
 }
 
-type catchupBudget struct {
-	block, witness int
+// catchupPass meters one part set for one peer's serial data gossip worker.
+type catchupPass struct {
+	mu        sync.Mutex
+	height    int64
+	remaining int
+	retryAt   time.Time
+	// A failed or interrupted pass keeps its deadline across height changes.
+	sticky bool
 }
 
 func newVoteSetMaj23(height int64, round int32, msgType tmproto.SignedMsgType, maj23 types.BlockID) *tmcons.VoteSetMaj23 {
@@ -206,38 +197,36 @@ func (g *msgGossiper) GossipProposal(ctx context.Context, rs cstypes.RoundState,
 	}
 }
 
-// GossipPartsForCatchup serves stored parts under a single catch-up pass.
+// GossipPartsForCatchup serves each part set under its own catch-up pass.
 func (g *msgGossiper) GossipPartsForCatchup(ctx context.Context, prs *cstypes.PeerRoundState, witness bool) {
-	blockPart, witnessPart, lastSlot := g.beginCatchupAttempt(prs, witness)
-	if !blockPart && !witnessPart {
+	if prs.ProposalBlockParts == nil {
 		return
 	}
-	sent := false
-	defer func() {
-		// Store reads may panic and channel sends may block. Arm the shared
-		// deadline when the attempt actually ends in either case.
-		switch {
-		case !sent:
-			g.endCatchupPass()
-		case lastSlot:
-			g.completeCatchupPass()
+	// Both passes use the same stored block. Load its metadata once if either
+	// pass has work, even when the lookup fails.
+	loadMeta := sync.OnceValue(func() *types.BlockMeta {
+		meta, err := g.blockStore.loadMeta(prs.Height)
+		if err != nil {
+			return nil
 		}
-	}()
-	meta, err := g.blockStore.loadMeta(prs.Height)
-	if err != nil {
-		return
+		if err := g.ensurePeerPartSetHeader(meta.BlockID.PartSetHeader, prs.ProposalBlockPartSetHeader); err != nil {
+			g.logger.Error("block and peer part-set headers do not match", "height", prs.Height, "error", err)
+			return nil
+		}
+		return meta
+	})
+	g.blockCatchup.attempt(g.clock, prs.Height, prs.ProposalBlockParts, func() bool {
+		meta := loadMeta()
+		return meta != nil && g.sendCatchupBlockPart(ctx, prs, meta.Round)
+	})
+	var witnessParts *bits.BitArray
+	if witness && prs.WitnessPartSetHeader != nil {
+		witnessParts = prs.WitnessParts
 	}
-	if err := g.ensurePeerPartSetHeader(meta.BlockID.PartSetHeader, prs.ProposalBlockPartSetHeader); err != nil {
-		g.logger.Error("block and peer part-set headers do not match", "height", prs.Height, "error", err)
-		return
-	}
-	if blockPart && !g.sendCatchupBlockPart(ctx, prs, meta.Round) {
-		return
-	}
-	if witnessPart && !g.sendCatchupWitnessPart(ctx, prs, meta.Round) {
-		return
-	}
-	sent = true
+	g.witnessCatchup.attempt(g.clock, prs.Height, witnessParts, func() bool {
+		meta := loadMeta()
+		return meta != nil && g.sendCatchupWitnessPart(ctx, prs, meta.Round)
+	})
 }
 
 // sendCatchupBlockPart sends the peer one part of its incomplete block, drawn
@@ -278,117 +267,66 @@ func (g *msgGossiper) sendCatchupBlockPart(ctx context.Context, prs *cstypes.Pee
 	return true
 }
 
-// beginCatchupAttempt reserves at most one send per part set. A failed
-// attempt or the last slot closes the pass after the send returns.
-func (g *msgGossiper) beginCatchupAttempt(prs *cstypes.PeerRoundState, witness bool) (blockPart, witnessPart, lastSlot bool) {
-	if prs.ProposalBlockParts == nil {
-		return false, false, false
+// attempt settles the pass after the send returns so time spent waiting for
+// the channel is excluded from backoff. A failed or panicking read/send
+// abandons the remaining budget for this part set.
+func (p *catchupPass) attempt(clock clockwork.Clock, height int64, parts *bits.BitArray, send func() bool) {
+	draw, last := p.reserve(clock.Now(), height, parts)
+	if !draw {
+		return
 	}
-	g.catchupMu.Lock()
-	defer g.catchupMu.Unlock()
-	now := g.clock.Now()
-	if prs.Height != g.catchupHeight {
-		// A peer only ever reports a higher height, so this cannot be replayed
-		// to reopen a pass.
-		switch {
-		case g.catchupRemaining != (catchupBudget{}):
-			// It can, though, interrupt a pass before that pass exhausts its own
-			// budget, which (per the invariant above) means catchupRetryAt was
-			// never armed for it. Arm it here too, or a peer advancing its height
-			// every tick gets a fresh full-budget pass every tick forever. Marked
-			// sticky: unrendered service, must survive further height changes too.
-			g.catchupRetryAt = now.Add(catchupResendInterval)
-			g.catchupRetrySticky = true
-		case g.catchupRetrySticky && now.Before(g.catchupRetryAt):
-			// No pass is open, but the currently-armed deadline is sticky and
-			// hasn't elapsed - it may belong to THIS height change (a pass just
-			// interrupted above), or it may be inherited from an earlier one in
-			// a rapid chain that got no chance to open a pass at all before
-			// advancing again. Leave it untouched either way: a peer hopping
-			// through several heights before the deadline elapses must not be
-			// able to shorten or clear it by hopping through one more.
-		default:
-			// A cleanly completed pass at the old height should not delay
-			// service at the next height. Each new height must still match a
-			// retained block's header, and heights advance monotonically.
-			g.catchupRetryAt = time.Time{}
-			g.catchupRetrySticky = false
+	sent := false
+	defer func() {
+		if last || !sent {
+			p.mu.Lock()
+			defer p.mu.Unlock()
+			p.remaining = 0
+			p.retryAt = clock.Now().Add(catchupResendInterval)
+			p.sticky = !sent
 		}
-		g.catchupHeight = prs.Height
-		g.catchupRemaining = catchupBudget{}
-	}
-	noOpenPass := g.catchupRemaining == (catchupBudget{})
-	if noOpenPass && now.Before(g.catchupRetryAt) {
-		// Still backed off: this tick cannot send regardless of what the peer
-		// currently reports missing, so skip the bit-array scan below entirely.
-		// Most ticks land here at the production defaults (one pass's worth of
-		// backoff spans roughly catchupResendInterval / PeerGossipSleepDuration
-		// ticks), and the peer-controlled bit-array can be up to
-		// MaxBlockPartsCount bits.
-		return false, false, false
-	}
+	}()
+	sent = send()
+}
 
-	missing := catchupBudget{block: prs.ProposalBlockParts.Size() - prs.ProposalBlockParts.CountTrueBits()}
-	if witness && prs.WitnessPartSetHeader != nil && prs.WitnessParts != nil {
-		missing.witness = prs.WitnessParts.Size() - prs.WitnessParts.CountTrueBits()
+func (p *catchupPass) reserve(now time.Time, height int64, parts *bits.BitArray) (draw, last bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if height != p.height {
+		switch {
+		case p.remaining > 0:
+			// A height change interrupted the previous pass.
+			p.retryAt = now.Add(catchupResendInterval)
+			p.sticky = true
+		case !p.sticky || !now.Before(p.retryAt):
+			// Clean completion permits immediate service at a new height.
+			p.retryAt = time.Time{}
+			p.sticky = false
+		}
+		p.height = height
+		p.remaining = 0
 	}
-	if noOpenPass {
-		g.catchupRemaining = missing
+	if now.Before(p.retryAt) {
+		return false, false
+	}
+	missing := 0
+	if parts != nil {
+		missing = parts.Size() - parts.CountTrueBits()
+	}
+	if p.remaining == 0 {
+		p.remaining = missing
 	} else {
-		// New peer announcements can shrink either budget, never increase it.
-		g.catchupRemaining.block = min(g.catchupRemaining.block, missing.block)
-		g.catchupRemaining.witness = min(g.catchupRemaining.witness, missing.witness)
+		// Reports can shrink an open pass but cannot increase its budget.
+		p.remaining = min(p.remaining, missing)
+		if p.remaining == 0 {
+			p.retryAt = now.Add(catchupResendInterval)
+			p.sticky = false
+		}
 	}
-	blockPart = g.catchupRemaining.block > 0
-	witnessPart = g.catchupRemaining.witness > 0
-	if blockPart {
-		g.catchupRemaining.block--
+	if p.remaining == 0 {
+		return false, false
 	}
-	if witnessPart {
-		g.catchupRemaining.witness--
-	}
-	if !noOpenPass && !blockPart && !witnessPart {
-		// The peer now reports all remaining parts complete.
-		g.catchupRetryAt = now.Add(catchupResendInterval)
-		g.catchupRetrySticky = false
-	}
-	return blockPart, witnessPart, g.catchupRemaining == (catchupBudget{})
-}
-
-// endCatchupPass abandons the rest of the current pass and starts its retry
-// interval now. Without it a pass that cannot send costs a block-store read
-// and an error log on every gossip tick until its budget runs out. Marked
-// sticky: ending here means an attempt failed to render service (as opposed
-// to a pass that closed because it had nothing left to do), so the deadline
-// must survive a height change - a peer cannot dodge it by claiming a new
-// height right after triggering the failure.
-func (g *msgGossiper) endCatchupPass() {
-	g.settleCatchupPass(true)
-}
-
-// completeCatchupPass closes a pass whose last slot was just spent on a
-// successful send and starts its retry interval now: at the pass's end rather
-// than its start (a multi-part pass outlasts the interval, so a deadline armed
-// at open has elapsed before the budget runs out) and after that send returned
-// rather than before it (a send blocked on channel backpressure must not spend
-// the quiet gap it is supposed to precede). Non-sticky: every part the peer
-// reported missing when the pass opened got a send, so a peer that then
-// reports a new height owes nothing carried over.
-func (g *msgGossiper) completeCatchupPass() {
-	g.settleCatchupPass(false)
-}
-
-// settleCatchupPass closes the current pass and arms its retry deadline an
-// interval from now; sticky marks a pass that ended without rendering the
-// service it opened for. Called only once an attempt has finished, so the
-// deadline it arms is measured from the moment the pass really stopped
-// working.
-func (g *msgGossiper) settleCatchupPass(sticky bool) {
-	g.catchupMu.Lock()
-	defer g.catchupMu.Unlock()
-	g.catchupRemaining = catchupBudget{}
-	g.catchupRetryAt = g.clock.Now().Add(catchupResendInterval)
-	g.catchupRetrySticky = sticky
+	p.remaining--
+	return true, p.remaining == 0
 }
 
 // GossipWitnessPart sends the peer a part of parts it lacks, marked as the

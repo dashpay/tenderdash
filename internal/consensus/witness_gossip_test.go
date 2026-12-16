@@ -576,19 +576,36 @@ func TestGossipWitnessPartForCatchup(t *testing.T) {
 	}
 }
 
-func TestCatchupBlockAndWitnessPartsShareResendInterval(t *testing.T) {
+type catchupFixture struct {
+	witnessGossipFixture
+	ps    *PeerState
+	store *statemocks.BlockStore
+	sent  *[]proto.Message
+	clock *clockwork.FakeClock
+	tick  func()
+}
+
+func newCatchupFixture(t *testing.T, missingBlockParts int, witnessAvailable bool) catchupFixture {
+	t.Helper()
 	f := newWitnessGossipFixture(t)
 	const height = int64(5)
 	ps := f.peer(f.validator, height, 0, f.witness.Header())
 	ps.UpdateRoundState(func(prs *cstypes.PeerRoundState) {
-		prs.ProposalBlockParts.SetIndex(0, false)
+		for i := range missingBlockParts {
+			prs.ProposalBlockParts.SetIndex(i, false)
+		}
 		prs.HasCommit = true
 	})
 	blockStore := statemocks.NewBlockStore(t)
 	blockStore.On("Base").Return(int64(1))
 	blockStore.On("LoadBlockMeta", height).Return(&types.BlockMeta{BlockID: types.BlockID{PartSetHeader: f.parts.Header()}})
-	blockStore.On("LoadBlockPart", height, 0).Return(f.parts.GetPart(0))
+	blockStore.On("LoadBlockPart", height, mock.Anything).Return(func(_ int64, index int) *types.Part {
+		return f.parts.GetPart(index)
+	})
 	blockStore.On("LoadWitnessPart", height, mock.Anything).Return(func(_ int64, index int) *types.Part {
+		if !witnessAvailable {
+			return nil
+		}
 		return f.witness.GetPart(index)
 	})
 	gossiper, sent := newRecordingGossiper(ps, blockStore)
@@ -596,38 +613,88 @@ func TestCatchupBlockAndWitnessPartsShareResendInterval(t *testing.T) {
 	gossiper.clock = clock
 	handler := dataGossipHandler(ps, log.NewNopLogger(), blockStore, gossiper)
 	rs := f.stateData(cstypes.RoundState{})
-	tick := func() { handler(context.Background(), rs) }
+	return catchupFixture{f, ps, blockStore, sent, clock, func() { handler(context.Background(), rs) }}
+}
 
-	tick()
-	require.Len(t, *sent, 2)
-	require.IsType(t, &tmcons.BlockPart{}, (*sent)[0])
-	require.IsType(t, &tmcons.WitnessPart{}, (*sent)[1])
-	ps.SetHasProposalBlockPart(height, 0, 0)
-	clock.Advance(100 * time.Millisecond)
-	tick()
-	require.Len(t, *sent, 3)
-	require.IsType(t, &tmcons.WitnessPart{}, (*sent)[2])
-	require.True(t, ps.GetRoundState().WitnessParts.IsFull(), "the second tick serves the other witness part")
+func TestCatchupServesNewWitnessAnnouncement(t *testing.T) {
+	for name, missing := range map[string]int{"after block pass": 1, "during block pass": 2} {
+		t.Run(name, func(t *testing.T) {
+			f := newCatchupFixture(t, missing, true)
+			f.ps.UpdateRoundState(func(prs *cstypes.PeerRoundState) {
+				prs.WitnessPartSetHeader, prs.WitnessParts = nil, nil
+			})
+			f.tick()
+			require.Len(t, *f.sent, 1)
+			require.IsType(t, &tmcons.BlockPart{}, (*f.sent)[0])
+			f.clock.Advance(time.Millisecond)
+			f.ps.UpdateRoundState(func(prs *cstypes.PeerRoundState) {
+				prs.ProposalBlockParts = f.parts.BitArray()
+				prs.WitnessPartSetHeader = headerPtr(f.witness.Header())
+				prs.WitnessParts = bits.NewBitArray(int(f.witness.Total()))
+			})
+			f.tick()
+			require.Len(t, *f.sent, 2)
+			require.IsType(t, &tmcons.WitnessPart{}, (*f.sent)[1])
+			f.tick()
+			require.True(t, f.ps.GetRoundState().WitnessParts.IsFull())
+		})
+	}
+}
+
+func TestCatchupMissingWitnessPreservesBlockPass(t *testing.T) {
+	f := newCatchupFixture(t, 3, false)
+	for i := 1; i <= 3; i++ {
+		f.tick()
+		require.Len(t, *f.sent, i)
+		part := (*f.sent)[i-1].(*tmcons.BlockPart)
+		f.ps.SetHasProposalBlockPart(part.Height, part.Round, int(part.Part.Index))
+		f.store.AssertNumberOfCalls(t, "LoadWitnessPart", 1)
+	}
+	f.clock.Advance(catchupResendInterval - time.Nanosecond)
+	f.tick()
+	f.store.AssertNumberOfCalls(t, "LoadBlockMeta", 3)
+	f.clock.Advance(time.Nanosecond)
+	f.tick()
+	f.store.AssertNumberOfCalls(t, "LoadWitnessPart", 2)
+	f.store.AssertNumberOfCalls(t, "LoadBlockPart", 3)
+}
+
+func TestCatchupBlockAndWitnessPartsUseSameResendInterval(t *testing.T) {
+	f := newCatchupFixture(t, 1, true)
+
+	f.tick()
+	require.Len(t, *f.sent, 2)
+	require.IsType(t, &tmcons.BlockPart{}, (*f.sent)[0])
+	require.IsType(t, &tmcons.WitnessPart{}, (*f.sent)[1])
+	f.ps.SetHasProposalBlockPart(5, 0, 0)
+	f.clock.Advance(100 * time.Millisecond)
+	f.tick()
+	require.Len(t, *f.sent, 3)
+	require.IsType(t, &tmcons.WitnessPart{}, (*f.sent)[2])
+	require.True(t, f.ps.GetRoundState().WitnessParts.IsFull(), "the second tick serves the other witness part")
 
 	// The peer reports a missing block and witness part again before the pass can replay.
-	ps.UpdateRoundState(func(prs *cstypes.PeerRoundState) {
+	f.ps.UpdateRoundState(func(prs *cstypes.PeerRoundState) {
 		prs.ProposalBlockParts.SetIndex(0, false)
 		prs.WitnessParts.SetIndex(0, false)
 	})
-	clock.Advance(catchupResendInterval - time.Nanosecond)
+	f.clock.Advance(catchupResendInterval - 100*time.Millisecond - time.Nanosecond)
 	for range 4 {
-		tick()
+		f.tick()
 	}
-	blockStore.AssertNumberOfCalls(t, "LoadBlockPart", 1)
-	blockStore.AssertNumberOfCalls(t, "LoadWitnessPart", 2)
-	blockStore.AssertNumberOfCalls(t, "LoadBlockMeta", 2)
-	require.Len(t, *sent, 3)
+	f.store.AssertNumberOfCalls(t, "LoadBlockPart", 1)
+	f.store.AssertNumberOfCalls(t, "LoadWitnessPart", 2)
+	f.store.AssertNumberOfCalls(t, "LoadBlockMeta", 2)
+	require.Len(t, *f.sent, 3)
 
-	clock.Advance(time.Nanosecond)
-	tick()
-	blockStore.AssertNumberOfCalls(t, "LoadBlockPart", 2)
-	blockStore.AssertNumberOfCalls(t, "LoadWitnessPart", 3)
-	require.Len(t, *sent, 5)
+	f.clock.Advance(time.Nanosecond)
+	f.tick()
+	f.store.AssertNumberOfCalls(t, "LoadBlockPart", 2)
+	f.store.AssertNumberOfCalls(t, "LoadWitnessPart", 2)
+	f.clock.Advance(100 * time.Millisecond)
+	f.tick()
+	f.store.AssertNumberOfCalls(t, "LoadWitnessPart", 3)
+	require.Len(t, *f.sent, 5)
 }
 
 // A peer behind this node that announced the sidecar of the block it holds
