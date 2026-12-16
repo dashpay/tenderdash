@@ -18,6 +18,10 @@ concurrency:
   # Title and body edits must not cancel an active test run.
   group: >-
     ${{ github.workflow }}-${{ github.event_name }}-${{
+      github.event.action == 'ready_for_review' &&
+      (github.base_ref == 'dev' || github.base_ref == 'master' ||
+       (startsWith(github.base_ref, 'v') && endsWith(github.base_ref, '-dev'))) &&
+      format('ready-{0}', github.event.pull_request.number) ||
       (github.event.action != 'edited' || github.event.changes.base.ref) && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -27,7 +31,7 @@ jobs:
   draft-base:
     name: ${{ github.workflow }} draft base
     if: >-
-      github.event.pull_request.draft &&
+      (github.event.pull_request.draft || github.event.action == 'ready_for_review') &&
       (github.event.action != 'edited' || github.event.changes.base.ref) &&
       (github.base_ref == 'dev' || github.base_ref == 'master' ||
        (startsWith(github.base_ref, 'v') && endsWith(github.base_ref, '-dev')))
@@ -45,10 +49,12 @@ jobs:
 
   e2e-test:
     needs: draft-base
-    # Run even if the draft check failed, unless the workflow was cancelled.
+    # On ready, run only the matrices that were deferred in draft.
     if: >-
       !cancelled() && (github.event.action != 'edited' || github.event.changes.base.ref) &&
-      (!github.event.pull_request.draft || needs.draft-base.outputs.protected == 'true' || failure())
+      (failure() ||
+       (github.event.action == 'ready_for_review' && needs.draft-base.outputs.protected != 'true') ||
+       (github.event.action != 'ready_for_review' && (!github.event.pull_request.draft || needs.draft-base.outputs.protected == 'true')))
     runs-on: ubuntu-26.04
     strategy:
       fail-fast: true

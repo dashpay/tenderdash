@@ -10,6 +10,10 @@ concurrency:
   # leave any ongoing review alone.
   group: >-
     ${{ github.workflow }}-${{
+      github.event.action == 'ready_for_review' &&
+      (github.base_ref == 'dev' || github.base_ref == 'master' ||
+       (startsWith(github.base_ref, 'v') && endsWith(github.base_ref, '-dev'))) &&
+      format('ready-{0}', github.event.pull_request.number) ||
       ((github.event.action == 'labeled' && github.event.label.name != 'claudius-review') ||
        (github.event.action == 'edited' && !github.event.changes.base.ref))
       && github.run_id || github.event.pull_request.number }}
@@ -42,8 +46,7 @@ jobs:
           SHA: ${{ github.event.pull_request.head.sha }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           PR: ${{ github.event.pull_request.number }}
-          # Only adding a label may reuse a run from before the event.
-          TESTS_SINCE: ${{ github.event.action != 'labeled' && github.event.pull_request.updated_at || '' }}
+          TEST_EVENT: ${{ github.event.action != 'labeled' && format('{0} {1}', github.event.action, github.event.pull_request.updated_at) || '' }}
         shell: python
         run: |
           import json
@@ -57,6 +60,8 @@ jobs:
           pr = int(env["PR"])
           base = env["GITHUB_BASE_REF"]
           title = f"Test PR #{pr} into {base}"
+          event = env["TEST_EVENT"]
+          protected = re.fullmatch(r"dev|master|v[0-9]+\.[0-9]+-dev", base)
 
 
           def api(path, *args):
@@ -65,17 +70,20 @@ jobs:
 
 
           def matches(run):
-              # Both timestamps are UTC ISO 8601. The new Test run may not
-              # be visible yet even when the same commit passed earlier.
-              if run["created_at"] < env["TESTS_SINCE"]:
-                  return False
               # tests.yml sets a stable run name even for forks, where pull_requests
               # can be empty. For older runs require an explicit PR and base match.
               refs = run["pull_requests"]
               if refs and not any(p["number"] == pr and p["base"]["ref"] == base for p in refs):
                   return False
-              if re.fullmatch(r"(Test|Edit) PR #[0-9]+ into .+", run["display_title"]):
-                  return run["display_title"] == title
+              name = run["display_title"]
+              # Match the triggering PR event, even when the head SHA was tested
+              # earlier. Adding a label may reuse an existing matrix.
+              if event:
+                  return name == f"{title} {event}"
+              if protected and name.startswith(f"{title} ready_for_review "):
+                  return False
+              if re.fullmatch(r"(Test|Edit) PR #[0-9]+ into .+", name):
+                  return name == title or name.startswith(title + " ")
               return bool(refs)
 
 
@@ -106,10 +114,16 @@ jobs:
               return "tests skipped" if runs else "missing"
 
 
+          if protected and event.startswith("ready_for_review "):
+              # The draft already had CI. Leave any active review alone.
+              raise SystemExit(0)
+
           start = time.monotonic()
+          seen = False
           while True:
               try:
                   result = latest_result()
+                  seen = seen or result != "missing"
               except (subprocess.CalledProcessError, json.JSONDecodeError):
                   print("::warning::Could not query tests.yml, retrying")
                   result = "API error"
@@ -125,7 +139,7 @@ jobs:
                           )
                   break
               elapsed = time.monotonic() - start
-              if elapsed >= 110 * 60 or (result == "missing" and elapsed >= 15 * 60):
+              if elapsed >= 110 * 60 or (not seen and elapsed >= 15 * 60):
                   raise SystemExit(f"Timed out waiting for tests.yml on {sha} ({result})")
               time.sleep(30)
 

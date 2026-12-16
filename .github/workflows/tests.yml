@@ -3,8 +3,8 @@ name: Test
 # The review gate identifies the PR and base even when GitHub omits pull_requests.
 run-name: >-
   ${{ github.event_name == 'pull_request' &&
-      format('{0} PR #{1} into {2}', github.event.action == 'edited' && !github.event.changes.base.ref && 'Edit' || 'Test',
-             github.event.pull_request.number, github.base_ref) || '' }}
+      format('{0} PR #{1} into {2} {3} {4}', github.event.action == 'edited' && !github.event.changes.base.ref && 'Edit' || 'Test',
+             github.event.pull_request.number, github.base_ref, github.event.action, github.event.pull_request.updated_at) || '' }}
 on:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review, edited]
@@ -22,6 +22,10 @@ concurrency:
   # Title and body edits must not cancel an active test run.
   group: >-
     ${{ github.workflow }}-${{ github.event_name }}-${{
+      github.event.action == 'ready_for_review' &&
+      (github.base_ref == 'dev' || github.base_ref == 'master' ||
+       (startsWith(github.base_ref, 'v') && endsWith(github.base_ref, '-dev'))) &&
+      format('ready-{0}', github.event.pull_request.number) ||
       (github.event.action != 'edited' || github.event.changes.base.ref) && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
@@ -31,7 +35,7 @@ jobs:
   draft-base:
     name: ${{ github.workflow }} draft base
     if: >-
-      github.event.pull_request.draft &&
+      (github.event.pull_request.draft || github.event.action == 'ready_for_review') &&
       (github.event.action != 'edited' || github.event.changes.base.ref) &&
       (github.base_ref == 'dev' || github.base_ref == 'master' ||
        (startsWith(github.base_ref, 'v') && endsWith(github.base_ref, '-dev')))
@@ -49,10 +53,12 @@ jobs:
 
   tests:
     needs: draft-base
-    # Run even if the draft check failed, unless the workflow was cancelled.
+    # On ready, run only the matrices that were deferred in draft.
     if: >-
       !cancelled() && (github.event.action != 'edited' || github.event.changes.base.ref) &&
-      (!github.event.pull_request.draft || needs.draft-base.outputs.protected == 'true' || failure())
+      (failure() ||
+       (github.event.action == 'ready_for_review' && needs.draft-base.outputs.protected != 'true') ||
+       (github.event.action != 'ready_for_review' && (!github.event.pull_request.draft || needs.draft-base.outputs.protected == 'true')))
     runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
