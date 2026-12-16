@@ -18,15 +18,25 @@ concurrency:
 jobs:
   tests:
     # The repository variable RUNNER_SELFHOSTED names a self-hosted runner
-    # label. Pushes and pull requests from this repository run there while it
-    # is set. Pull requests from forks and from Dependabot, and everything
-    # when the variable is unset, run on the GitHub-hosted runner. GitHub has
-    # no fallback between labels: if the self-hosted runners are down, delete
-    # the variable and re-run.
+    # label. While it is set, pushes to dev and master run there, and so do
+    # pull requests whose branch is in this repository, which only an account
+    # with write access can push, unless a bot opened or updated them. Pull
+    # requests from forks and from bots, and everything when the variable is
+    # unset, run on the GitHub-hosted runner.
+    #
+    # A fork pull request runs the fork's copy of this file, so this condition
+    # does not bind it. What does is the repository setting that makes fork
+    # pull request workflows of external contributors wait for approval
+    # (Settings, Actions, General): keep it on "all external contributors"
+    # while self-hosted runners are open to this repository.
+    #
+    # GitHub has no fallback between labels: if the self-hosted runners are
+    # down, delete the variable and re-run.
     runs-on: >-
       ${{ (github.event_name != 'pull_request'
       || (github.event.pull_request.head.repo.full_name == github.repository
-      && github.event.pull_request.user.login != 'dependabot[bot]'))
+      && github.event.pull_request.user.type != 'Bot'
+      && github.event.sender.type != 'Bot'))
       && vars.RUNNER_SELFHOSTED || 'ubuntu-26.04' }}
     strategy:
       fail-fast: false
