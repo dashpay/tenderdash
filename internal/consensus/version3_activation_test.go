@@ -106,7 +106,10 @@ func (r *wireTagRecorder) record(nodeID types.NodeID, msg proto.Message) {
 		return
 	}
 	rec := recordedWireTag{nodeID: nodeID, tag: tag}
-	if cs := r.states[nodeID]; cs != nil {
+	r.mu.Lock()
+	cs := r.states[nodeID]
+	r.mu.Unlock()
+	if cs != nil {
 		rec.senderHeight = cs.GetStateData().Height
 	}
 	if part, ok := msg.(*tmcons.WitnessPart); ok {
@@ -229,9 +232,11 @@ func TestNoWitnessEnvelopeTagsBeforeActivation(t *testing.T) {
 		func(nodeID types.NodeID, _ p2p.ChannelID, ch p2p.Channel) p2p.Channel {
 			return &wireTagRecordingChannel{Channel: ch, nodeID: nodeID, recorder: recorder}
 		})
+	recorder.mu.Lock()
 	for nodeID, st := range rts.states {
 		recorder.states[nodeID] = st
 	}
+	recorder.mu.Unlock()
 	rts.switchToConsensus(ctx)
 
 	for height := int64(1); height <= finalHeight; height++ {
