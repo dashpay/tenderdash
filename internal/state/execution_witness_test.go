@@ -2,7 +2,6 @@ package state_test
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -36,9 +35,7 @@ const version3 = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
 
 // witnessEnvelope returns a version-1 envelope that commits to witness.
 func witnessEnvelope(witness []byte, body string) types.Tx {
-	hash := sha256.Sum256(witness)
-	tx := append([]byte{types.EnvelopeMarker, types.EnvelopeVersion1}, hash[:]...)
-	return append(tx, body...)
+	return types.NewWitnessEnvelope(witness, []byte(body))
 }
 
 type witnessExecFixture struct {

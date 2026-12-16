@@ -112,7 +112,7 @@ func TestLoadConsensusV3Manifests(t *testing.T) {
 
 func TestWitnessEnvelope(t *testing.T) {
 	witness := []byte("witness")
-	tx := WitnessEnvelope(witness, []byte("k=v"))
+	tx := types.NewWitnessEnvelope(witness, []byte("k=v"))
 	require.NoError(t, types.ValidateWitnessPair(tx, witness))
 	require.Error(t, types.ValidateWitnessPair(tx, []byte("other")))
 

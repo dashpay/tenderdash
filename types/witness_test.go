@@ -2,7 +2,6 @@ package types
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"math"
@@ -16,13 +15,6 @@ import (
 	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 )
 
-// envelopeTx builds a version-1 witness envelope committing to witness.
-func envelopeTx(witness []byte, body string) Tx {
-	h := sha256.Sum256(witness)
-	tx := append([]byte{EnvelopeMarker, EnvelopeVersion1}, h[:]...)
-	return append(tx, body...)
-}
-
 func segwitParams(maxWitnessBytes int64) ConsensusParams {
 	params := *DefaultConsensusParams()
 	params.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
@@ -30,10 +22,23 @@ func segwitParams(maxWitnessBytes int64) ConsensusParams {
 	return params
 }
 
+func TestNewWitnessEnvelope(t *testing.T) {
+	witness := []byte("abc")
+	const prefix = "ff01ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	tx := NewWitnessEnvelope(witness, []byte{0, 0xff})
+	require.Equal(t, prefix+"00ff", hex.EncodeToString(tx))
+	require.NoError(t, ValidateWitnessPair(tx, witness))
+	require.Equal(t, prefix, hex.EncodeToString(NewWitnessEnvelope(witness, nil)))
+
+	empty := NewWitnessEnvelope(nil, nil)
+	require.Equal(t, "ff01e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", hex.EncodeToString(empty))
+	require.ErrorIs(t, ValidateWitnessPair(empty, nil), ErrMalformedWitnessPair)
+}
+
 func TestValidateWitnessPair(t *testing.T) {
 	witness := []byte("signature")
-	envelope := envelopeTx(witness, "body")
-	shortEnvelope := envelopeTx(witness, "")[:EnvelopeMinBytes-1]
+	envelope := NewWitnessEnvelope(witness, []byte("body"))
+	shortEnvelope := NewWitnessEnvelope(witness, nil)[:EnvelopeMinBytes-1]
 	unknownVersion := append(Tx{}, envelope...)
 	unknownVersion[1] = 0x02
 
@@ -46,7 +51,7 @@ func TestValidateWitnessPair(t *testing.T) {
 		{"plain tx without witness", Tx("plain"), nil, true},
 		{"empty tx without witness", Tx{}, nil, true},
 		{"envelope with matching witness", envelope, witness, true},
-		{"envelope of 34 bytes with matching witness", envelopeTx(witness, ""), witness, true},
+		{"envelope of 34 bytes with matching witness", NewWitnessEnvelope(witness, nil), witness, true},
 		{"plain tx with witness", Tx("plain"), witness, false},
 		{"empty tx with witness", Tx{}, witness, false},
 		{"envelope with empty witness", envelope, nil, false},
@@ -141,7 +146,7 @@ func TestDecodeWitnessDataBoundsEntries(t *testing.T) {
 
 func TestValidateWitnessData(t *testing.T) {
 	w1, w2 := []byte("witness-1"), []byte("witness-2")
-	txs := Txs{Tx("plain"), envelopeTx(w1, "a"), envelopeTx(w2, "b")}
+	txs := Txs{Tx("plain"), NewWitnessEnvelope(w1, []byte("a")), NewWitnessEnvelope(w2, []byte("b"))}
 	valid := WitnessData{{}, w1, w2}.Encode()
 
 	decoded, err := ValidateWitnessData(txs, valid, int64(len(valid)))
@@ -288,7 +293,7 @@ func TestValidateWitnessPartLength(t *testing.T) {
 func TestBlockValidateWitnessCommitment(t *testing.T) {
 	const maxWitnessBytes = 3*int64(BlockPartSizeBytes) - 1 // up to 3 parts
 	witness := []byte("witness")
-	envelope := envelopeTx(witness, "body")
+	envelope := NewWitnessEnvelope(witness, []byte("body"))
 	hash := bytes.Repeat([]byte{0xab}, 32)
 	psh := func(total uint32, hash []byte) *PartSetHeader { return &PartSetHeader{Total: total, Hash: hash} }
 
