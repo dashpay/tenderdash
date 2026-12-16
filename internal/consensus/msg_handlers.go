@@ -29,9 +29,9 @@ func isPeerFloodableError(err error) bool {
 		errors.Is(err, ErrUnrecognizedMessage) ||
 		errors.Is(err, types.ErrVoteInvalidBlockSignature) ||
 		errors.Is(err, types.ErrVoteInvalidSignature) ||
-		// A precommit whose extension does not match its signature is rejected like
-		// one with an invalid block signature.
-		errors.As(err, &types.ErrVoteInvalidExtensionSignature{}) ||
+		// Only peer votes use Debug for an extension signature failure.
+		(errors.As(err, &types.ErrVoteInvalidExtensionSignature{}) &&
+			!errors.As(err, &types.ErrInvalidCommitSignature{})) ||
 		errors.Is(err, types.ErrVoteUnexpectedStep) ||
 		// A vote names its validator twice, by index and by pro-tx hash, and a
 		// sender is free to make the two disagree. The disagreement is caught

@@ -51,6 +51,44 @@ type skipperWalIter struct {
 	err       error
 }
 
+// canSkipWALRounds checks whether a vote needs an earlier round's context.
+// A vote accepted early may have no later record. Without the transitions
+// that allocated its round, replay may also spend a catch-up slot on it.
+func canSkipWALRounds(reader walReader, height int64) (bool, error) {
+	var round int32
+	haveProposal := false
+	for {
+		record, err := reader.Decode()
+		if err == io.EOF {
+			return true, nil
+		}
+		if err != nil {
+			return false, err
+		}
+		switch m := record.Msg.(type) {
+		case types.EventDataRoundState:
+			if m.Height == height && m.Step == cstypes.RoundStepPropose.String() && m.Round > round {
+				if m.Round != round+1 {
+					return false, nil
+				}
+				round, haveProposal = m.Round, false
+			}
+		case msgInfo:
+			switch msg := m.Msg.(type) {
+			case *ProposalMessage:
+				if msg.Proposal.Height == height && msg.Proposal.Round == round {
+					haveProposal = true
+				}
+			case *VoteMessage:
+				v := msg.Vote
+				if v.Height == height && (v.Round > round || (v.Round == round && round > 0 && !haveProposal)) {
+					return false, nil
+				}
+			}
+		}
+	}
+}
+
 func newWalIter(reader walReader, shouldSkip bool) walIter {
 	if shouldSkip {
 		return &skipperWalIter{reader: reader}

@@ -66,8 +66,11 @@ ticker and, unless `doWALCatchup` was disabled by block sync, runs
 - every record after it is replayed through `readReplayMessage`: step
   events are only logged (except as below), `msgInfo`s are dispatched with `fromReplay` (no
   peer budgets, no evictions), tocks go through `handleTimeout`. With
-  `WalSkipRoundsToLast` a replayed proposal for a later round advances the
-  round directly; on `CONSENSUS_VERSION_2` chains that skip rounds the setting
+  `WalSkipRoundsToLast`, a replayed proposal for a later round advances
+  the round directly. The node instead replays the full height in WAL order
+  if a vote arrives ahead of its round, a later round has votes before its
+  proposal, or a propose step skips a round (`canSkipWALRounds`).
+  On `CONSENSUS_VERSION_2` chains that skip rounds the setting
   is ignored, and a replayed `Propose` step event re-enters the recorded round
   and propose step (`State.replaySkipsRounds`, `State.readReplayMessage`;
   [Recovery](./consensus-proposer-liveness.md#recovery));

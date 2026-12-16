@@ -40,6 +40,15 @@ var crc32c = crc32.MakeTable(crc32.Castagnoli)
 // received in receiveRoutine.  Lines that start with "#" are ignored.
 // NOTE: receiveRoutine should not be running.
 func (cs *State) readReplayMessage(ctx context.Context, msg *TimedWALMessage, newStepSub eventbus.Subscription) error {
+	return cs.applyReplayMessage(ctx, msg, newStepSub, cs.config.WalSkipRoundsToLast)
+}
+
+func (cs *State) applyReplayMessage(
+	ctx context.Context,
+	msg *TimedWALMessage,
+	newStepSub eventbus.Subscription,
+	skipRounds bool,
+) error {
 	// Skip meta messages which exist for demarcating boundaries.
 	if _, ok := msg.Msg.(EndHeightMessage); ok {
 		return nil
@@ -95,7 +104,7 @@ func (cs *State) readReplayMessage(ctx context.Context, msg *TimedWALMessage, ne
 			// clears the proposal, its receive time, the block and the part set
 			// together. An earlier round's part set outlives the round it belonged
 			// to, and proposal admission judges the next proposal against it.
-			if cs.replaySkipsRounds(&stateData) && p.Round > stateData.Round {
+			if skipRounds && cs.replaySkipsRounds(&stateData) && p.Round > stateData.Round {
 				stateData.Votes.SetRound(p.Round)
 				stateData.Round = p.Round
 			}
@@ -183,32 +192,47 @@ func (cs *State) catchupReplay(ctx context.Context, stateData StateData) error {
 	if csHeight == stateData.state.InitialHeight {
 		endHeight = 0
 	}
-	gr, found, err = cs.wal.SearchForEndHeight(
-		endHeight,
-		&WALSearchOptions{IgnoreDataCorruptionErrors: true},
-	)
-	if err == io.EOF {
-		cs.logger.Error("Replay: wal.group.Search returned EOF", "#ENDHEIGHT", endHeight)
-	} else if err != nil {
+	open := func() (io.ReadCloser, error) {
+		reader, found, err := cs.wal.SearchForEndHeight(endHeight,
+			&WALSearchOptions{IgnoreDataCorruptionErrors: true})
+		if err != nil {
+			return nil, err
+		}
+		if !found {
+			return nil, fmt.Errorf("cannot replay height %d. WAL does not contain #ENDHEIGHT for %d", csHeight, endHeight)
+		}
+		return reader, nil
+	}
+	gr, err = open()
+	if err != nil {
 		return err
 	}
-	if !found {
-		return fmt.Errorf(
-			"cannot replay height %d. WAL does not contain #ENDHEIGHT for %d",
-			csHeight,
-			endHeight,
-		)
+	skipRounds := cs.replaySkipsRounds(&stateData)
+	if skipRounds {
+		// Decide before applying any messages. Reopen the reader so even a
+		// full replay of a long height uses bounded memory.
+		skipRounds, err = canSkipWALRounds(NewWALDecoder(gr), csHeight)
+		if closeErr := gr.Close(); err == nil {
+			err = closeErr
+		}
+		if err != nil {
+			return err
+		}
+		gr, err = open()
+		if err != nil {
+			return err
+		}
 	}
 	defer gr.Close()
 
 	cs.logger.Info("Catchup by replaying consensus messages", "height", csHeight)
 
-	iter := newWalIter(&WALDecoder{gr}, cs.replaySkipsRounds(&stateData))
+	iter := newWalIter(&WALDecoder{gr}, skipRounds)
 	for iter.Next() {
 		// NOTE: since the priv key is set when the msgs are received
 		// it will attempt to eg double sign but we can just ignore it
 		// since the votes will be replayed and we'll get to the next step
-		if err := cs.readReplayMessage(ctx, iter.Value(), nil); err != nil {
+		if err := cs.applyReplayMessage(ctx, iter.Value(), nil, skipRounds); err != nil {
 			return err
 		}
 	}

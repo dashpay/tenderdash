@@ -404,6 +404,77 @@ func TestReplayOfPeerVoteRecordsRebuildsTheVoteSets(t *testing.T) {
 	assert.Equal(t, written, h.wal.count(), "replay must not write")
 }
 
+// restartVoteWAL serves the records after the initial height marker.
+type restartVoteWAL struct {
+	nilWAL
+	buf bytes.Buffer
+}
+
+func (w *restartVoteWAL) SearchForEndHeight(height int64, _ *WALSearchOptions) (io.ReadCloser, bool, error) {
+	if height != 0 {
+		return nil, false, nil
+	}
+	return io.NopCloser(bytes.NewReader(w.buf.Bytes())), true, nil
+}
+
+func TestLastRoundReplayKeepsEarlyPeerVote(t *testing.T) {
+	for _, beforeStart := range []bool{false, true} {
+		t.Run(fmt.Sprintf("before round zero=%v", beforeStart), func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			h := newFloodHarness(ctx, t, floodHarnessArgs{validators: 4})
+			sd := h.stateData()
+			sd.state.ConsensusParams.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_1)
+			app, err := kvstore.NewMemoryApp()
+			require.NoError(t, err)
+			cs := newState(ctx, t, consensusLogger(t), sd.state, h.cs.privValidator.PrivValidator, app)
+			cs.config.WalSkipRoundsToLast = true
+			cs.config.DontAutoPropose = true
+			ctx = dash.ContextWithProTxHash(ctx, cs.privValidator.ProTxHash)
+			start := cs.GetStateData()
+			require.True(t, cs.replaySkipsRounds(&start))
+
+			var wal restartVoteWAL
+			cs.wal = &wal
+			enc := NewWALEncoder(&wal.buf)
+			write := func(m WALMessage) {
+				t.Helper()
+				require.NoError(t, enc.Encode(&TimedWALMessage{Time: tmtime.Now(), Msg: m}))
+			}
+			write(newEventDataRoundState(sd.Height, 0, cstypes.RoundStepNewHeight))
+			if !beforeStart {
+				write(timeoutInfo{Height: sd.Height, Step: cstypes.RoundStepNewHeight})
+				write(newEventDataRoundState(sd.Height, 0, cstypes.RoundStepPropose))
+			}
+			incrementRound(h.vss[1])
+			vote := honestVote(ctx, t, h.vss[1], &sd, -1)
+			write(msgInfo{Msg: &VoteMessage{Vote: vote}, PeerID: "peer"})
+			if !beforeStart {
+				for r := int32(0); r < 2; r++ {
+					write(timeoutInfo{Height: sd.Height, Round: r, Step: cstypes.RoundStepPrecommitWait})
+					write(newEventDataRoundState(sd.Height, r+1, cstypes.RoundStepPropose))
+					incrementRound(h.vss[1])
+					vote = honestVote(ctx, t, h.vss[1], &sd, -1)
+					write(msgInfo{Msg: &VoteMessage{Vote: vote}, PeerID: "peer"})
+				}
+			}
+			require.NoError(t, cs.catchupReplay(ctx, start))
+			replayed := cs.GetStateData()
+			for r := int32(1); r <= vote.Round; r++ {
+				require.NotNil(t, replayed.Votes.Prevotes(r).GetByIndex(vote.ValidatorIndex))
+			}
+			if beforeStart {
+				require.Zero(t, replayed.Votes.Round())
+			} else {
+				require.Equal(t, int32(2), replayed.Round)
+				require.Equal(t, replayed.Round+1, replayed.Votes.Round())
+			}
+			cs.handleTimeout(ctx, timeoutInfo{Height: sd.Height, Step: cstypes.RoundStepNewHeight}, &replayed)
+			require.Equal(t, replayed.Round+1, replayed.Votes.Round())
+		})
+	}
+}
+
 // A different signature on a stored vote is verified before it is called
 // non-deterministic, and that verification is charged to the verification
 // budget like any other.

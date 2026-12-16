@@ -231,8 +231,8 @@ and `addVoteErrorMw` (`internal/consensus/state_add_vote.go`).
 - Identical vote (same validator, block key and block signature): not added,
   no error.
 - Same validator and block key, different signature: verified first; one
-  that does not verify is an invalid signature (`ErrVoteInvalidBlockSignature`,
-  debug level), one that does is `ErrVoteNonDeterministicSignature` (BLS
+  that does not verify is an invalid signature (`ErrVoteInvalidBlockSignature`
+  or `ErrVoteInvalidExtensionSignature`, debug level), one that does is `ErrVoteNonDeterministicSignature` (BLS
   signatures are deterministic; logged at error level).
 - Same validator, different block id: the second vote is recorded only in
   `votesByBlock` when some peer claimed +2/3 for that block id
