@@ -506,6 +506,32 @@ type rotatorFunc func(peerID types.NodeID) bool
 
 func (f rotatorFunc) RotatePeer(peerID types.NodeID) bool { return f(peerID) }
 
+type sidecarReportLogger struct {
+	log.Logger
+	onReport func()
+}
+
+func (l sidecarReportLogger) Error(msg string, _ ...any) {
+	if msg == errSidecarUnavailable.Error() {
+		l.onReport()
+	}
+}
+
+func TestUnavailableSidecarSparesPeerJoiningDuringReport(t *testing.T) {
+	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), nil)
+	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, true)
+	pool.logger = sidecarReportLogger{log.NewNopLogger(), func() {
+		pool.AddPeer(peerWithWitnessBase("archive", 1, 10, 1))
+	}}
+	pool.rotator = rotatorFunc(func(peerID types.NodeID) bool {
+		t.Errorf("rotated newly available peer %q", peerID)
+		return true
+	})
+
+	pool.reportUnavailableSidecar(1)
+	require.True(t, pool.peerStore.HasWitnessPeer(1))
+}
+
 // Acceptance: while no peer holds the sidecar of the block to apply, the node
 // rotates out one peer that does not hold it per report.
 func TestUnavailableSidecarRotatesAPeerWithoutIt(t *testing.T) {

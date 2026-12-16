@@ -309,12 +309,21 @@ func (s *Synchronizer) produceWitnessJobs(ctx context.Context) error {
 // no peer holds the sidecar of the block to apply, which block sync waits for,
 // and each time rotates out one peer, none of which holds it.
 func (s *Synchronizer) reportUnavailableSidecar(height int64) {
-	if !s.awaitsSidecar(height) || s.peerStore.HasWitnessPeer(height) {
+	if !s.awaitsSidecar(height) {
 		return
 	}
 	now := s.clock.Now()
 	if now.Sub(s.lastUnavailableReport) < sidecarReportInterval {
 		return
+	}
+	// Choose from the same snapshot so a holder joining during the report
+	// cannot be rotated out before we ask it.
+	peers := s.peerStore.All()
+	holds := witnessHeldBy(height)
+	for _, peer := range peers {
+		if holds(peer.peerID, peer) {
+			return
+		}
 	}
 	s.lastUnavailableReport = now
 	s.logger.Error(errSidecarUnavailable.Error(),
@@ -324,7 +333,7 @@ func (s *Synchronizer) reportUnavailableSidecar(height int64) {
 	if s.rotator == nil {
 		return
 	}
-	for _, peer := range s.peerStore.All() {
+	for _, peer := range peers {
 		if s.rotator.RotatePeer(peer.peerID) {
 			s.logger.Info("rotating out a peer that does not hold the sidecar needed",
 				"peer", peer.peerID,
