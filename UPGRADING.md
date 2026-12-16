@@ -111,17 +111,20 @@ Complete these steps before the application submits the activating update.
 2. **Set ABCI transport limits** in Tenderdash and the application to fit
    `max_bytes + max_witness_bytes` and the proposer's `ResponsePrepareProposal`.
 3. **Provide archive nodes** with sufficient inbound capacity for new and
-   late joiners fetching sidecars beyond peers' retention windows. Archive
-   nodes sync from the initial height without block or sidecar pruning.
+   late joiners fetching sidecars beyond peers' retention windows. An archive
+   is an ordinary node that syncs from the initial height with block pruning
+   disabled and `sidecar-pruning = false`.
    Peers identify archives automatically by `witness_base` in
    `StatusResponse` and `/status`. No trust anchor is shipped or required
    for activation.
 
-By default, `sidecar-pruning = false` keeps every received sidecar. With
-`sidecar-pruning = true`, nodes may delete sidecars only for applied blocks
-older than both the consensus `witness_retention` and local `sidecar-retention`
-(default 0) windows. The wider window also bounds block pruning (`retain_height`).
-Sidecar deletion preserves the block, its hash and proofs.
+The consensus `witness_retention` window bounds block pruning (`retain_height`)
+regardless of local sidecar settings. Pruning a block also deletes its sidecar.
+
+For retained blocks, `sidecar-pruning = false` (the default) keeps every received
+sidecar. With `sidecar-pruning = true`, nodes may delete sidecars of applied blocks
+older than both the consensus window and the local `sidecar-retention` window
+(default 0). Sidecar deletion preserves the block, its hash and proofs.
 
 ### Service lifecycle
 
