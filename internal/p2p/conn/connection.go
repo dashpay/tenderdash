@@ -51,10 +51,7 @@ const (
 	defaultRecvConnAllowance   = int64(2 << 20) // 2 MiB
 )
 
-var (
-	errRecvAssemblyTimeout = errors.New("receive assembly timeout")
-	errRecvBudgetExceeded  = errors.New("received message exceeds shared receive budget")
-)
+var errRecvAssemblyTimeout = errors.New("receive assembly timeout")
 
 type receiveCbFunc func(ctx context.Context, chID ChannelID, msgBytes []byte)
 type errorCbFunc func(context.Context, interface{})
@@ -604,9 +601,9 @@ FOR_LOOP:
 				}
 				break FOR_LOOP
 			}
-			if msgBytes == nil {
+			if !pkt.PacketMsg.EOF {
 				c.updateAssemblyDeadline(channel, false, now)
-			} else {
+			} else if msgBytes != nil {
 				// c.logger.Trace("Received bytes", "chID", channelID, "msgBytes", msgBytes)
 				// NOTE: This means the reactor.Receive runs in the same thread as the p2p recv routine
 				c.onReceive(ctx, channelID, msgBytes)
@@ -719,12 +716,13 @@ type channel struct {
 	maxPacketMsgPayloadSize int
 
 	// recvBudget is the connection-shared receive-path byte budget; nil disables
-	// it. recvRes is what this channel holds for its message, released after
-	// handoff and on teardown. recvOwnOK lets the channel use the connection
+	// it. recvRes is what this channel holds for its message, released on
+	// discard, handoff or teardown. recvOwnOK lets the channel use the connection
 	// allowance: its buffer, old and new while growing, always fits in it.
 	recvBudget       *RecvBudget
 	recvRes          recvReservation
 	recvOwnOK        bool
+	discarded        int // bytes skipped since admission failed, including the buffered prefix
 	assemblyDeadline time.Time
 
 	logger log.Logger
@@ -813,28 +811,42 @@ func (ch *channel) writePacketMsgTo(w io.Writer) (n int, err error) {
 	return
 }
 
-// Handles incoming PacketMsgs. It returns a message bytes if message is
-// complete, which is owned by the caller and will not be modified.
-// Not goroutine-safe
+// recvPacketMsg returns a complete message owned by the caller, or nil
+// for an incomplete or discarded message. Only recvRoutine calls it.
 func (ch *channel) recvPacketMsg(packet tmp2p.PacketMsg) ([]byte, error) {
-	// ch.logger.Trace("Read PacketMsg", "conn", ch.conn, "packet", packet)
-	var recvCap, recvReceived = ch.desc.RecvMessageCapacity, len(ch.recving) + len(packet.Data)
-	if recvCap < recvReceived {
-		return nil, fmt.Errorf("received message exceeds available capacity: %v < %v", recvCap, recvReceived)
+	recvCap := ch.desc.RecvMessageCapacity
+	received := len(ch.recving) + ch.discarded
+	if len(packet.Data) > recvCap-received {
+		return nil, fmt.Errorf("received message exceeds available capacity of %d bytes", recvCap)
+	}
+	received += len(packet.Data)
+	if ch.discarded > 0 {
+		ch.discarded = received
+		if packet.EOF {
+			ch.discarded = 0
+		}
+		return nil, nil
 	}
 	// Account the backing-array capacity (the memory actually held, which append
 	// over-allocates), reserving the growth against the shared budget before the
 	// buffer is enlarged so the configured limit bounds real assembly memory.
-	if recvReceived > cap(ch.recving) {
-		newCap := recvReceived
+	if received > cap(ch.recving) {
+		newCap := received
 		if !packet.EOF {
-			newCap = growRecvCap(cap(ch.recving), recvReceived, recvCap)
+			newCap = growRecvCap(cap(ch.recving), received, recvCap)
 		}
 		// Both arrays are live during the copy: reserve the new one in full and
 		// release the old one afterwards.
 		res, ok := ch.reserveRecv(int64(newCap))
 		if !ok {
-			return nil, errRecvBudgetExceeded
+			// Growth always needs positive space. Keep only the byte count
+			// until EOF so a later fragment cannot start a new message.
+			ch.recving = nil
+			ch.releaseRecv()
+			if !packet.EOF {
+				ch.discarded = received
+			}
+			return nil, nil
 		}
 		grown := make([]byte, len(ch.recving), newCap)
 		copy(grown, ch.recving)
@@ -914,8 +926,8 @@ func (cfg MConnConfig) assemblyTimeout(capacity int) time.Duration {
 	return cfg.PongTimeout + time.Duration(seconds)*time.Second
 }
 
-// The first shared reservation starts a fixed deadline through EOF, even if
-// a later buffer fits entirely in the connection allowance.
+// The first shared reservation or denial starts a fixed deadline through
+// EOF, even if the buffer is later released or fits in the allowance.
 func (c *MConnection) updateAssemblyDeadline(ch *channel, eof bool, now time.Time) {
 	if eof {
 		if ch.assemblyDeadline.IsZero() {
@@ -923,7 +935,7 @@ func (c *MConnection) updateAssemblyDeadline(ch *channel, eof bool, now time.Tim
 		}
 		ch.assemblyDeadline = time.Time{}
 	} else {
-		if !ch.assemblyDeadline.IsZero() || ch.recvRes.shared == 0 ||
+		if !ch.assemblyDeadline.IsZero() || (ch.recvRes.shared == 0 && ch.discarded == 0) ||
 			c.config.RecvBudget == nil || c.config.RecvBudget.limit == 0 {
 			return
 		}

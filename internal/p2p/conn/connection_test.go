@@ -1125,14 +1125,61 @@ func TestRecvPacketMsgBudgetEnforced(t *testing.T) {
 	require.Equal(t, int64(cap(ch.recving)), budget.Used())
 	require.LessOrEqual(t, budget.Used(), int64(100))
 
-	// The next partial fragment would push the shared budget over its limit.
-	usedBefore := budget.Used()
-	_, err = ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: make([]byte, 60)})
-	require.Error(t, err)
-	// A rejected reservation leaves the budget and the assembly buffer unchanged.
-	require.Equal(t, usedBefore, budget.Used())
-	require.Len(t, ch.recving, 60)
-	require.Equal(t, int64(cap(ch.recving)), budget.Used())
+	// Growth fails. Even after the budget returns, discard through the empty EOF.
+	for _, packet := range []tmp2p.PacketMsg{
+		{Data: make([]byte, 60)}, {}, {Data: []byte("tail")}, {EOF: true},
+	} {
+		msg, err := ch.recvPacketMsg(packet)
+		require.NoError(t, err)
+		require.Nil(t, msg)
+		require.Nil(t, ch.recving)
+		require.Zero(t, budget.Used())
+	}
+	msg, err := ch.recvPacketMsg(tmp2p.PacketMsg{EOF: true})
+	require.NoError(t, err)
+	require.NotNil(t, msg)
+	require.Empty(t, msg)
+}
+
+func TestRecvDiscardCountsWholeMessage(t *testing.T) {
+	ch := newRecvBudgetChannel(NewRecvBudget(4))
+	ch.desc.RecvMessageCapacity = 8
+	for _, data := range []string{"abc", "def", "gh"} {
+		msg, err := ch.recvPacketMsg(tmp2p.PacketMsg{Data: []byte(data)})
+		require.NoError(t, err)
+		require.Nil(t, msg)
+	}
+	_, err := ch.recvPacketMsg(tmp2p.PacketMsg{Data: []byte("i"), EOF: true})
+	require.ErrorContains(t, err, "exceeds available capacity")
+}
+
+func TestRecvDiscardKeepsOriginalDeadline(t *testing.T) {
+	budget := NewRecvBudget(5)
+	ch := newRecvBudgetChannel(budget)
+	ch.recvOwnOK = true
+	mc := ch.conn
+	mc.recvAllowance = 2
+	mc.channels = []*channel{ch}
+	mc.assemblyTimer = time.NewTimer(time.Hour)
+	defer mc.assemblyTimer.Stop()
+
+	start := time.Now()
+	_, err := ch.recvPacketMsg(tmp2p.PacketMsg{Data: []byte("first")})
+	require.NoError(t, err)
+	mc.updateAssemblyDeadline(ch, false, start)
+	deadline := mc.assemblyDeadline
+	require.False(t, deadline.IsZero())
+	require.Equal(t, int64(3), budget.Used())
+
+	_, err = ch.recvPacketMsg(tmp2p.PacketMsg{Data: []byte("more")})
+	require.NoError(t, err)
+	mc.updateAssemblyDeadline(ch, false, start.Add(time.Second))
+	require.Equal(t, deadline, mc.assemblyDeadline)
+	require.Zero(t, budget.Used())
+	require.Equal(t, int64(2), mc.recvAllowance)
+	mc.releaseRecvBudget()
+	require.Zero(t, budget.Used())
+	require.Equal(t, int64(2), mc.recvAllowance)
 }
 
 func TestRecvPacketMsgBudgetHeldUntilHandoff(t *testing.T) {
@@ -1222,12 +1269,12 @@ func TestRecvBudgetBoundsAggregateCapacity(t *testing.T) {
 	}
 
 	rejected := 0
-	// Feed partial (non-EOF) fragments round-robin so assembly buffers only grow.
+	// Feed partial fragments round-robin until a channel drops its assembly.
 	for round := 0; round < 100 && rejected == 0; round++ {
 		for _, ch := range chans {
 			_, err := ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: make([]byte, packetSize)})
-			if err != nil {
-				// In recvRoutine this error tears the connection down.
+			require.NoError(t, err)
+			if ch.recving == nil {
 				rejected++
 			}
 			require.LessOrEqual(t, totalCap(), int64(budgetSize),
@@ -1311,10 +1358,8 @@ func writeChannelPacketMsg(t *testing.T, c net.Conn, chID int32, data []byte, eo
 	require.NoError(t, err)
 }
 
-// TestRecvBudgetBoundsLiveConnections drives two live MConnections sharing one
-// budget and asserts the aggregate reservation stays within it, that a peer
-// breaching the budget is disconnected, and that the exact budget is returned
-// once a message completes.
+// Two connections share the budget. A denial on one channel must not
+// interrupt the other channel or expose a partial message after recovery.
 func TestRecvBudgetBoundsLiveConnections(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1327,7 +1372,9 @@ func TestRecvBudgetBoundsLiveConnections(t *testing.T) {
 	errA := make(chan any, 1)
 	errB := make(chan any, 1)
 	clientA, serverA := newServerConnWithBudget(ctx, t, budget, errA)
-	clientB, serverB := newServerConnWithBudget(ctx, t, budget, errB)
+	got := make(chan []byte, 4)
+	clientB, serverB := newServerConnWithAllowance(ctx, t, budget, 2*frag,
+		func(_ context.Context, _ ChannelID, msg []byte) { got <- msg }, errB)
 	t.Cleanup(waitAll(serverA, serverB))
 	t.Cleanup(func() { _ = clientA.Close(); _ = clientB.Close() })
 
@@ -1337,15 +1384,21 @@ func TestRecvBudgetBoundsLiveConnections(t *testing.T) {
 		"server A must reserve its assembly buffer against the shared budget")
 	require.LessOrEqual(t, budget.Used(), int64(frag), "aggregate reservation must stay within the budget")
 
-	// B: a fragment now has no budget left and must drop the connection.
+	// B can still receive a message on the channel with its own allowance.
 	writePacketMsg(t, clientB, make([]byte, frag), false)
-	require.ErrorIs(t, awaitRecvError(t, errB), errRecvBudgetExceeded)
-	require.LessOrEqual(t, budget.Used(), int64(frag))
+	writeChannelPacketMsg(t, clientB, 2, []byte("vote"), true)
+	require.Equal(t, []byte("vote"), awaitReceived(t, got, errB))
+	require.Equal(t, int64(frag), budget.Used())
 
 	// A completes: the entire reservation is returned to the budget.
 	writePacketMsg(t, clientA, nil, true)
 	require.Eventually(t, func() bool { return budget.Used() == 0 }, 5*time.Second, 5*time.Millisecond,
 		"completing the message must release its budget exactly")
+
+	writePacketMsg(t, clientB, []byte("tail"), true)
+	writePacketMsg(t, clientB, []byte("next"), true)
+	require.Equal(t, []byte("next"), awaitReceived(t, got, errB))
+	require.False(t, serverB.assemblyTimer.Stop(), "discarded EOF left a deadline active")
 }
 
 // TestRecvBudgetReleasedOnConnectionTeardown asserts that a connection torn down
@@ -1475,9 +1528,8 @@ func TestRecvConnAllowanceWhenBudgetPinned(t *testing.T) {
 	close(release)
 }
 
-// A channel whose messages can outgrow the allowance never uses it, so it cannot
-// take the allowance from small messages on other channels; with the shared
-// budget held elsewhere the connection is refused.
+// A channel whose messages can outgrow the allowance must discard even
+// a small message when the shared budget is full.
 func TestRecvConnAllowanceOnlyForSmallChannels(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -1487,13 +1539,33 @@ func TestRecvConnAllowanceOnlyForSmallChannels(t *testing.T) {
 	require.True(t, budget.Reserve(frag))
 
 	errCh := make(chan any, 1)
-	client, server := newServerConnWithAllowance(ctx, t, budget, 4*frag, func(context.Context, ChannelID, []byte) {}, errCh)
+	got := make(chan []byte, 2)
+	client, server := newServerConnWithAllowance(ctx, t, budget, 4*frag,
+		func(_ context.Context, _ ChannelID, msg []byte) { got <- msg }, errCh)
 	t.Cleanup(waitAll(server))
 	t.Cleanup(func() { _ = client.Close() })
 
-	writePacketMsg(t, client, make([]byte, frag), false)
-	require.ErrorIs(t, awaitRecvError(t, errCh), errRecvBudgetExceeded)
+	writePacketMsg(t, client, make([]byte, frag), true)
+	writePacketMsg(t, client, nil, true)
+	require.Empty(t, awaitReceived(t, got, errCh))
+	require.False(t, server.assemblyTimer.Stop())
 	require.Equal(t, int64(frag), budget.Used())
+}
+
+func TestRecvDiscardDeadline(t *testing.T) {
+	budget := NewRecvBudget(1)
+	errCh := make(chan any, 1)
+	client, server := newServerConnWithBudget(t.Context(), t, budget, errCh)
+	defer server.Wait()
+	defer server.Stop()
+	defer client.Close()
+
+	writePacketMsg(t, client, []byte("first"), false)
+	writePacketMsg(t, client, nil, false)
+	require.True(t, server.assemblyTimer.Reset(0), "denied assembly needs a deadline")
+	require.ErrorIs(t, awaitRecvError(t, errCh), errRecvAssemblyTimeout)
+	server.Wait()
+	require.Zero(t, budget.Used())
 }
 
 // While a buffer grows, the old and the new array are both live during the
@@ -1517,8 +1589,15 @@ func TestRecvPacketMsgGrowthReservesBothBuffers(t *testing.T) {
 		require.NoError(t, err)
 		msg, err := ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: make([]byte, 20), EOF: tc.eof})
 		if !tc.ok {
-			require.Error(t, err, "limit %d", tc.limit)
-			require.Equal(t, int64(40), budget.Used())
+			require.NoError(t, err)
+			require.Nil(t, msg)
+			require.Zero(t, budget.Used())
+			if tc.eof {
+				msg, err = ch.recvPacketMsg(tmp2p.PacketMsg{Data: []byte("next"), EOF: true})
+				require.NoError(t, err)
+				require.Equal(t, []byte("next"), msg)
+				ch.releaseRecv()
+			}
 			continue
 		}
 		require.NoError(t, err)

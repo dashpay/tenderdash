@@ -782,9 +782,10 @@ type P2PConfig struct { //nolint: maligned
 
 	// RecvBudgetBytes bounds the memory shared by receive-path message assembly
 	// buffers across all connections, on top of a 2 MiB allowance per
-	// connection for channels whose messages are at most 1 MiB. The first
-	// shared reservation starts a deadline of one pong timeout plus time to
-	// receive the channel maximum at RecvRate (only the timeout if zero).
+	// connection for channels whose messages are at most 1 MiB. A failed
+	// reservation drops the message. The first shared reservation attempt
+	// starts a deadline of one pong timeout plus time to receive the channel
+	// maximum at RecvRate (only the timeout if zero).
 	// A zero budget disables the shared limit, the deadline and the per-channel
 	// inbound queue byte caps.
 	RecvBudgetBytes int64 `mapstructure:"recv-budget-bytes"`

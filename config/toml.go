@@ -400,11 +400,12 @@ send-rate = {{ .P2P.SendRate }}
 recv-rate = {{ .P2P.RecvRate }}
 
 # Shared memory limit in bytes for assembling incoming messages.
-# From the first shared reservation, a message has one pong timeout plus time
+# From the first request for shared memory, a message has one pong timeout plus time
 # to receive the channel maximum at recv-rate (only the timeout at recv-rate = 0).
-# Exceeding either limit closes the entire connection. 0 disables both limits
-# and each channel's inbound queue byte cap. These caps are fixed per channel
-# and do not scale with this value.
+# A failed reservation drops that message. Missing the deadline closes the
+# connection even for a dropped message. 0 disables the shared limit, the
+# deadline and each channel's inbound queue byte cap. These caps are fixed
+# per channel and do not scale with this value.
 # Each connection also has 2 MiB for channels with a message limit of 1 MiB or less.
 # During growth both buffers count. Allow twice the channel's maximum message
 # size per concurrent sync response to cover peak capacity during copying.
