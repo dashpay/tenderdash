@@ -155,21 +155,42 @@ func (bs *BlockStore) pruneWitness(height int64) error {
 	return nil
 }
 
+// ErrCorruptRecord marks a stored record whose bytes do not decode.
+var ErrCorruptRecord = errors.New("corrupt store record")
+
+// corruptRecordError is a record that does not decode. Its message is the
+// cause's alone, so the panics of the Load methods read as they always did.
+type corruptRecordError struct{ err error }
+
+func (e corruptRecordError) Error() string   { return e.err.Error() }
+func (e corruptRecordError) Unwrap() []error { return []error{ErrCorruptRecord, e.err} }
+
 // LoadWitnessStatus returns the witness status recorded for the block at
-// height, or WitnessStatusNone.
+// height, or WitnessStatusNone. It panics where ReadWitnessStatus fails.
 func (bs *BlockStore) LoadWitnessStatus(height int64) WitnessStatus {
-	bz, err := bs.db.Get(witnessStatusKey(height))
+	status, err := bs.ReadWitnessStatus(height)
 	if err != nil {
 		panic(err)
 	}
+	return status
+}
+
+// ReadWitnessStatus returns the witness status recorded for the block at
+// height, or WitnessStatusNone. A database read error is returned as is; a
+// stored status that does not decode is an ErrCorruptRecord.
+func (bs *BlockStore) ReadWitnessStatus(height int64) (WitnessStatus, error) {
+	bz, err := bs.db.Get(witnessStatusKey(height))
+	if err != nil {
+		return WitnessStatusNone, err
+	}
 	if len(bz) == 0 {
-		return WitnessStatusNone
+		return WitnessStatusNone, nil
 	}
 	if status := WitnessStatus(bz[0]); len(bz) == 1 &&
 		(status == WitnessStatusValidated || status == WitnessStatusOmitted) {
-		return status
+		return status, nil
 	}
-	panic(fmt.Errorf("invalid witness status %X stored for height %d", bz, height))
+	return WitnessStatusNone, corruptRecordError{fmt.Errorf("invalid witness status %X stored for height %d", bz, height)}
 }
 
 // LoadWitnessPart returns the part at index of the sidecar of the block at
@@ -178,22 +199,40 @@ func (bs *BlockStore) LoadWitnessPart(height int64, index int) *types.Part {
 	return bs.loadPart(witnessPartKey(height, index))
 }
 
+// ReadWitnessPart is LoadWitnessPart returning, instead of panicking, a
+// database read error as is and a part that does not decode as an
+// ErrCorruptRecord.
+func (bs *BlockStore) ReadWitnessPart(height int64, index int) (*types.Part, error) {
+	return bs.readPart(witnessPartKey(height, index))
+}
+
 // LoadWitnessData returns the sidecar of the block at height as the bytes that
-// were committed, or nil if the store does not hold it.
+// were committed, or nil if the store does not hold it. It panics where
+// ReadWitnessData fails.
 func (bs *BlockStore) LoadWitnessData(height int64) []byte {
-	first := bs.LoadWitnessPart(height, 0)
-	if first == nil {
-		return nil
+	sidecar, err := bs.ReadWitnessData(height)
+	if err != nil {
+		panic(err)
+	}
+	return sidecar
+}
+
+// ReadWitnessData is LoadWitnessData returning the errors of ReadWitnessPart
+// instead of panicking.
+func (bs *BlockStore) ReadWitnessData(height int64) ([]byte, error) {
+	first, err := bs.ReadWitnessPart(height, 0)
+	if err != nil || first == nil {
+		return nil, err
 	}
 	sidecar := append([]byte(nil), first.Bytes...)
 	for i := 1; int64(i) < first.Proof.Total; i++ {
-		part := bs.LoadWitnessPart(height, i)
-		if part == nil {
-			return nil
+		part, err := bs.ReadWitnessPart(height, i)
+		if err != nil || part == nil {
+			return nil, err
 		}
 		sidecar = append(sidecar, part.Bytes...)
 	}
-	return sidecar
+	return sidecar, nil
 }
 
 // WitnessBase returns one above the highest stored block that has a witness
