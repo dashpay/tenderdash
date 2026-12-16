@@ -38,6 +38,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # See tests.yml: a self-hosted runner keeps the checkout between jobs.
+      - name: Remove what get-diff-action left in an earlier job
+        run: git remote remove get-diff-action 2> /dev/null || true
+
       - uses: technote-space/get-diff-action@v6
         if: github.event_name != 'push' || !github.event.created
         with:
@@ -99,6 +103,10 @@ jobs:
       && vars.RUNNER_SELFHOSTED || 'ubuntu-26.04' }}
     steps:
       - uses: actions/checkout@v7
+
+      # See tests.yml: a self-hosted runner keeps the checkout between jobs.
+      - name: Remove what get-diff-action left in an earlier job
+        run: git remote remove get-diff-action 2> /dev/null || true
 
       - uses: technote-space/get-diff-action@v6
         if: github.event_name != 'push' || !github.event.created

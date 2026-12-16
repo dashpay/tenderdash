@@ -35,6 +35,12 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      # A self-hosted runner keeps the checkout between jobs, and with it the
+      # remote and refs get-diff-action added. Its next fetch of the pull
+      # request's merge ref is then refused once the pull request has moved.
+      - name: Remove what get-diff-action left in an earlier job
+        run: git remote remove get-diff-action 2> /dev/null || true
+
       - uses: technote-space/get-diff-action@v6
         if: github.event_name != 'push' || !github.event.created
         with:

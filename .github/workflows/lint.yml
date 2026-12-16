@@ -43,6 +43,10 @@ jobs:
           # reporting every pre-existing issue in the repository.
           fetch-depth: 0
 
+      # See tests.yml: a self-hosted runner keeps the checkout between jobs.
+      - name: Remove what get-diff-action left in an earlier job
+        run: git remote remove get-diff-action 2> /dev/null || true
+
       - uses: technote-space/get-diff-action@v6
         if: github.event_name != 'push' || !github.event.created
         with:
