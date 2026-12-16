@@ -29,8 +29,9 @@ to potentially untrusted actors.
 Internal functionality is exposed via method calls to other
 code compiled into the tenderdash binary.
 
-- ReapMaxBytesMaxGas - get txs to propose in the next block. Guarantees that the
-    size of the txs is less than MaxBytes, and gas is less than MaxGas
+- ReapMaxBytesMaxGas - get txs to propose in the next block, with their
+    witnesses. Guarantees that the size of the txs is less than MaxBytes, gas
+    is less than MaxGas, and the witnesses fit in MaxWitnessBytes
 - Update - remove tx that were included in last block
 - ABCI.CheckTx - call ABCI app to validate the tx
 
@@ -47,6 +48,9 @@ However, we only store valid txs in the cache, not invalid ones.
 This is because invalid txs could become good later.
 Txs that are included in a block aren't removed from the cache,
 as they still may be getting received over the p2p network.
+A separate, bounded cache remembers the commit height of committed txs,
+whatever their result, so that a resubmitted committed tx is not
+checked again.
 These txs are stored in the cache by their hash, to mitigate memory concerns.
 
 Applications should implement replay protection, read [Replay

@@ -72,7 +72,6 @@ func NewApplication(cfg kvstore.Config, opts ...kvstore.OptFunc) (*Application, 
 		params := types1.ConsensusParams{
 			Version: &types1.VersionParams{
 				ConsensusVersion: types1.VersionParams_ConsensusVersion(ver),
-				AppVersion:       kvstore.ProtocolVersion,
 			},
 		}
 		app.AddConsensusParamsUpdate(params, int64(height))
@@ -251,7 +250,7 @@ func prepareTxs(req abci.RequestPrepareProposal) ([]*abci.TxRecord, error) {
 
 	// Our generated transaction takes precedence over any supplied
 	// transaction that attempts to modify the "extensionSum" value.
-	for _, tx := range txs {
+	for i, tx := range txs {
 		// we only modify transactions if there is at least 1 extension, eg. extCount > 0
 		if extCount > 0 && strings.HasPrefix(string(tx), extTxPrefix) {
 			if _, err := txRecords.Add(&abci.TxRecord{
@@ -262,8 +261,9 @@ func prepareTxs(req abci.RequestPrepareProposal) ([]*abci.TxRecord, error) {
 			}
 		} else {
 			if _, err := txRecords.Add(&abci.TxRecord{
-				Action: abci.TxRecord_UNMODIFIED,
-				Tx:     tx,
+				Action:  abci.TxRecord_UNMODIFIED,
+				Tx:      tx,
+				Witness: kvstore.WitnessAt(req.Witnesses, i),
 			}); err != nil {
 				return nil, err
 			}

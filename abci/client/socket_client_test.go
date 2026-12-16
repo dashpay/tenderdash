@@ -56,9 +56,31 @@ func TestSocketClientTimeout(t *testing.T) {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
 
-			// wait until all threads end, otherwise we'll get data race in t.Log()
-			wg := sync.WaitGroup{}
-			defer wg.Wait()
+			// Wait until all handlers end, otherwise we'll get data race in t.Log().
+			// Handlers run on server goroutines, so they may start while the
+			// deferred wait is already running: register them under a mutex and
+			// refuse new ones once the wait has begun, instead of calling wg.Add
+			// concurrently with wg.Wait.
+			var (
+				wg     sync.WaitGroup
+				wgMu   sync.Mutex
+				closed bool
+			)
+			startHandler := func() bool {
+				wgMu.Lock()
+				defer wgMu.Unlock()
+				if closed {
+					return false
+				}
+				wg.Add(1)
+				return true
+			}
+			defer func() {
+				wgMu.Lock()
+				closed = true
+				wgMu.Unlock()
+				wg.Wait()
+			}()
 
 			mainCtx, cancel := context.WithTimeout(context.Background(), 1*time.Second)
 			defer cancel()
@@ -70,14 +92,18 @@ func TestSocketClientTimeout(t *testing.T) {
 			app := mocks.NewApplication(t)
 			app.On("Echo", mock.Anything, mock.Anything).Return(&types.ResponseEcho{}, nil).Maybe()
 			app.On("Info", mock.Anything, mock.Anything).Run(func(_ mock.Arguments) {
-				wg.Add(1)
+				if !startHandler() {
+					return
+				}
 				logger.Debug("Info before sleep")
 				time.Sleep(tc.enqueueSleep)
 				logger.Debug("Info after sleep")
 				wg.Done()
 			}).Return(&types.ResponseInfo{}, nil).Maybe()
 			app.On("CheckTx", mock.Anything, mock.Anything).Run(func(_ mock.Arguments) {
-				wg.Add(1)
+				if !startHandler() {
+					return
+				}
 				logger.Debug("CheckTx before sleep")
 				checkTxExecuted.Store(true)
 				time.Sleep(tc.processingSleep)
@@ -102,10 +128,10 @@ func TestSocketClientTimeout(t *testing.T) {
 			defer reqCancel()
 			// Info is here just to block for some time, so we don't want to enforce timeout on it
 
-			wg.Add(1)
+			require.True(t, startHandler())
 			go func() {
+				defer wg.Done()
 				_, _ = cli.Info(mainCtx, &types.RequestInfo{})
-				wg.Done()
 			}()
 
 			time.Sleep(1 * time.Millisecond) // ensure the goroutine has started

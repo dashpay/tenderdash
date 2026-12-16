@@ -89,6 +89,12 @@ paths:
         event using JSON-RPC.  See
         [transaction event subscriptions](../../docs/tenderdash-core/subscription.html).
 
+        A transaction this node knows as committed, from its cache of committed
+        transactions (`mempool.committed-cache-size`) or its transaction index,
+        is not checked again: the node returns JSON-RPC error -32006, "Tx
+        already committed", whose `data` is the commit height in decimal, for
+        example `"12345"`.
+
         See [formatting/encoding rules](../../docs/tenderdash-core/using-tenderdash.html#formatting).
       parameters:
         - in: query
@@ -98,6 +104,28 @@ paths:
             type: string
           example: "456"
           description: The transaction
+        - in: query
+          name: witness
+          required: false
+          schema:
+            type: string
+          example: "0x0a0b"
+          description: |
+            The witness of the transaction, for a transaction in the witness
+            envelope of the segregated witness rules. A pair refused before
+            CheckTx is answered with JSON-RPC error -32007, "Tx malformed",
+            for a pair that is not well formed: a witness that does not match
+            its envelope or beside a transaction that is not one, and, from
+            consensus version 3, a transaction starting with the byte 0xff
+            without a witness; -32008, "Witnesses forbidden", for a witness
+            while the consensus parameters forbid witnesses; and -32001, "Tx
+            too large", when the witness, with the tag and length of its
+            sidecar entry, exceeds `block.max_witness_bytes`, or the
+            transaction and its witness together exceed `mempool.max-tx-bytes`.
+            A malformed pair gets no duplicate answer. A transaction known as
+            committed gets -32006 even when its witness is forbidden or exceeds
+            `block.max_witness_bytes`; those two refusals come before the other
+            duplicate answers.
       responses:
         "200":
           description: Empty
@@ -124,6 +152,12 @@ paths:
         event using JSON-RPC.  See
         [transaction event subscriptions](../../docs/tenderdash-core/subscription.html).
 
+        A transaction this node knows as committed, from its cache of committed
+        transactions (`mempool.committed-cache-size`) or its transaction index,
+        is not checked again: the node returns JSON-RPC error -32006, "Tx
+        already committed", whose `data` is the commit height in decimal, for
+        example `"12345"`.
+
         See [formatting/encoding rules](../../docs/tenderdash-core/using-tenderdash.html#formatting).
       parameters:
         - in: query
@@ -133,6 +167,28 @@ paths:
             type: string
           example: "456"
           description: The transaction
+        - in: query
+          name: witness
+          required: false
+          schema:
+            type: string
+          example: "0x0a0b"
+          description: |
+            The witness of the transaction, for a transaction in the witness
+            envelope of the segregated witness rules. A pair refused before
+            CheckTx is answered with JSON-RPC error -32007, "Tx malformed",
+            for a pair that is not well formed: a witness that does not match
+            its envelope or beside a transaction that is not one, and, from
+            consensus version 3, a transaction starting with the byte 0xff
+            without a witness; -32008, "Witnesses forbidden", for a witness
+            while the consensus parameters forbid witnesses; and -32001, "Tx
+            too large", when the witness, with the tag and length of its
+            sidecar entry, exceeds `block.max_witness_bytes`, or the
+            transaction and its witness together exceed `mempool.max-tx-bytes`.
+            A malformed pair gets no duplicate answer. A transaction known as
+            committed gets -32006 even when its witness is forbidden or exceeds
+            `block.max_witness_bytes`; those two refusals come before the other
+            duplicate answers.
       responses:
         "200":
           description: Empty
@@ -178,6 +234,16 @@ paths:
             type: string
             example: "123"
           description: The transaction
+        - in: query
+          name: witness
+          required: false
+          schema:
+            type: string
+          example: "0x0a0b"
+          description: |
+            The witness of the transaction, for a transaction in the witness
+            envelope of the segregated witness rules. The node returns before
+            checking the pair, so its refusal is not reported.
       responses:
         "200":
           description: empty answer
@@ -212,6 +278,12 @@ paths:
         transaction event using JSON-RPC.  See
         [transaction event subscriptions](../../docs/tenderdash-core/subscription.html).
 
+        A transaction this node knows as committed, from its cache of committed
+        transactions (`mempool.committed-cache-size`) or its transaction index,
+        is not checked again: the node returns JSON-RPC error -32006, "Tx
+        already committed", whose `data` is the commit height in decimal, for
+        example `"12345"`.
+
         See [formatting/encoding rules](../../docs/tenderdash-core/using-tenderdash.html#formatting).
       parameters:
         - in: query
@@ -221,6 +293,28 @@ paths:
             type: string
             example: "785"
           description: The transaction
+        - in: query
+          name: witness
+          required: false
+          schema:
+            type: string
+          example: "0x0a0b"
+          description: |
+            The witness of the transaction, for a transaction in the witness
+            envelope of the segregated witness rules. A pair refused before
+            CheckTx is answered with JSON-RPC error -32007, "Tx malformed",
+            for a pair that is not well formed: a witness that does not match
+            its envelope or beside a transaction that is not one, and, from
+            consensus version 3, a transaction starting with the byte 0xff
+            without a witness; -32008, "Witnesses forbidden", for a witness
+            while the consensus parameters forbid witnesses; and -32001, "Tx
+            too large", when the witness, with the tag and length of its
+            sidecar entry, exceeds `block.max_witness_bytes`, or the
+            transaction and its witness together exceed `mempool.max-tx-bytes`.
+            A malformed pair gets no duplicate answer. A transaction known as
+            committed gets -32006 even when its witness is forbidden or exceeds
+            `block.max_witness_bytes`; those two refusals come before the other
+            duplicate answers.
       responses:
         "200":
           description: empty answer
@@ -252,6 +346,23 @@ paths:
             type: string
             example: "785"
           description: The transaction
+        - in: query
+          name: witness
+          required: false
+          schema:
+            type: string
+          example: "0x0a0b"
+          description: |
+            The witness of the transaction, for a transaction in the witness
+            envelope of the segregated witness rules. A pair refused before
+            CheckTx is answered with JSON-RPC error -32007, "Tx malformed",
+            for a pair that is not well formed: a witness that does not match
+            its envelope or beside a transaction that is not one, and, from
+            consensus version 3, a transaction starting with the byte 0xff
+            without a witness; -32008, "Witnesses forbidden", for a witness
+            while the consensus parameters forbid witnesses; and -32001, "Tx
+            too large", when the witness, with the tag and length of its
+            sidecar entry, exceeds `block.max_witness_bytes`.
       responses:
         "200":
           description: ABCI application's CheckTx response
@@ -3289,6 +3400,12 @@ components:
             time_iota_ms:
               type: string
               example: "1000"
+            max_witness_bytes:
+              type: string
+              example: "0"
+            witness_retention:
+              type: string
+              example: "0"
         evidence:
           type: object
           required:

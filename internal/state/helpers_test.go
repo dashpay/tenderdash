@@ -54,7 +54,7 @@ func makeAndCommitGoodBlock(
 	block.ResultsHash, err = abci.TxResultsHash(txResults)
 	require.NoError(t, err)
 
-	uncommittedState, err := blockExec.ProcessProposal(ctx, block, 0, state, true, types.VerifiedCommit{})
+	uncommittedState, err := blockExec.ProcessProposal(ctx, block, sm.BlockWitnesses{}, 0, state, true, types.VerifiedCommit{})
 	require.NoError(t, err)
 	// Simulate a lastCommit for this block from all validators for the next height
 	commit, _ := makeValidCommit(ctx, t, height, blockID, state.Validators, privVals)
@@ -276,9 +276,7 @@ func (app *testApp) PrepareProposal(_ context.Context, req *abci.RequestPrepareP
 		AppHash:            make([]byte, crypto.DefaultAppHashSize),
 		ValidatorSetUpdate: app.ValidatorSetUpdate,
 		ConsensusParamUpdates: &tmproto.ConsensusParams{
-			Version: &tmproto.VersionParams{
-				AppVersion: 1,
-			},
+			Version: &tmproto.VersionParams{},
 		},
 		AppVersion: 1,
 		TxResults:  resTxs,
@@ -295,9 +293,7 @@ func (app *testApp) ProcessProposal(_ context.Context, req *abci.RequestProcessP
 		AppHash:            make([]byte, crypto.DefaultAppHashSize),
 		ValidatorSetUpdate: app.ValidatorSetUpdate,
 		ConsensusParamUpdates: &tmproto.ConsensusParams{
-			Version: &tmproto.VersionParams{
-				AppVersion: 1,
-			},
+			Version: &tmproto.VersionParams{},
 		},
 		TxResults: resTxs,
 		Status:    abci.ResponseProcessProposal_ACCEPT,

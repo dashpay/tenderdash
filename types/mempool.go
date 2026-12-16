@@ -10,6 +10,34 @@ import (
 // ErrTxInCache is returned to the client if we saw tx earlier
 var ErrTxInCache = errors.New("tx already exists in cache")
 
+// ErrTxAlreadyCommitted is returned to a local caller that submits a
+// transaction committed at Height. It wraps ErrTxInCache, as the transaction
+// is a duplicate.
+type ErrTxAlreadyCommitted struct {
+	Height int64
+}
+
+func (e ErrTxAlreadyCommitted) Error() string {
+	return fmt.Sprintf("tx already committed at height %d", e.Height)
+}
+
+func (e ErrTxAlreadyCommitted) Unwrap() error { return ErrTxInCache }
+
+// ErrWitnessesForbidden is returned for a transaction submitted with a witness
+// while the consensus parameters in force forbid witnesses.
+var ErrWitnessesForbidden = errors.New("witnesses are forbidden")
+
+// ErrWitnessTooLarge is returned for a witness that, encoded as one sidecar
+// entry of Actual bytes, exceeds Block.MaxWitnessBytes (Max).
+type ErrWitnessTooLarge struct {
+	Max    int64
+	Actual int64
+}
+
+func (e ErrWitnessTooLarge) Error() string {
+	return fmt.Sprintf("witness too large: it takes %d bytes in a sidecar, max %d", e.Actual, e.Max)
+}
+
 // TxKey is the fixed length array key used as an index.
 type TxKey [sha256.Size]byte
 

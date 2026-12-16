@@ -18,15 +18,20 @@ type TxInfo struct {
 
 	// SenderNodeID is the actual types.NodeID of the sender.
 	SenderNodeID types.NodeID
+
+	// Witness is the witness submitted with the transaction; empty for none.
+	Witness []byte
 }
 
 // WrappedTx defines a wrapper around a raw transaction with additional metadata
 // that is used for indexing.
 type WrappedTx struct {
 	tx        types.Tx    // the original transaction data
+	witness   []byte      // the witness of tx; empty for none
 	hash      types.TxKey // the transaction hash
 	height    int64       // height when this transaction was initially checked (for expiry)
 	timestamp time.Time   // time when transaction was entered (for TTL)
+	cacheGen  uint64      // TxMempool.cacheGen when tx entered the cache before CheckTx
 
 	mtx       sync.Mutex
 	gasWanted int64           // app: gas required to execute this transaction
@@ -35,8 +40,8 @@ type WrappedTx struct {
 	peers     map[uint16]bool // peer IDs who have sent us this transaction
 }
 
-// Size reports the size of the raw transaction in bytes.
-func (w *WrappedTx) Size() int64 { return int64(len(w.tx)) }
+// Size reports the size of the raw transaction and its witness in bytes.
+func (w *WrappedTx) Size() int64 { return int64(len(w.tx) + len(w.witness)) }
 
 // SetPeer adds the specified peer ID as a sender of w.
 func (w *WrappedTx) SetPeer(id uint16) {

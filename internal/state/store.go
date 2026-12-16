@@ -31,7 +31,7 @@ const (
 
 // key prefixes
 // NB: Before modifying these, cross-check them with those in
-// * internal/store/store.go    [0..4, 13]
+// * internal/store/store.go    [0..4, 13, 15..18]
 // * internal/state/store.go    [5..8, 14]
 // * internal/evidence/pool.go  [9..10]
 // * light/store/db/db.go       [11..12]
@@ -251,6 +251,12 @@ func (store dbStore) save(state State, key []byte) error {
 
 // BootstrapState saves a new state, used e.g. by state sync when starting from non-zero height.
 func (store dbStore) Bootstrap(state State) error {
+	if err := state.ConsensusParams.Version.ValidateSupported(); err != nil {
+		return err
+	}
+	if err := state.ConsensusParams.ValidateVotingPowerThreshold(); err != nil {
+		return err
+	}
 	height := state.LastBlockHeight + 1
 	if height == 1 {
 		height = state.InitialHeight
@@ -761,7 +767,14 @@ func (store dbStore) LoadConsensusParams(height int64) (types.ConsensusParams, e
 		paramsInfo = paramsInfo2
 	}
 
-	return types.ConsensusParamsFromProto(paramsInfo.ConsensusParams), nil
+	params := types.ConsensusParamsFromProto(paramsInfo.ConsensusParams)
+	if err := params.Version.ValidateSupported(); err != nil {
+		return empty, err
+	}
+	if err := params.ValidateVotingPowerThreshold(); err != nil {
+		return empty, err
+	}
+	return params, nil
 }
 
 func (store dbStore) loadConsensusParamsInfo(height int64) (*tmstate.ConsensusParamsInfo, error) {

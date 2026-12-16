@@ -134,12 +134,20 @@ func (c *EnterPrecommitAction) Execute(ctx context.Context, stateEvent StateEven
 	// Precommitting nil is always safe and the lock is kept as it is. Honest
 	// validators that received the proposal for the block precommit it, and a
 	// later proposer re-proposes its valid block with this round as its POL round.
-	lockedMatches := stateData.LockedBlock.BlockID(stateData.LockedBlockParts).Equals(blockID)
-	proposalMatches := stateData.ProposalBlock.BlockID(stateData.ProposalBlockParts).Equals(blockID)
+	lockedMatches := stateData.LockedBlockHasID(blockID)
+	proposalMatches := stateData.ProposalBlockHasID(blockID)
 	if !proposalMatches && lockedMatches {
 		logger.Error("precommit step: +2/3 prevoted locked block, but this round's proposal is for another block; precommitting nil",
 			"locked_block", blockID.Hash,
 			"proposal_block", tmstrings.LazyBlockHash(stateData.ProposalBlock))
+		c.voteSigner.signAddVote(ctx, stateData, tmproto.PrecommitType, types.BlockID{})
+		return nil
+	}
+
+	// A block is locked and precommitted only with its valid sidecar.
+	if proposalMatches && !sidecarReady(&stateData.RoundState) {
+		logger.Debug("precommit step: +2/3 prevoted the proposal block, but its witness sidecar is not held and valid; precommitting nil",
+			"hash", blockID.Hash)
 		c.voteSigner.signAddVote(ctx, stateData, tmproto.PrecommitType, types.BlockID{})
 		return nil
 	}
@@ -164,6 +172,9 @@ func (c *EnterPrecommitAction) Execute(ctx context.Context, stateEvent StateEven
 		if lockedMatches {
 			logger.Debug("precommit step: +2/3 prevoted locked block; relocking", "hash", blockID.Hash)
 			stateData.LockedRound = round
+			if witnessRulesAt(stateData, stateData.Height) {
+				stateData.LockedWitness = refreshSlotWitness(stateData.LockedBlock, stateData.LockedWitness, stateData.ProposalWitness)
+			}
 
 			c.eventPublisher.PublishRelockEvent(stateData.RoundState)
 			c.voteSigner.signAddVote(ctx, stateData, tmproto.PrecommitType, blockID)

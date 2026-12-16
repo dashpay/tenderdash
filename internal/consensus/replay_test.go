@@ -723,7 +723,7 @@ func testHandshakeReplay(
 			wal.Wait()
 		})
 		chain, commits = makeBlockchainFromWAL(t, wal)
-		stateDB, genesisState, store = stateAndStore(t, cfg, kvstore.ProtocolVersion)
+		stateDB, genesisState, store = stateAndStore(t, cfg)
 	}
 	proTxHash, err := privVal.GetProTxHash(ctx)
 	require.NoError(t, err)
@@ -877,7 +877,6 @@ func buildAppStateFromChain(
 		appClient.Wait()
 	})
 
-	state.Version.Consensus.App = kvstore.ProtocolVersion // simulate handshake, receive app version
 	validators := types.TM2PB.ValidatorUpdates(state.Validators)
 	_, err := appClient.InitChain(ctx, &abci.RequestInitChain{
 		ValidatorSet: &validators,
@@ -951,7 +950,6 @@ func buildTMStateFromChain(
 		proxyApp.Wait()
 	})
 
-	state.Version.Consensus.App = kvstore.ProtocolVersion // simulate handshake, receive app version
 	validators := types.TM2PB.ValidatorUpdates(state.Validators)
 	_, err := proxyApp.InitChain(ctx, &abci.RequestInitChain{
 		ValidatorSet: &validators,
@@ -1011,10 +1009,9 @@ func TestHandshakeErrorsIfAppReturnsWrongAppHash(t *testing.T) {
 
 	privVal, err := privval.LoadFilePV(cfg.PrivValidator.KeyFile(), cfg.PrivValidator.StateFile())
 	require.NoError(t, err)
-	const appVersion = 0x0
 	proTxHash, err := privVal.GetProTxHash(ctx)
 	require.NoError(t, err)
-	stateDB, state, store := stateAndStore(t, cfg, appVersion)
+	stateDB, state, store := stateAndStore(t, cfg)
 	stateStore := sm.NewStore(stateDB)
 	genDoc, err := sm.MakeGenesisDocFromFile(cfg.GenesisFile())
 	require.NoError(t, err)
@@ -1211,12 +1208,11 @@ func readPieceFromWAL(msg *TimedWALMessage) interface{} {
 }
 
 // fresh state and mock store
-func stateAndStore(t *testing.T, cfg *config.Config, appVersion uint64) (dbm.DB, sm.State, *mockBlockStore) {
+func stateAndStore(t *testing.T, cfg *config.Config) (dbm.DB, sm.State, *mockBlockStore) {
 	stateDB := dbm.NewMemDB()
 	stateStore := sm.NewStore(stateDB)
 	state, err := sm.MakeGenesisStateFromFile(cfg.GenesisFile())
 	require.NoError(t, err)
-	state.Version.Consensus.App = appVersion
 	store := newMockBlockStore(t)
 	require.NoError(t, stateStore.Save(state))
 
@@ -1277,6 +1273,17 @@ func (bs *mockBlockStore) SaveBlock(
 	bs.commits = append(bs.commits, seenCommit)
 }
 
+func (bs *mockBlockStore) SaveBlockWithWitness(
+	block *types.Block,
+	blockParts *types.PartSet,
+	seenCommit *types.Commit,
+	_witnessParts *types.PartSet,
+	_status types.WitnessStatus,
+) error {
+	bs.SaveBlock(block, blockParts, seenCommit)
+	return nil
+}
+
 func (bs *mockBlockStore) LoadBlockCommit(height int64) *types.Commit {
 	return bs.commits[height-1]
 }
@@ -1332,7 +1339,7 @@ func TestHandshakeUpdatesValidators(t *testing.T) {
 
 	proTxHash, err := privVal.GetProTxHash(ctx)
 	require.NoError(t, err)
-	stateDB, state, store := stateAndStore(t, cfg, 0x0)
+	stateDB, state, store := stateAndStore(t, cfg)
 	stateStore := sm.NewStore(stateDB)
 
 	oldValProTxHash := state.Validators.Validators[0].ProTxHash
@@ -1379,7 +1386,7 @@ func TestHandshakeInitialCoreLockHeight(t *testing.T) {
 
 	proTxHash, err := privVal.GetProTxHash(ctx)
 	require.NoError(t, err)
-	stateDB, state, store := stateAndStore(t, conf, 0x0)
+	stateDB, state, store := stateAndStore(t, conf)
 	stateStore := sm.NewStore(stateDB)
 	proxyApp := proxy.New(client, logger, proxy.NopMetrics())
 	require.NoError(t, proxyApp.Start(ctx), "Error starting proxy app connections")
@@ -1396,6 +1403,51 @@ func TestHandshakeInitialCoreLockHeight(t *testing.T) {
 	state, err = stateStore.Load()
 	require.NoError(t, err)
 	assert.Equal(t, InitialCoreHeight, state.LastCoreChainLockedBlockHeight)
+}
+
+// The handshake returns the application version from ResponseInfo, which the
+// node reports in NodeInfo, and still applies the InitChain parameters.
+func TestHandshakeReturnsInfoAppVersion(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	const infoAppVersion uint64 = 7
+	logger := log.NewNopLogger()
+	conf, err := ResetConfig(t, "handshake_test_init_chain_app_version")
+	require.NoError(t, err)
+
+	privVal, err := privval.LoadFilePV(conf.PrivValidator.KeyFile(), conf.PrivValidator.StateFile())
+	require.NoError(t, err)
+
+	eventBus := eventbus.NewDefault(logger)
+	require.NoError(t, eventBus.Start(ctx))
+
+	app := &initChainApp{
+		infoAppVersion: infoAppVersion,
+		consensusParams: &tmproto.ConsensusParams{
+			Version: &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_CONSENSUS_VERSION_1},
+		},
+	}
+	client := abciclient.NewLocalClient(logger, app)
+
+	proTxHash, err := privVal.GetProTxHash(ctx)
+	require.NoError(t, err)
+	stateDB, state, store := stateAndStore(t, conf)
+	stateStore := sm.NewStore(stateDB)
+	proxyApp := proxy.New(client, logger, proxy.NopMetrics())
+	require.NoError(t, proxyApp.Start(ctx), "Error starting proxy app connections")
+
+	genDoc, _ := sm.MakeGenesisDocFromFile(conf.GenesisFile())
+	replayer := newBlockReplayer(stateStore, store, genDoc, eventBus, proxyApp, proTxHash)
+	handshaker := NewHandshaker(replayer, logger, state)
+
+	appVersion, err := handshaker.Handshake(ctx, proxyApp)
+	require.NoError(t, err, "error on abci handshake")
+	assert.Equal(t, infoAppVersion, appVersion)
+
+	state, err = stateStore.Load()
+	require.NoError(t, err)
+	assert.EqualValues(t, tmproto.VersionParams_CONSENSUS_VERSION_1, state.ConsensusParams.Version.ConsensusVersion)
 }
 
 // walRoundsSkipperProposeTimeout replaces the test genesis' 30ms propose
@@ -1464,7 +1516,7 @@ func testWALRoundsSkipper(t *testing.T, slowProposer bool) {
 	t.Cleanup(func() { cancel(); wal.Wait() })
 	chain, commits := makeBlockchainFromWAL(t, wal)
 
-	stateDB, state, blockStore := stateAndStore(t, cfg, kvstore.ProtocolVersion)
+	stateDB, state, blockStore := stateAndStore(t, cfg)
 
 	stateStore := sm.NewStore(stateDB)
 	blockStore.chain = chain[:chainLen-1]
@@ -1546,11 +1598,18 @@ type initChainApp struct {
 	abci.BaseApplication
 	vals              *abci.ValidatorSetUpdate
 	initialCoreHeight uint32
+	infoAppVersion    uint64
+	consensusParams   *tmproto.ConsensusParams
+}
+
+func (ica *initChainApp) Info(_ context.Context, _req *abci.RequestInfo) (*abci.ResponseInfo, error) {
+	return &abci.ResponseInfo{AppVersion: ica.infoAppVersion}, nil
 }
 
 func (ica *initChainApp) InitChain(_ context.Context, _req *abci.RequestInitChain) (*abci.ResponseInitChain, error) {
 	resp := abci.ResponseInitChain{
 		InitialCoreHeight: ica.initialCoreHeight,
+		ConsensusParams:   ica.consensusParams,
 	}
 	if ica.vals != nil {
 		resp.ValidatorSetUpdate = *ica.vals

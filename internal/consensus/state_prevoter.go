@@ -39,7 +39,7 @@ func (p *prevoter) Do(ctx context.Context, stateData *StateData) error {
 	if err != nil {
 		keyVals := append(prevoteKeyVals(stateData), "err", err)
 
-		if !errors.Is(err, errPrevoteProposalBlockNil) {
+		if !errors.Is(err, errPrevoteProposalBlockNil) && !errors.Is(err, errSidecarNotHeld) {
 			p.logger.Error("prevote is invalid", keyVals...)
 		}
 		p.logger.Debug("we don't have a valid block for this round, prevoting nil", keyVals...)
@@ -112,7 +112,7 @@ func (p *prevoter) checkProposalBlock(rs cstypes.RoundState) bool {
 		p.logger.Debug("prevote step: ProposalBlock is valid and there is no locked block; prevoting the proposal")
 		return true
 	}
-	if rs.ProposalBlock.BlockID(rs.ProposalBlockParts).Equals(rs.LockedBlock.BlockID(rs.LockedBlockParts)) {
+	if rs.LockedBlockHasID(rs.ProposalBlock.BlockID(rs.ProposalBlockParts)) {
 		p.logger.Debug("prevote step: ProposalBlock is valid and matches our locked block; prevoting the proposal")
 		return true
 	}
@@ -148,7 +148,7 @@ func (p *prevoter) checkPrevoteMaj23(rs cstypes.RoundState) bool {
 		p.logger.Trace("prevote step: no 2/3 majority for proposal block", "POLRound", rs.Proposal.POLRound)
 		return false
 	}
-	if !rs.ProposalBlock.BlockID(rs.ProposalBlockParts).Equals(blockID) {
+	if !rs.ProposalBlockHasID(blockID) {
 		p.logger.Trace("prevote step: proposal block does not match 2/3 majority", "POLRound", rs.Proposal.POLRound,
 			"proposal_block_hash", rs.ProposalBlock.Hash(),
 			"majority_block_hash", blockID.Hash)
@@ -167,7 +167,7 @@ func (p *prevoter) checkPrevoteMaj23(rs cstypes.RoundState) bool {
 			"outcome", "prevoting the proposal")
 		return true
 	}
-	if rs.ProposalBlock.BlockID(rs.ProposalBlockParts).Equals(rs.LockedBlock.BlockID(rs.LockedBlockParts)) {
+	if rs.LockedBlockHasID(rs.ProposalBlock.BlockID(rs.ProposalBlockParts)) {
 		p.logger.Debug("prevote step: ProposalBlock is valid and matches our locked block",
 			"outcome", "prevoting the proposal")
 		return true

@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"github.com/cosmos/gogoproto/proto"
+	"github.com/google/uuid"
 
 	"github.com/dashpay/tenderdash/config"
 	"github.com/dashpay/tenderdash/proto/tendermint/blocksync"
@@ -37,6 +38,9 @@ const (
 	ParamsChannel = ChannelID(0x63)
 
 	MempoolChannel = ChannelID(0x30)
+
+	// RequestIDAttribute is the Envelope.Attributes key used to carry a request ID.
+	RequestIDAttribute = "RequestID"
 
 	blockMaxMsgSize = 1048576 // 1MB TODO make it configurable
 
@@ -205,7 +209,8 @@ func ResolveChannelID(msg proto.Message) ChannelID {
 		return ConsensusVoteChannel
 	case *consensus.ProposalPOL,
 		*consensus.Proposal,
-		*consensus.BlockPart:
+		*consensus.BlockPart,
+		*consensus.WitnessPart:
 		return ConsensusDataChannel
 	case *consensus.NewRoundStep, *consensus.NewValidBlock,
 		*consensus.HasCommit,
@@ -228,12 +233,16 @@ func ResolveChannelID(msg proto.Message) ChannelID {
 	panic(fmt.Sprintf("unsupported message type %T", msg))
 }
 
+// mempoolBatchSize bounds the encoded size of a mempool message that carries
+// one transaction and its witness of maxTxBytes together, including the
+// standard RequestID attribute: each length prefix is counted at its largest.
 func mempoolBatchSize(maxTxBytes int) int {
 	largestTx := make([]byte, maxTxBytes)
 	batchMsg := p2pproto.Envelope{
+		Attributes: map[string]string{RequestIDAttribute: uuid.UUID{}.String()},
 		Sum: &p2pproto.Envelope_MempoolTxs{
-			MempoolTxs: &mempool.Txs{Txs: [][]byte{largestTx}},
+			MempoolTxs: &mempool.Txs{Txs: [][]byte{largestTx}, Witnesses: [][]byte{largestTx}},
 		},
 	}
-	return batchMsg.Size()
+	return batchMsg.Size() - maxTxBytes
 }

@@ -40,6 +40,9 @@ const (
 	CodeTimeout                          ErrorCode = -32003
 	CodeTooManyRequests                  ErrorCode = -32004
 	CodeBroadcastConfirmationNotReceived ErrorCode = -32005
+	CodeTxAlreadyCommitted               ErrorCode = -32006
+	CodeTxMalformed                      ErrorCode = -32007
+	CodeWitnessesForbidden               ErrorCode = -32008
 )
 
 var errorCodeString = map[ErrorCode]string{
@@ -54,6 +57,9 @@ var errorCodeString = map[ErrorCode]string{
 	CodeTimeout:                          "Timeout",
 	CodeTooManyRequests:                  "Too many requests",
 	CodeBroadcastConfirmationNotReceived: "Broadcast confirmation not received",
+	CodeTxAlreadyCommitted:               "Tx already committed",
+	CodeTxMalformed:                      "Tx malformed",
+	CodeWitnessesForbidden:               "Witnesses forbidden",
 }
 
 //----------------------------------------
@@ -160,10 +166,16 @@ func (req RPCRequest) MakeError(err error) RPCResponse {
 		return RPCResponse{id: req.id, Error: e}
 	}
 	code := rpcErrorCodeFor(err)
+	data := err.Error()
+	// The data of TxAlreadyCommitted is the commit height in decimal.
+	var committed types.ErrTxAlreadyCommitted
+	if errors.As(err, &committed) {
+		data = strconv.FormatInt(committed.Height, 10)
+	}
 	return RPCResponse{id: req.id, Error: &RPCError{
 		Code:    int(code),
 		Message: code.String(),
-		Data:    err.Error(),
+		Data:    data,
 	}}
 }
 
@@ -176,8 +188,14 @@ func rpcErrorCodeFor(err error) ErrorCode {
 		errors.Is(err, coretypes.ErrPageOutOfRange),
 		errors.Is(err, coretypes.ErrInvalidRequest):
 		return CodeInvalidRequest
+	case errors.As(err, &types.ErrTxAlreadyCommitted{}):
+		return CodeTxAlreadyCommitted
 	case errors.Is(err, types.ErrTxInCache):
 		return CodeTxAlreadyExists
+	case errors.Is(err, types.ErrMalformedWitnessPair):
+		return CodeTxMalformed
+	case errors.Is(err, types.ErrWitnessesForbidden):
+		return CodeWitnessesForbidden
 	case isErrTxTooLarge(err):
 		return CodeTxTooLarge
 	case isErrMempoolFull(err):
@@ -198,7 +216,8 @@ func isErrTxTooLarge(err error) bool {
 		return false
 	}
 	var txErr types.ErrTxTooLarge
-	return errors.As(err, &txErr)
+	var witnessErr types.ErrWitnessTooLarge
+	return errors.As(err, &txErr) || errors.As(err, &witnessErr)
 }
 
 func isErrMempoolFull(err error) bool {

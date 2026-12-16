@@ -28,6 +28,7 @@ on:
     types:
       - published
 
+# Docker Hub publishing jobs authenticate with OIDC in the release environment.
 permissions: {}
 
 concurrency:
@@ -134,10 +135,12 @@ jobs:
 
   build:
     if: github.event_name != 'pull_request' && inputs.source_ref == ''
+    runs-on: ubuntu-26.04
+    environment: release
     permissions:
       contents: read
       packages: read
-    runs-on: ubuntu-26.04
+      id-token: write
     outputs:
       source_sha: ${{ steps.source.outputs.source_sha }}
       digest: ${{ steps.promoted.outputs.digest || steps.docker_build.outputs.digest }}
@@ -184,8 +187,13 @@ jobs:
       - name: Login to DockerHub
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          username: dashpay
+        env:
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
+          # The token is issued here and the image is pushed at the end of the
+          # build, which has taken up to an hour. The default lifetime is one
+          # hour, so ask for two.
+          DOCKERHUB_OIDC_EXPIREIN: 7200
 
       - name: Publish exact staged digest to Docker Hub
         if: steps.staged.outputs.digest != ''
@@ -277,11 +285,13 @@ jobs:
 
   # Serialize alias checks/writes without replacing pending release promotions.
   promote-aliases:
-    permissions:
-      contents: read
     if: github.event_name == 'release'
     needs: build
     runs-on: ubuntu-26.04
+    environment: release
+    permissions:
+      contents: read
+      id-token: write
     concurrency:
       group: docker-stable-aliases
       cancel-in-progress: false
@@ -295,8 +305,9 @@ jobs:
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          username: dashpay
+        env:
+          DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
 
       - name: Read current latest release after building
         if: github.event_name == 'release'

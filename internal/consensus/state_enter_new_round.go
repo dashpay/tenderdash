@@ -74,6 +74,7 @@ func (c *EnterNewRoundAction) Execute(ctx context.Context, stateEvent StateEvent
 		// for round 0.
 	} else {
 		logger.Trace("resetting proposal info")
+		retainProposalWitnessParts(&stateData.RoundState)
 		stateData.Proposal = nil
 		stateData.ProposalReceiveTime = time.Time{}
 		if stateData.Commit != nil {
@@ -82,6 +83,7 @@ func (c *EnterNewRoundAction) Execute(ctx context.Context, stateEvent StateEvent
 		} else {
 			stateData.ProposalBlock = nil
 			stateData.ProposalBlockParts = nil
+			stateData.ProposalWitness = nil
 		}
 	}
 
