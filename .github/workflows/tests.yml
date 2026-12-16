@@ -25,10 +25,9 @@ jobs:
     # unset, run on the GitHub-hosted runner.
     #
     # A fork pull request runs the fork's copy of this file, so this condition
-    # does not bind it. What does is the repository setting that makes fork
-    # pull request workflows of external contributors wait for approval
-    # (Settings, Actions, General): keep it on "all external contributors"
-    # while self-hosted runners are open to this repository.
+    # does not bind it. Whether such a run starts without a maintainer's
+    # approval is decided by the repository's approval setting for fork pull
+    # request workflows (Settings, Actions, General).
     #
     # GitHub has no fallback between labels: if the self-hosted runners are
     # down, delete the variable and re-run.
