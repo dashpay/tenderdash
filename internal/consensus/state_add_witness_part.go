@@ -35,13 +35,12 @@ type AddWitnessPartAction struct {
 func (c *AddWitnessPartAction) Execute(ctx context.Context, stateEvent StateEvent) error {
 	event := stateEvent.Data.(*AddWitnessPartEvent)
 	stateData := stateEvent.StateData
-	commitNotExist := stateData.Commit == nil
+	hadCommit := stateData.Commit != nil
 	validated, err := c.addWitnessPart(ctx, stateEvent.Ctrl, stateData, event.Msg, event.PeerID, event.FromReplay)
 	if err != nil || !validated {
 		return err
 	}
-	commitRejected := !commitNotExist && stateData.Commit == nil && stateData.Height == event.Msg.Height
-	if commitNotExist || commitRejected {
+	if stateData.shouldProcessCompletedProposal(hadCommit, event.Msg.Height) {
 		return stateEvent.Ctrl.Dispatch(ctx, &ProposalCompletedEvent{
 			Height:     event.Msg.Height,
 			FromReplay: event.FromReplay,
