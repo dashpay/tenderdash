@@ -329,7 +329,7 @@ require (
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.48.0
 	golang.org/x/time v0.16.0
-	google.golang.org/grpc v1.85.0
+	google.golang.org/grpc v1.86.0
 	pgregory.net/rapid v1.3.0
 )
 
