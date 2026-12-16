@@ -99,8 +99,6 @@ validator11 = 100
 [consensus_version_updates]
 
 1070 = 1
-1076 = 0
-1079 = 1
 
 [node.seed01]
 mode = "seed"

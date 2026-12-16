@@ -103,6 +103,8 @@ func (cs *State) readReplayMessage(ctx context.Context, msg *TimedWALMessage, ne
 				"header", p.BlockID.PartSetHeader, "pol", p.POLRound, "peer", peerID)
 		case *BlockPartMessage:
 			cs.logger.Trace("Replay: BlockPart", "height", msg.Height, "round", msg.Round, "peer", peerID)
+		case *WitnessPartMessage:
+			cs.logger.Trace("Replay: WitnessPart", "height", msg.Height, "round", msg.Round, "peer", peerID)
 		case *VoteMessage:
 			v := msg.Vote
 			cs.logger.Trace("Replay: Vote", "height", v.Height, "round", v.Round, "type", v.Type,
@@ -298,11 +300,6 @@ func (h *Handshaker) Handshake(ctx context.Context, appClient abciclient.Client)
 		"software-version", res.Version,
 		"protocol-version", res.AppVersion,
 	)
-
-	// Only set the version if there is no existing state.
-	if h.initialState.LastBlockHeight == 0 {
-		h.initialState.Version.Consensus.App = res.AppVersion
-	}
 
 	// Replay blocks up to the latest in the blockstore.
 	_, err = h.replayer.Replay(ctx, h.initialState, appHash, blockHeight)

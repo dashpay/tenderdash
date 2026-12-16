@@ -86,7 +86,11 @@ func TestRPCRequestMakeErrorMapsCodes(t *testing.T) {
 	}{
 		{"invalid request", coretypes.ErrInvalidRequest, CodeInvalidRequest},
 		{"tx already in cache", types.ErrTxInCache, CodeTxAlreadyExists},
+		{"tx already committed", fmt.Errorf("%w", types.ErrTxAlreadyCommitted{Height: 1}), CodeTxAlreadyCommitted},
 		{"tx too large", types.ErrTxTooLarge{Max: 1, Actual: 2}, CodeTxTooLarge},
+		{"witness too large", fmt.Errorf("%w", types.ErrWitnessTooLarge{Max: 1, Actual: 2}), CodeTxTooLarge},
+		{"tx malformed", fmt.Errorf("%w: envelope without witness", types.ErrMalformedWitnessPair), CodeTxMalformed},
+		{"witnesses forbidden", fmt.Errorf("%w", types.ErrWitnessesForbidden), CodeWitnessesForbidden},
 		{"mempool full", types.ErrMempoolIsFull{}, CodeMempoolIsFull},
 		{"deadline exceeded", context.DeadlineExceeded, CodeTimeout},
 		{"too many requests sentinel", coretypes.ErrTooManyRequests, CodeTooManyRequests},
@@ -101,5 +105,35 @@ func TestRPCRequestMakeErrorMapsCodes(t *testing.T) {
 			require.NotNil(t, resp.Error)
 			assert.Equal(t, int(tc.want), resp.Error.Code)
 		})
+	}
+}
+
+func TestRPCRequestMakeErrorTxAlreadyCommitted(t *testing.T) {
+	req := RPCRequest{id: json.RawMessage(`"1"`)}
+	resp := req.MakeError(fmt.Errorf("broadcast: %w", types.ErrTxAlreadyCommitted{Height: 12345}))
+	require.NotNil(t, resp.Error)
+	assert.Equal(t, -32006, resp.Error.Code)
+	assert.Equal(t, "Tx already committed", resp.Error.Message)
+
+	out, err := json.Marshal(resp)
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"jsonrpc":"2.0","id":"1","error":{"code":-32006,"message":"Tx already committed","data":"12345"}}`, string(out))
+}
+
+func TestRPCRequestMakeErrorWitnessRefusals(t *testing.T) {
+	testCases := []struct {
+		err     error
+		code    int
+		message string
+	}{
+		{types.ErrMalformedWitnessPair, -32007, "Tx malformed"},
+		{types.ErrWitnessesForbidden, -32008, "Witnesses forbidden"},
+	}
+	for _, tc := range testCases {
+		resp := RPCRequest{id: json.RawMessage(`"1"`)}.MakeError(tc.err)
+		require.NotNil(t, resp.Error)
+		assert.Equal(t, tc.code, resp.Error.Code)
+		assert.Equal(t, tc.message, resp.Error.Message)
+		assert.Equal(t, tc.err.Error(), resp.Error.Data)
 	}
 }

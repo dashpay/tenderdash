@@ -156,7 +156,8 @@ func (c *fakeConn) String() string { return "fakeConn" }
 func (f *punishFixture) registerChannel(ctx context.Context, t *testing.T) {
 	t.Helper()
 	f.router.chDescs[1] = &ChannelDescriptor{ID: 1, Name: "test"}
-	q := newPQScheduler(log.NewNopLogger(), NopMetrics(), newMetricsLabelCache(), f.router.chDescs, 5, 5, defaultCapacity)
+	q := newPQScheduler(NopMetrics(), newMetricsLabelCache(), f.router.channelPriority, 5, 5, defaultCapacity,
+		10*priorityQueueCapacityMultiplier, overflowWait)
 	q.start(ctx)
 	f.router.channelQueues[1] = q
 }
@@ -314,7 +315,7 @@ func TestRoutePeer_InputLoggingAndInternalFailure(t *testing.T) {
 			f.pm.SetLogger(logger)
 			f.router.peerQueues = map[types.NodeID]queue{}
 			f.router.peerChannels = map[types.NodeID]ChannelIDSet{}
-			f.router.queueFactory = newFIFOQueue
+			f.router.queueFactory = func(size int, _ queueOverflow) queue { return newFIFOQueue(size) }
 			conn := &routeLoggingConn{fakeConn: fakeConn{payloads: tc.payloads}, receiveErr: tc.receiveErr}
 			f.router.routePeer(ctx, f.peerID, conn, ChannelIDSet{1: {}})
 			require.Equal(t, tc.wantError, strings.Contains(output.String(), `"level":"error"`), output.String())
@@ -442,7 +443,7 @@ func TestReportPeerError_StaleConnection_SparesReplacement(t *testing.T) {
 func (f *punishFixture) enableRoutePeer() {
 	f.router.peerQueues = map[types.NodeID]queue{}
 	f.router.peerChannels = map[types.NodeID]ChannelIDSet{}
-	f.router.queueFactory = newFIFOQueue
+	f.router.queueFactory = func(size int, _ queueOverflow) queue { return newFIFOQueue(size) }
 }
 
 func isClosed(q queue) bool {

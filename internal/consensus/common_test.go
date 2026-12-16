@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -232,7 +233,7 @@ func startConsensusState(ctx context.Context, cs *State, maxSteps int) {
 		cs.logger.Error("failed to start timeout ticker", "err", err)
 		return
 	}
-	steps := 0
+	var steps atomic.Int64
 	sub, err := cs.eventBus.SubscribeWithArgs(ctx, tmpubsub.SubscribeArgs{
 		ClientID: "stepsCounter",
 		Query:    types.EventQueryNewRound,
@@ -246,11 +247,11 @@ func startConsensusState(ctx context.Context, cs *State, maxSteps int) {
 			if err != nil {
 				return
 			}
-			steps++
+			steps.Add(1)
 		}
 	}()
 	go cs.receiveRoutine(ctx, func(_state *State) bool {
-		return maxSteps > 0 && steps >= maxSteps
+		return maxSteps > 0 && steps.Load() >= int64(maxSteps)
 	})
 }
 
@@ -278,7 +279,7 @@ func decideProposal(
 		_ = stateData.Save()
 	}()
 
-	block, err := cs1.blockExecutor.create(ctx, &stateData.RoundState, round)
+	block, _, err := cs1.blockExecutor.create(ctx, &stateData.RoundState, round)
 	require.NoError(t, err)
 	blockParts, err := block.MakePartSet(types.BlockPartSizeBytes)
 	require.NoError(t, err)
@@ -944,13 +945,8 @@ func genFilePV(dir string) (types.PrivValidator, error) {
 	return privVal, nil
 }
 
-func (g *consensusNetGen) newApp(logger log.Logger, state *sm.State, confName string) (abci.Application, func() error) {
+func (g *consensusNetGen) newApp(logger log.Logger, confName string) (abci.Application, func() error) {
 	app := g.appFunc(logger, filepath.Join(g.cfg.DBDir(), confName))
-	switch app.(type) {
-	// simulate handshake, receive app version. If don't do this, replay test will fail
-	case *kvstore.Application:
-		state.Version.Consensus.App = kvstore.ProtocolVersion
-	}
 	return app, func() error {
 		if appCloser, ok := app.(io.Closer); ok {
 			_ = appCloser.Close()
@@ -1022,7 +1018,7 @@ func (g *consensusNetGen) generate(ctx context.Context, t *testing.T) ([]*State,
 			state.Validators.HasPublicKeys = false
 		}
 		var closeFunc func() error
-		apps[i], closeFunc = g.newApp(logger, &state, confName)
+		apps[i], closeFunc = g.newApp(logger, confName)
 		t.Cleanup(func() { _ = closeFunc() })
 
 		vals := types.TM2PB.ValidatorUpdates(state.Validators)

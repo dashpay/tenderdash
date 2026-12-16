@@ -41,6 +41,7 @@ type RPCFunc struct {
 	param   reflect.Type  // the parameter struct, or nil
 	result  reflect.Type  // the non-error result type, or nil
 	args    []argInfo     // names and type information (for URL decoding)
+	minArgs int           // minimum positional arguments required
 	timeout time.Duration // default request timeout, 0 means none
 	ws      bool          // websocket only
 }
@@ -91,6 +92,18 @@ func (rf *RPCFunc) Call(ctx context.Context, params json.RawMessage) (interface{
 // Setting d == 0 means there will be no timeout. Returns rf to allow chaining.
 func (rf *RPCFunc) Timeout(d time.Duration) *RPCFunc { rf.timeout = d; return rf }
 
+// MinPositionalArgs sets the minimum number of positional arguments required
+// when calling rf with a JSON array. Omitted trailing parameters keep their
+// zero values. It panics if n is negative or exceeds the parameter count.
+// Returns rf to allow chaining.
+func (rf *RPCFunc) MinPositionalArgs(n int) *RPCFunc {
+	if n < 0 || n > len(rf.args) {
+		panic(fmt.Sprintf("invalid minimum positional arguments %d: must be between 0 and %d", n, len(rf.args)))
+	}
+	rf.minArgs = n
+	return rf
+}
+
 // parseParams parses the parameters of a JSON-RPC request and returns the
 // corresponding argument values. On success, the first argument value will be
 // the value of ctx.
@@ -122,10 +135,13 @@ func (rf *RPCFunc) adjustParams(data []byte) (json.RawMessage, error) {
 		var args []json.RawMessage
 		if err := json.Unmarshal(base, &args); err != nil {
 			return nil, err
-		} else if len(args) != len(rf.args) {
-			return nil, fmt.Errorf("got %d arguments, want %d", len(args), len(rf.args))
+		} else if len(args) < rf.minArgs || len(args) > len(rf.args) {
+			if rf.minArgs == len(rf.args) {
+				return nil, fmt.Errorf("got %d arguments, want %d", len(args), len(rf.args))
+			}
+			return nil, fmt.Errorf("got %d arguments, want %d to %d", len(args), rf.minArgs, len(rf.args))
 		}
-		m := make(map[string]json.RawMessage)
+		m := make(map[string]json.RawMessage, len(args))
 		for i, arg := range args {
 			m[rf.args[i].name] = arg
 		}
@@ -238,6 +254,7 @@ func newRPCFunc(f interface{}) (*RPCFunc, error) {
 		param:   ptype,
 		result:  rtype,
 		args:    args,
+		minArgs: len(args),
 		timeout: DefaultRPCTimeout, // until overridden
 	}, nil
 }

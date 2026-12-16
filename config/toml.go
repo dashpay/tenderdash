@@ -424,6 +424,12 @@ max-txs-bytes = {{ .Mempool.MaxTxsBytes }}
 # Should be much bigger than mempool size.
 cache-size = {{ .Mempool.CacheSize }}
 
+# Size of the cache of committed transactions, in transactions. Resubmitting a
+# transaction in this cache over RPC returns the error TxAlreadyCommitted
+# (code -32006) with the commit height; peers' copies are dropped.
+# 0 disables the cache.
+committed-cache-size = {{ .Mempool.CommittedCacheSize }}
+
 # Do not remove invalid transactions from the cache (default: false)
 # Set to true if it's not possible for any invalid transaction to become valid
 # again in the future.
@@ -431,7 +437,7 @@ cache-size = {{ .Mempool.CacheSize }}
 # result that rejected it, as long as it stays in the cache.
 keep-invalid-txs-in-cache = {{ .Mempool.KeepInvalidTxsInCache }}
 
-# Maximum size of a single transaction.
+# Maximum size of a single transaction, together with its witness.
 # NOTE: the max size of a tx transmitted over the network is {max-tx-bytes}.
 max-tx-bytes = {{ .Mempool.MaxTxBytes }}
 

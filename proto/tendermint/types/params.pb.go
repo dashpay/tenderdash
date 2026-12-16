@@ -37,18 +37,24 @@ const (
 	// CONSENSUS_VERSION_2 adds proposer liveness: the proposer of a round that waits for transactions
 	// sends heartbeats, so validators can tell a live proposer from a silent one.
 	VersionParams_CONSENSUS_VERSION_2 VersionParams_ConsensusVersion = 2
+	// CONSENSUS_VERSION_3 keeps CONSENSUS_VERSION_2 and commits the complete HashedParamsV2 snapshot (draft;
+	// runtime support is deferred, see spec/consensus/consensus-params-commitment.md). Segregated witness
+	// activates at the same version. Proposer selection is the same as in CONSENSUS_VERSION_1.
+	VersionParams_CONSENSUS_VERSION_3 VersionParams_ConsensusVersion = 3
 )
 
 var VersionParams_ConsensusVersion_name = map[int32]string{
 	0: "CONSENSUS_VERSION_0",
 	1: "CONSENSUS_VERSION_1",
 	2: "CONSENSUS_VERSION_2",
+	3: "CONSENSUS_VERSION_3",
 }
 
 var VersionParams_ConsensusVersion_value = map[string]int32{
 	"CONSENSUS_VERSION_0": 0,
 	"CONSENSUS_VERSION_1": 1,
 	"CONSENSUS_VERSION_2": 2,
+	"CONSENSUS_VERSION_3": 3,
 }
 
 func (x VersionParams_ConsensusVersion) String() string {
@@ -65,8 +71,7 @@ type ConsensusParams struct {
 	Block     *BlockParams     `protobuf:"bytes,1,opt,name=block,proto3" json:"block,omitempty"`
 	Evidence  *EvidenceParams  `protobuf:"bytes,2,opt,name=evidence,proto3" json:"evidence,omitempty"`
 	Validator *ValidatorParams `protobuf:"bytes,3,opt,name=validator,proto3" json:"validator,omitempty"`
-	// DEPRECATED. This will be removed in a future release.
-	// Replaced by ResponsePrepareProposal.app_version
+	// Consensus protocol version.
 	Version   *VersionParams   `protobuf:"bytes,4,opt,name=version,proto3" json:"version,omitempty"`
 	Synchrony *SynchronyParams `protobuf:"bytes,5,opt,name=synchrony,proto3" json:"synchrony,omitempty"`
 	Timeout   *TimeoutParams   `protobuf:"bytes,6,opt,name=timeout,proto3" json:"timeout,omitempty"`
@@ -163,6 +168,13 @@ type BlockParams struct {
 	// Max gas per block.
 	// Note: must be greater or equal to -1
 	MaxGas int64 `protobuf:"varint,2,opt,name=max_gas,json=maxGas,proto3" json:"max_gas,omitempty"`
+	// Max length of the segregated witness sidecar of one block, in bytes.
+	// 0 forbids witnesses. Draft, not implemented yet; see
+	// spec/consensus/consensus-params-commitment.md.
+	MaxWitnessBytes int64 `protobuf:"varint,4,opt,name=max_witness_bytes,json=maxWitnessBytes,proto3" json:"max_witness_bytes,omitempty"`
+	// Minimum number of the latest blocks whose witness sidecars a node keeps.
+	// A node may keep more. Draft, not implemented yet.
+	WitnessRetention int64 `protobuf:"varint,5,opt,name=witness_retention,json=witnessRetention,proto3" json:"witness_retention,omitempty"`
 }
 
 func (m *BlockParams) Reset()         { *m = BlockParams{} }
@@ -208,6 +220,20 @@ func (m *BlockParams) GetMaxBytes() int64 {
 func (m *BlockParams) GetMaxGas() int64 {
 	if m != nil {
 		return m.MaxGas
+	}
+	return 0
+}
+
+func (m *BlockParams) GetMaxWitnessBytes() int64 {
+	if m != nil {
+		return m.MaxWitnessBytes
+	}
+	return 0
+}
+
+func (m *BlockParams) GetWitnessRetention() int64 {
+	if m != nil {
+		return m.WitnessRetention
 	}
 	return 0
 }
@@ -368,9 +394,8 @@ func (*ValidatorParams) XXX_OneofWrappers() []interface{} {
 	}
 }
 
-// VersionParams contains the ABCI application version.
+// VersionParams contains the consensus protocol version.
 type VersionParams struct {
-	AppVersion uint64 `protobuf:"varint,1,opt,name=app_version,json=appVersion,proto3" json:"app_version,omitempty"`
 	// Version of consensus protocol, used to upgrade consensus without hard forks
 	ConsensusVersion VersionParams_ConsensusVersion `protobuf:"varint,2,opt,name=consensus_version,json=consensusVersion,proto3,enum=tendermint.types.VersionParams_ConsensusVersion" json:"consensus_version,omitempty"`
 }
@@ -408,13 +433,6 @@ func (m *VersionParams) XXX_DiscardUnknown() {
 
 var xxx_messageInfo_VersionParams proto.InternalMessageInfo
 
-func (m *VersionParams) GetAppVersion() uint64 {
-	if m != nil {
-		return m.AppVersion
-	}
-	return 0
-}
-
 func (m *VersionParams) GetConsensusVersion() VersionParams_ConsensusVersion {
 	if m != nil {
 		return m.ConsensusVersion
@@ -422,9 +440,8 @@ func (m *VersionParams) GetConsensusVersion() VersionParams_ConsensusVersion {
 	return VersionParams_CONSENSUS_VERSION_0
 }
 
-// HashedParams is a subset of ConsensusParams.
-//
-// It is hashed into the Header.ConsensusHash.
+// HashedParams is the legacy subset committed by Header.ConsensusHash.
+// Preserve its schema and encoding for historical block verification.
 type HashedParams struct {
 	BlockMaxBytes    int64 `protobuf:"varint,1,opt,name=block_max_bytes,json=blockMaxBytes,proto3" json:"block_max_bytes,omitempty"`
 	BlockMaxGas      int64 `protobuf:"varint,2,opt,name=block_max_gas,json=blockMaxGas,proto3" json:"block_max_gas,omitempty"`
@@ -504,6 +521,193 @@ func (m *HashedParams) GetProposerSilenceNs() int64 {
 	return 0
 }
 
+// HashedParamsV2 is the draft complete effective-parameter snapshot for consensus version >= 3.
+// Freeze this mapping and its encoding before activation; do not hash ABCI patches.
+// See spec/consensus/consensus-params-commitment.md for canonical bytes and domain separation.
+type HashedParamsV2 struct {
+	ConsensusVersion              int32    `protobuf:"varint,1,opt,name=consensus_version,json=consensusVersion,proto3" json:"consensus_version,omitempty"`
+	BlockMaxBytes                 int64    `protobuf:"varint,2,opt,name=block_max_bytes,json=blockMaxBytes,proto3" json:"block_max_bytes,omitempty"`
+	BlockMaxGas                   int64    `protobuf:"varint,3,opt,name=block_max_gas,json=blockMaxGas,proto3" json:"block_max_gas,omitempty"`
+	EvidenceMaxAgeNumBlocks       int64    `protobuf:"varint,4,opt,name=evidence_max_age_num_blocks,json=evidenceMaxAgeNumBlocks,proto3" json:"evidence_max_age_num_blocks,omitempty"`
+	EvidenceMaxAgeDurationNs      int64    `protobuf:"varint,5,opt,name=evidence_max_age_duration_ns,json=evidenceMaxAgeDurationNs,proto3" json:"evidence_max_age_duration_ns,omitempty"`
+	EvidenceMaxBytes              int64    `protobuf:"varint,6,opt,name=evidence_max_bytes,json=evidenceMaxBytes,proto3" json:"evidence_max_bytes,omitempty"`
+	ValidatorPubKeyTypes          []string `protobuf:"bytes,7,rep,name=validator_pub_key_types,json=validatorPubKeyTypes,proto3" json:"validator_pub_key_types,omitempty"`
+	ValidatorVotingPowerThreshold uint64   `protobuf:"varint,8,opt,name=validator_voting_power_threshold,json=validatorVotingPowerThreshold,proto3" json:"validator_voting_power_threshold,omitempty"`
+	SynchronyMessageDelayNs       int64    `protobuf:"varint,9,opt,name=synchrony_message_delay_ns,json=synchronyMessageDelayNs,proto3" json:"synchrony_message_delay_ns,omitempty"`
+	SynchronyPrecisionNs          int64    `protobuf:"varint,10,opt,name=synchrony_precision_ns,json=synchronyPrecisionNs,proto3" json:"synchrony_precision_ns,omitempty"`
+	TimeoutProposeNs              int64    `protobuf:"varint,11,opt,name=timeout_propose_ns,json=timeoutProposeNs,proto3" json:"timeout_propose_ns,omitempty"`
+	TimeoutProposeDeltaNs         int64    `protobuf:"varint,12,opt,name=timeout_propose_delta_ns,json=timeoutProposeDeltaNs,proto3" json:"timeout_propose_delta_ns,omitempty"`
+	TimeoutVoteNs                 int64    `protobuf:"varint,13,opt,name=timeout_vote_ns,json=timeoutVoteNs,proto3" json:"timeout_vote_ns,omitempty"`
+	TimeoutVoteDeltaNs            int64    `protobuf:"varint,14,opt,name=timeout_vote_delta_ns,json=timeoutVoteDeltaNs,proto3" json:"timeout_vote_delta_ns,omitempty"`
+	AbciRecheckTx                 bool     `protobuf:"varint,15,opt,name=abci_recheck_tx,json=abciRecheckTx,proto3" json:"abci_recheck_tx,omitempty"`
+	TimeoutProposerHeartbeatNs    int64    `protobuf:"varint,16,opt,name=timeout_proposer_heartbeat_ns,json=timeoutProposerHeartbeatNs,proto3" json:"timeout_proposer_heartbeat_ns,omitempty"`
+	TimeoutProposerSilenceNs      int64    `protobuf:"varint,17,opt,name=timeout_proposer_silence_ns,json=timeoutProposerSilenceNs,proto3" json:"timeout_proposer_silence_ns,omitempty"`
+	BlockMaxWitnessBytes          int64    `protobuf:"varint,18,opt,name=block_max_witness_bytes,json=blockMaxWitnessBytes,proto3" json:"block_max_witness_bytes,omitempty"`
+	BlockWitnessRetention         int64    `protobuf:"varint,19,opt,name=block_witness_retention,json=blockWitnessRetention,proto3" json:"block_witness_retention,omitempty"`
+}
+
+func (m *HashedParamsV2) Reset()         { *m = HashedParamsV2{} }
+func (m *HashedParamsV2) String() string { return proto.CompactTextString(m) }
+func (*HashedParamsV2) ProtoMessage()    {}
+func (*HashedParamsV2) Descriptor() ([]byte, []int) {
+	return fileDescriptor_e12598271a686f57, []int{6}
+}
+func (m *HashedParamsV2) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *HashedParamsV2) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	b = b[:cap(b)]
+	n, err := m.MarshalToSizedBuffer(b)
+	if err != nil {
+		return nil, err
+	}
+	return b[:n], nil
+}
+func (m *HashedParamsV2) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_HashedParamsV2.Merge(m, src)
+}
+func (m *HashedParamsV2) XXX_Size() int {
+	return m.Size()
+}
+func (m *HashedParamsV2) XXX_DiscardUnknown() {
+	xxx_messageInfo_HashedParamsV2.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_HashedParamsV2 proto.InternalMessageInfo
+
+func (m *HashedParamsV2) GetConsensusVersion() int32 {
+	if m != nil {
+		return m.ConsensusVersion
+	}
+	return 0
+}
+
+func (m *HashedParamsV2) GetBlockMaxBytes() int64 {
+	if m != nil {
+		return m.BlockMaxBytes
+	}
+	return 0
+}
+
+func (m *HashedParamsV2) GetBlockMaxGas() int64 {
+	if m != nil {
+		return m.BlockMaxGas
+	}
+	return 0
+}
+
+func (m *HashedParamsV2) GetEvidenceMaxAgeNumBlocks() int64 {
+	if m != nil {
+		return m.EvidenceMaxAgeNumBlocks
+	}
+	return 0
+}
+
+func (m *HashedParamsV2) GetEvidenceMaxAgeDurationNs() int64 {
+	if m != nil {
+		return m.EvidenceMaxAgeDurationNs
+	}
+	return 0
+}
+
+func (m *HashedParamsV2) GetEvidenceMaxBytes() int64 {
+	if m != nil {
+		return m.EvidenceMaxBytes
+	}
+	return 0
+}
+
+func (m *HashedParamsV2) GetValidatorPubKeyTypes() []string {
+	if m != nil {
+		return m.ValidatorPubKeyTypes
+	}
+	return nil
+}
+
+func (m *HashedParamsV2) GetValidatorVotingPowerThreshold() uint64 {
+	if m != nil {
+		return m.ValidatorVotingPowerThreshold
+	}
+	return 0
+}
+
+func (m *HashedParamsV2) GetSynchronyMessageDelayNs() int64 {
+	if m != nil {
+		return m.SynchronyMessageDelayNs
+	}
+	return 0
+}
+
+func (m *HashedParamsV2) GetSynchronyPrecisionNs() int64 {
+	if m != nil {
+		return m.SynchronyPrecisionNs
+	}
+	return 0
+}
+
+func (m *HashedParamsV2) GetTimeoutProposeNs() int64 {
+	if m != nil {
+		return m.TimeoutProposeNs
+	}
+	return 0
+}
+
+func (m *HashedParamsV2) GetTimeoutProposeDeltaNs() int64 {
+	if m != nil {
+		return m.TimeoutProposeDeltaNs
+	}
+	return 0
+}
+
+func (m *HashedParamsV2) GetTimeoutVoteNs() int64 {
+	if m != nil {
+		return m.TimeoutVoteNs
+	}
+	return 0
+}
+
+func (m *HashedParamsV2) GetTimeoutVoteDeltaNs() int64 {
+	if m != nil {
+		return m.TimeoutVoteDeltaNs
+	}
+	return 0
+}
+
+func (m *HashedParamsV2) GetAbciRecheckTx() bool {
+	if m != nil {
+		return m.AbciRecheckTx
+	}
+	return false
+}
+
+func (m *HashedParamsV2) GetTimeoutProposerHeartbeatNs() int64 {
+	if m != nil {
+		return m.TimeoutProposerHeartbeatNs
+	}
+	return 0
+}
+
+func (m *HashedParamsV2) GetTimeoutProposerSilenceNs() int64 {
+	if m != nil {
+		return m.TimeoutProposerSilenceNs
+	}
+	return 0
+}
+
+func (m *HashedParamsV2) GetBlockMaxWitnessBytes() int64 {
+	if m != nil {
+		return m.BlockMaxWitnessBytes
+	}
+	return 0
+}
+
+func (m *HashedParamsV2) GetBlockWitnessRetention() int64 {
+	if m != nil {
+		return m.BlockWitnessRetention
+	}
+	return 0
+}
+
 // SynchronyParams configure the bounds under which a proposed block's timestamp is considered valid.
 // These parameters are part of the proposer-based timestamps algorithm. For more information,
 // see the specification of proposer-based timestamps:
@@ -521,7 +725,7 @@ func (m *SynchronyParams) Reset()         { *m = SynchronyParams{} }
 func (m *SynchronyParams) String() string { return proto.CompactTextString(m) }
 func (*SynchronyParams) ProtoMessage()    {}
 func (*SynchronyParams) Descriptor() ([]byte, []int) {
-	return fileDescriptor_e12598271a686f57, []int{6}
+	return fileDescriptor_e12598271a686f57, []int{7}
 }
 func (m *SynchronyParams) XXX_Unmarshal(b []byte) error {
 	return m.Unmarshal(b)
@@ -607,7 +811,7 @@ func (m *TimeoutParams) Reset()         { *m = TimeoutParams{} }
 func (m *TimeoutParams) String() string { return proto.CompactTextString(m) }
 func (*TimeoutParams) ProtoMessage()    {}
 func (*TimeoutParams) Descriptor() ([]byte, []int) {
-	return fileDescriptor_e12598271a686f57, []int{7}
+	return fileDescriptor_e12598271a686f57, []int{8}
 }
 func (m *TimeoutParams) XXX_Unmarshal(b []byte) error {
 	return m.Unmarshal(b)
@@ -689,7 +893,7 @@ func (m *ABCIParams) Reset()         { *m = ABCIParams{} }
 func (m *ABCIParams) String() string { return proto.CompactTextString(m) }
 func (*ABCIParams) ProtoMessage()    {}
 func (*ABCIParams) Descriptor() ([]byte, []int) {
-	return fileDescriptor_e12598271a686f57, []int{8}
+	return fileDescriptor_e12598271a686f57, []int{9}
 }
 func (m *ABCIParams) XXX_Unmarshal(b []byte) error {
 	return m.Unmarshal(b)
@@ -733,6 +937,7 @@ func init() {
 	proto.RegisterType((*ValidatorParams)(nil), "tendermint.types.ValidatorParams")
 	proto.RegisterType((*VersionParams)(nil), "tendermint.types.VersionParams")
 	proto.RegisterType((*HashedParams)(nil), "tendermint.types.HashedParams")
+	proto.RegisterType((*HashedParamsV2)(nil), "tendermint.types.HashedParamsV2")
 	proto.RegisterType((*SynchronyParams)(nil), "tendermint.types.SynchronyParams")
 	proto.RegisterType((*TimeoutParams)(nil), "tendermint.types.TimeoutParams")
 	proto.RegisterType((*ABCIParams)(nil), "tendermint.types.ABCIParams")
@@ -741,65 +946,87 @@ func init() {
 func init() { proto.RegisterFile("tendermint/types/params.proto", fileDescriptor_e12598271a686f57) }
 
 var fileDescriptor_e12598271a686f57 = []byte{
-	// 919 bytes of a gzipped FileDescriptorProto
-	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0x8c, 0x96, 0x4d, 0x6f, 0xdb, 0x36,
-	0x1c, 0xc6, 0xad, 0xfa, 0xfd, 0xef, 0x38, 0x56, 0xd8, 0x76, 0x51, 0xbb, 0xc5, 0xc9, 0x74, 0x18,
-	0x0a, 0x14, 0x90, 0xb3, 0x64, 0x97, 0x02, 0x7b, 0x41, 0x9d, 0x04, 0x4d, 0x33, 0xd4, 0x2d, 0xe4,
-	0xac, 0x87, 0x01, 0x85, 0x40, 0xc9, 0x9c, 0x2d, 0xc4, 0x12, 0x05, 0x91, 0xf6, 0xec, 0x6f, 0x30,
-	0x60, 0x97, 0x9d, 0x86, 0x7d, 0x84, 0xed, 0xb2, 0xcf, 0xd1, 0xc3, 0x0e, 0x3d, 0xee, 0xb4, 0x0d,
-	0xc9, 0x71, 0xc0, 0x3e, 0xc3, 0x40, 0x8a, 0xb4, 0xeb, 0x97, 0xa2, 0x3e, 0x45, 0xe4, 0xf3, 0xfc,
-	0xf8, 0xe7, 0xcb, 0x43, 0xc6, 0xb0, 0xc7, 0x49, 0xdc, 0x23, 0x69, 0x14, 0xc6, 0xbc, 0xc5, 0xa7,
-	0x09, 0x61, 0xad, 0x04, 0xa7, 0x38, 0x62, 0x4e, 0x92, 0x52, 0x4e, 0x91, 0x39, 0x97, 0x1d, 0x29,
-	0xdf, 0xbf, 0xd3, 0xa7, 0x7d, 0x2a, 0xc5, 0x96, 0xf8, 0xca, 0x7c, 0xf7, 0x9b, 0x7d, 0x4a, 0xfb,
-	0x43, 0xd2, 0x92, 0x2d, 0x7f, 0xf4, 0x5d, 0xab, 0x37, 0x4a, 0x31, 0x0f, 0x69, 0x9c, 0xe9, 0xf6,
-	0xef, 0x79, 0x68, 0x9c, 0xd0, 0x98, 0x91, 0x98, 0x8d, 0xd8, 0x0b, 0x59, 0x01, 0x1d, 0x43, 0xd1,
-	0x1f, 0xd2, 0xe0, 0xca, 0x32, 0x0e, 0x8c, 0x07, 0xb5, 0xa3, 0x3d, 0x67, 0xb9, 0x96, 0xd3, 0x16,
-	0x72, 0xe6, 0x76, 0x33, 0x2f, 0xfa, 0x1c, 0x2a, 0x64, 0x1c, 0xf6, 0x48, 0x1c, 0x10, 0xeb, 0x96,
-	0xe4, 0x0e, 0x56, 0xb9, 0x33, 0xe5, 0x50, 0xe8, 0x8c, 0x40, 0x5f, 0x41, 0x75, 0x8c, 0x87, 0x61,
-	0x0f, 0x73, 0x9a, 0x5a, 0x79, 0x89, 0x7f, 0xbc, 0x8a, 0xbf, 0xd4, 0x16, 0xc5, 0xcf, 0x19, 0xf4,
-	0x08, 0xca, 0x63, 0x92, 0xb2, 0x90, 0xc6, 0x56, 0x41, 0xe2, 0xfb, 0x6b, 0xf0, 0xcc, 0xa0, 0x60,
-	0xed, 0x17, 0xb5, 0xd9, 0x34, 0x0e, 0x06, 0x29, 0x8d, 0xa7, 0x56, 0xf1, 0x5d, 0xb5, 0xbb, 0xda,
-	0xa2, 0x6b, 0xcf, 0x18, 0x51, 0x9b, 0x87, 0x11, 0xa1, 0x23, 0x6e, 0x95, 0xde, 0x55, 0xfb, 0x32,
-	0x33, 0xe8, 0xda, 0xca, 0x8f, 0x0e, 0xa1, 0x80, 0xfd, 0x20, 0xb4, 0xca, 0x92, 0xfb, 0x68, 0x95,
-	0x7b, 0xdc, 0x3e, 0x79, 0xaa, 0x20, 0xe9, 0xb4, 0x4f, 0xa0, 0xf6, 0xd6, 0xee, 0xa3, 0x0f, 0xa1,
-	0x1a, 0xe1, 0x89, 0xe7, 0x4f, 0x39, 0x61, 0xf2, 0xbc, 0xf2, 0x6e, 0x25, 0xc2, 0x93, 0xb6, 0x68,
-	0xa3, 0x5d, 0x28, 0x0b, 0xb1, 0x8f, 0x99, 0x3c, 0x92, 0xbc, 0x5b, 0x8a, 0xf0, 0xe4, 0x09, 0x66,
-	0xf6, 0x6f, 0x06, 0x6c, 0x2f, 0x9e, 0x05, 0x7a, 0x08, 0x48, 0x78, 0x71, 0x9f, 0x78, 0xf1, 0x28,
-	0xf2, 0xe4, 0xa1, 0xea, 0x11, 0x1b, 0x11, 0x9e, 0x3c, 0xee, 0x93, 0xce, 0x28, 0x92, 0xa5, 0x19,
-	0x7a, 0x06, 0xa6, 0x36, 0xeb, 0x3c, 0xa9, 0x43, 0xbf, 0xe7, 0x64, 0x81, 0x73, 0x74, 0xe0, 0x9c,
-	0x53, 0x65, 0x68, 0x57, 0x5e, 0xff, 0xb5, 0x9f, 0xfb, 0xe5, 0xef, 0x7d, 0xc3, 0xdd, 0xce, 0xc6,
-	0xd3, 0xca, 0xe2, 0x22, 0xf2, 0x8b, 0x8b, 0xb0, 0x7f, 0x34, 0xa0, 0xb1, 0x74, 0xf0, 0xc8, 0x86,
-	0x7a, 0x32, 0xf2, 0xbd, 0x2b, 0x32, 0xf5, 0xe4, 0x36, 0x59, 0xc6, 0x41, 0xfe, 0x41, 0xd5, 0xad,
-	0x25, 0x23, 0xff, 0x6b, 0x32, 0xbd, 0x14, 0x5d, 0xe8, 0x11, 0x7c, 0x30, 0xa6, 0x3c, 0x8c, 0xfb,
-	0x5e, 0x42, 0xbf, 0x27, 0xa9, 0xc7, 0x07, 0x29, 0x61, 0x03, 0x3a, 0xec, 0xc9, 0x99, 0x16, 0xce,
-	0x73, 0xee, 0x9d, 0x4c, 0x7f, 0x21, 0xe4, 0x4b, 0xad, 0xfe, 0x60, 0x18, 0xed, 0x7b, 0xb0, 0xeb,
-	0xad, 0x67, 0xed, 0xff, 0x0c, 0xa8, 0x2f, 0xe4, 0x08, 0xed, 0x43, 0x0d, 0x27, 0x89, 0xa7, 0xd3,
-	0x27, 0x76, 0xac, 0xe0, 0x02, 0x4e, 0x12, 0x65, 0x43, 0xaf, 0x60, 0x27, 0xd0, 0x37, 0x6c, 0x66,
-	0x13, 0x73, 0xd8, 0x3e, 0x3a, 0x7c, 0x4f, 0x48, 0x9d, 0xd9, 0xd5, 0x54, 0xdd, 0xae, 0x19, 0x2c,
-	0xf5, 0xd8, 0xaf, 0xc0, 0x5c, 0x76, 0xa1, 0x5d, 0xb8, 0x7d, 0xf2, 0xbc, 0xd3, 0x3d, 0xeb, 0x74,
-	0xbf, 0xe9, 0x7a, 0x2f, 0xcf, 0xdc, 0xee, 0xd3, 0xe7, 0x1d, 0xef, 0xd0, 0xcc, 0xad, 0x17, 0x3e,
-	0x35, 0x8d, 0xf5, 0xc2, 0x91, 0x79, 0xcb, 0xfe, 0xd7, 0x80, 0xad, 0x73, 0xcc, 0x06, 0xa4, 0xa7,
-	0xd6, 0xfb, 0x09, 0x34, 0x64, 0x38, 0xbc, 0xe5, 0xdc, 0xd5, 0x65, 0xf7, 0x33, 0x1d, 0x3e, 0x1b,
-	0xea, 0x73, 0xdf, 0x3c, 0x82, 0x35, 0xed, 0x7a, 0x82, 0x45, 0xe8, 0xd6, 0x6c, 0x8d, 0x08, 0x40,
-	0x71, 0x75, 0xa1, 0xe8, 0x08, 0xee, 0x26, 0x29, 0x4d, 0x28, 0x23, 0xa9, 0x37, 0x20, 0x38, 0xe5,
-	0x3e, 0xc1, 0xdc, 0x8b, 0x99, 0xbc, 0xf0, 0x79, 0xf7, 0xb6, 0x16, 0xcf, 0xb5, 0xd6, 0x61, 0xc8,
-	0x81, 0x59, 0xb7, 0xc7, 0xc2, 0xa1, 0xc8, 0xbb, 0x20, 0x8a, 0x92, 0xd8, 0xd1, 0x52, 0x37, 0x53,
-	0x3a, 0xcc, 0xfe, 0xd9, 0x80, 0xc6, 0xd2, 0x4d, 0x47, 0xa7, 0x50, 0x8f, 0x08, 0x63, 0x32, 0xec,
-	0x64, 0x88, 0xa7, 0x96, 0xf1, 0xbe, 0xa4, 0x17, 0x64, 0xca, 0xb7, 0x14, 0x75, 0x2a, 0x20, 0xf4,
-	0x05, 0x54, 0x93, 0x94, 0x04, 0x21, 0xdb, 0xe8, 0xae, 0x64, 0x23, 0xcc, 0x09, 0xfb, 0x8f, 0x3c,
-	0xd4, 0x17, 0xde, 0x10, 0xf1, 0xea, 0xa8, 0xf9, 0x6f, 0x3a, 0x21, 0xed, 0x17, 0x2b, 0x52, 0x9f,
-	0x62, 0x45, 0x1c, 0x6f, 0x3a, 0x9f, 0x2d, 0x45, 0x9d, 0x0a, 0x08, 0x1d, 0x43, 0x61, 0x4c, 0x39,
-	0xb1, 0xf2, 0x9b, 0xc1, 0xd2, 0x8c, 0xbe, 0x04, 0x10, 0x7f, 0x55, 0xdd, 0xc2, 0x86, 0xfb, 0x20,
-	0x90, 0xac, 0x68, 0x07, 0xd0, 0x6a, 0x08, 0xac, 0xf2, 0x66, 0xe3, 0xec, 0xac, 0x44, 0x04, 0x5d,
-	0x80, 0xb9, 0x1c, 0x10, 0xab, 0xb2, 0xd9, 0x68, 0x8d, 0xa5, 0xf8, 0x5c, 0x14, 0x2a, 0x45, 0xb3,
-	0x74, 0x51, 0xa8, 0x94, 0xcc, 0xb2, 0x5b, 0x0a, 0x68, 0x14, 0x85, 0xdc, 0xbd, 0xeb, 0x4f, 0x13,
-	0xcc, 0x98, 0x97, 0x35, 0x3d, 0xf5, 0xee, 0xdb, 0x0f, 0x01, 0xe6, 0x2f, 0x3b, 0xda, 0x03, 0x48,
-	0x49, 0x30, 0x20, 0xc1, 0x95, 0xc7, 0x27, 0xf2, 0x34, 0x2b, 0x6e, 0x55, 0xf5, 0x5c, 0x4e, 0xda,
-	0xee, 0xaf, 0xd7, 0x4d, 0xe3, 0xf5, 0x75, 0xd3, 0x78, 0x73, 0xdd, 0x34, 0xfe, 0xb9, 0x6e, 0x1a,
-	0x3f, 0xdd, 0x34, 0x73, 0x6f, 0x6e, 0x9a, 0xb9, 0x3f, 0x6f, 0x9a, 0xb9, 0x6f, 0x3f, 0xeb, 0x87,
-	0x7c, 0x30, 0xf2, 0x9d, 0x80, 0x46, 0xad, 0x1e, 0x66, 0x83, 0x04, 0x4f, 0x5b, 0xd9, 0xab, 0x22,
-	0x5a, 0xd9, 0x3f, 0xfe, 0xd6, 0xf2, 0x8f, 0x09, 0xbf, 0x24, 0xfb, 0x8f, 0xff, 0x1f, 0x00, 0x96,
-	0xb0, 0x0d, 0x7a, 0x67, 0x08, 0x00, 0x00,
+	// 1266 bytes of a gzipped FileDescriptorProto
+	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0x8c, 0x57, 0xcd, 0x6e, 0xdb, 0x46,
+	0x17, 0x35, 0x4d, 0x5a, 0x96, 0xae, 0x2d, 0x8b, 0x9e, 0xd8, 0x31, 0xe3, 0xc4, 0xb2, 0x3f, 0x2e,
+	0x3e, 0x04, 0x75, 0x21, 0x25, 0x76, 0xda, 0x22, 0x6d, 0x92, 0x22, 0x8a, 0x83, 0x24, 0x2e, 0xac,
+	0x18, 0x94, 0xeb, 0x00, 0x05, 0x8a, 0x01, 0x25, 0x4d, 0x25, 0x22, 0xe2, 0x0f, 0x38, 0x94, 0x22,
+	0xbd, 0x41, 0x8b, 0x6e, 0xba, 0x2a, 0xb2, 0xed, 0xae, 0xdd, 0x14, 0x7d, 0x8c, 0x2c, 0xba, 0xc8,
+	0xb2, 0xab, 0xb6, 0x70, 0x96, 0x7d, 0x82, 0xee, 0x8a, 0x99, 0xe1, 0x50, 0x22, 0x25, 0x23, 0xda,
+	0x99, 0x73, 0xce, 0x99, 0x3b, 0x73, 0x79, 0x8e, 0x2f, 0x05, 0x3b, 0x11, 0xf1, 0xda, 0x24, 0x74,
+	0x1d, 0x2f, 0xaa, 0x46, 0xa3, 0x80, 0xd0, 0x6a, 0x60, 0x87, 0xb6, 0x4b, 0x2b, 0x41, 0xe8, 0x47,
+	0x3e, 0xd2, 0xc7, 0x70, 0x85, 0xc3, 0xdb, 0x1b, 0x1d, 0xbf, 0xe3, 0x73, 0xb0, 0xca, 0xfe, 0x12,
+	0xbc, 0xed, 0x72, 0xc7, 0xf7, 0x3b, 0x3d, 0x52, 0xe5, 0x4f, 0xcd, 0xfe, 0x37, 0xd5, 0x76, 0x3f,
+	0xb4, 0x23, 0xc7, 0xf7, 0x04, 0x6e, 0xfe, 0xaa, 0x42, 0xe9, 0x91, 0xef, 0x51, 0xe2, 0xd1, 0x3e,
+	0x3d, 0xe5, 0x15, 0xd0, 0x21, 0x2c, 0x35, 0x7b, 0x7e, 0xeb, 0xa5, 0xa1, 0xec, 0x29, 0x37, 0x57,
+	0x0e, 0x76, 0x2a, 0xd9, 0x5a, 0x95, 0x1a, 0x83, 0x05, 0xdb, 0x12, 0x5c, 0x74, 0x0f, 0xf2, 0x64,
+	0xe0, 0xb4, 0x89, 0xd7, 0x22, 0xc6, 0x22, 0xd7, 0xed, 0x4d, 0xeb, 0x1e, 0xc7, 0x8c, 0x58, 0x9a,
+	0x28, 0xd0, 0xe7, 0x50, 0x18, 0xd8, 0x3d, 0xa7, 0x6d, 0x47, 0x7e, 0x68, 0xa8, 0x5c, 0xfe, 0xbf,
+	0x69, 0xf9, 0xb9, 0xa4, 0xc4, 0xfa, 0xb1, 0x06, 0xdd, 0x85, 0xe5, 0x01, 0x09, 0xa9, 0xe3, 0x7b,
+	0x86, 0xc6, 0xe5, 0xbb, 0x33, 0xe4, 0x82, 0x10, 0x8b, 0x25, 0x9f, 0xd5, 0xa6, 0x23, 0xaf, 0xd5,
+	0x0d, 0x7d, 0x6f, 0x64, 0x2c, 0x5d, 0x56, 0xbb, 0x21, 0x29, 0xb2, 0x76, 0xa2, 0x61, 0xb5, 0x23,
+	0xc7, 0x25, 0x7e, 0x3f, 0x32, 0x72, 0x97, 0xd5, 0x3e, 0x13, 0x04, 0x59, 0x3b, 0xe6, 0xa3, 0x5b,
+	0xa0, 0xd9, 0xcd, 0x96, 0x63, 0x2c, 0x73, 0xdd, 0x8d, 0x69, 0xdd, 0xc3, 0xda, 0xa3, 0x67, 0xb1,
+	0x88, 0x33, 0xcd, 0xdf, 0x14, 0x58, 0x99, 0x68, 0x3f, 0xba, 0x0e, 0x05, 0xd7, 0x1e, 0xe2, 0xe6,
+	0x28, 0x22, 0x94, 0xbf, 0x30, 0xd5, 0xca, 0xbb, 0xf6, 0xb0, 0xc6, 0x9e, 0xd1, 0x16, 0x2c, 0x33,
+	0xb0, 0x63, 0x53, 0xfe, 0x4e, 0x54, 0x2b, 0xe7, 0xda, 0xc3, 0x27, 0x36, 0x45, 0x1f, 0xc0, 0x3a,
+	0x03, 0x5e, 0x39, 0x91, 0x47, 0x28, 0x8d, 0xd5, 0x1a, 0xa7, 0x94, 0x5c, 0x7b, 0xf8, 0x42, 0xac,
+	0x8b, 0x4d, 0xf6, 0x61, 0x5d, 0xf2, 0x42, 0x12, 0x11, 0x8f, 0xb9, 0x87, 0xf7, 0x49, 0xb5, 0xf4,
+	0x18, 0xb0, 0xe4, 0xfa, 0xb1, 0x96, 0x57, 0x75, 0xcd, 0x5a, 0x65, 0xf7, 0xc3, 0x8e, 0x1f, 0xd9,
+	0xd8, 0xa5, 0xe6, 0x2f, 0x0a, 0xac, 0xa5, 0xdf, 0x3c, 0xda, 0x07, 0xc4, 0xea, 0xdb, 0x1d, 0x82,
+	0xbd, 0xbe, 0x8b, 0xb9, 0x85, 0xe4, 0xf1, 0xd9, 0x01, 0x1e, 0x76, 0x48, 0xbd, 0xef, 0xf2, 0x7b,
+	0x52, 0x74, 0x02, 0xba, 0x24, 0x4b, 0xf7, 0xc6, 0x16, 0xbb, 0x56, 0x11, 0xf6, 0xae, 0x48, 0x7b,
+	0x57, 0x8e, 0x62, 0x42, 0x2d, 0xff, 0xe6, 0xcf, 0xdd, 0x85, 0xd7, 0x7f, 0xed, 0x2a, 0xd6, 0x9a,
+	0xd8, 0x4f, 0x22, 0xe9, 0x8e, 0xa9, 0xe9, 0x8e, 0x99, 0xdf, 0x2b, 0x50, 0xca, 0xd8, 0x0c, 0x99,
+	0x50, 0x0c, 0xfa, 0x4d, 0xfc, 0x92, 0x8c, 0x30, 0x7f, 0x29, 0x86, 0xb2, 0xa7, 0xde, 0x2c, 0x58,
+	0x2b, 0x41, 0xbf, 0xf9, 0x05, 0x19, 0x9d, 0xb1, 0x25, 0x74, 0x17, 0xae, 0x0e, 0xfc, 0xc8, 0xf1,
+	0x3a, 0x38, 0xf0, 0x5f, 0x91, 0x10, 0x47, 0xdd, 0x90, 0xd0, 0xae, 0xdf, 0x6b, 0xf3, 0x93, 0x6a,
+	0x4f, 0x17, 0xac, 0x0d, 0x81, 0x9f, 0x32, 0xf8, 0x4c, 0xa2, 0xdf, 0x2a, 0x4a, 0xed, 0x1a, 0x6c,
+	0xe1, 0xd9, 0x5a, 0xf3, 0x5f, 0x05, 0x8a, 0x29, 0xd7, 0xa2, 0xaf, 0x61, 0xbd, 0x25, 0xe3, 0x8a,
+	0xa5, 0xe3, 0x59, 0x89, 0xb5, 0x83, 0x5b, 0xef, 0x71, 0x7c, 0x25, 0xc9, 0x79, 0xbc, 0x6c, 0xe9,
+	0xad, 0xcc, 0x8a, 0x39, 0x00, 0x3d, 0xcb, 0x42, 0x5b, 0x70, 0xe5, 0xd1, 0xf3, 0x7a, 0xe3, 0x71,
+	0xbd, 0xf1, 0x65, 0x03, 0x9f, 0x3f, 0xb6, 0x1a, 0xcf, 0x9e, 0xd7, 0xf1, 0x2d, 0x7d, 0x61, 0x36,
+	0x70, 0x5b, 0x57, 0x66, 0x03, 0x07, 0xfa, 0xe2, 0x6c, 0xe0, 0x50, 0x57, 0x8f, 0xb5, 0xbc, 0xa2,
+	0x2f, 0x5a, 0x2b, 0x76, 0x10, 0xc8, 0x4b, 0x99, 0xff, 0x28, 0xb0, 0xfa, 0xd4, 0xa6, 0x5d, 0xd2,
+	0x8e, 0xaf, 0xfe, 0x7f, 0x28, 0x71, 0x9f, 0xe0, 0xac, 0xdf, 0x8b, 0x7c, 0xf9, 0x44, 0x9a, 0xde,
+	0x84, 0xe2, 0x98, 0x37, 0xb6, 0xfe, 0x8a, 0x64, 0x31, 0xff, 0xef, 0xcf, 0x6a, 0x23, 0xf3, 0xc2,
+	0xd2, 0x74, 0x53, 0xd0, 0x01, 0x6c, 0x06, 0xa1, 0x1f, 0xf8, 0x94, 0x84, 0xb8, 0x4b, 0xec, 0x30,
+	0x6a, 0x12, 0x3b, 0xc2, 0x9e, 0x0c, 0xcc, 0x15, 0x09, 0x3e, 0x95, 0x58, 0x9d, 0xa2, 0x0a, 0x24,
+	0xcb, 0x98, 0x3a, 0x3d, 0x66, 0x7d, 0xa6, 0x10, 0xb1, 0x59, 0x97, 0x50, 0x43, 0x20, 0x75, 0x6a,
+	0x7e, 0x97, 0x87, 0xb5, 0xc9, 0xdb, 0x9e, 0x1f, 0xcc, 0x3e, 0xa3, 0x72, 0xc9, 0x19, 0x67, 0x34,
+	0x67, 0x71, 0xae, 0xe6, 0xa8, 0xd3, 0xcd, 0xb9, 0x07, 0xd7, 0xe5, 0x3f, 0x66, 0x3c, 0x23, 0xa5,
+	0xe2, 0xd6, 0x5b, 0x92, 0x72, 0x92, 0x49, 0xeb, 0x03, 0xb8, 0x31, 0xa5, 0x96, 0xb1, 0x1d, 0xb7,
+	0xc0, 0x48, 0xcb, 0x65, 0x38, 0xeb, 0x14, 0x7d, 0x08, 0x28, 0xa5, 0x17, 0x97, 0xc9, 0x89, 0xff,
+	0x37, 0x13, 0x2a, 0x71, 0x9f, 0x8f, 0x60, 0x2b, 0x19, 0x02, 0x38, 0x9d, 0xd2, 0x65, 0x9e, 0xd2,
+	0x8d, 0x04, 0x3e, 0x9d, 0x88, 0xeb, 0x13, 0xd8, 0x1b, 0xcb, 0x2e, 0x09, 0x6e, 0x9e, 0x05, 0xd7,
+	0xda, 0x49, 0x78, 0xe7, 0x33, 0xf2, 0x8b, 0x3e, 0x83, 0xed, 0x64, 0x10, 0x60, 0x97, 0x50, 0xca,
+	0xaf, 0x4b, 0x7a, 0xf6, 0x88, 0xdd, 0xb5, 0x20, 0x5a, 0x95, 0x30, 0x4e, 0x04, 0xe1, 0x88, 0xe1,
+	0x75, 0x8a, 0xee, 0xc0, 0xd5, 0xb1, 0x38, 0x08, 0x49, 0xcb, 0xa1, 0x71, 0x93, 0x80, 0x0b, 0x37,
+	0x12, 0xf4, 0x54, 0x82, 0xa2, 0x41, 0xf1, 0xf8, 0xc0, 0xb1, 0x8f, 0x98, 0x62, 0x45, 0x34, 0x28,
+	0x46, 0x4e, 0x05, 0x50, 0xa7, 0xe8, 0x13, 0x30, 0xb2, 0xec, 0x36, 0xe9, 0x45, 0x36, 0xd3, 0xac,
+	0x72, 0xcd, 0x66, 0x5a, 0x73, 0xc4, 0xd0, 0x3a, 0x8f, 0x9b, 0x14, 0x0e, 0xfc, 0x88, 0xd7, 0x28,
+	0x0a, 0x47, 0xc5, 0xcb, 0xe7, 0x7e, 0xc4, 0x0a, 0xdc, 0x86, 0xcd, 0x14, 0x2f, 0xd9, 0x7d, 0x8d,
+	0xb3, 0xd1, 0x04, 0x7b, 0x62, 0x6b, 0x36, 0xcb, 0x70, 0x48, 0x5a, 0x5d, 0xd2, 0x7a, 0x89, 0xa3,
+	0xa1, 0x51, 0xda, 0x53, 0x6e, 0xe6, 0xad, 0x22, 0x5b, 0xb6, 0xc4, 0xea, 0xd9, 0x10, 0x3d, 0x84,
+	0x9d, 0xcc, 0xd9, 0x33, 0x01, 0xd4, 0x79, 0x89, 0xed, 0xf4, 0x05, 0x52, 0x39, 0xbc, 0x0f, 0xd7,
+	0xa7, 0xb6, 0x98, 0xc8, 0xe3, 0xba, 0x30, 0x63, 0x66, 0x83, 0x24, 0x96, 0xcc, 0x5e, 0xe3, 0xb8,
+	0xa4, 0xa7, 0x25, 0x12, 0xaf, 0x48, 0x06, 0x27, 0x35, 0x32, 0x3f, 0x96, 0xb2, 0xe9, 0xc1, 0x79,
+	0x45, 0xf4, 0x9c, 0xc3, 0x2f, 0x32, 0xd3, 0xf3, 0x53, 0xed, 0xf5, 0x4f, 0xbb, 0x8a, 0xf9, 0xa3,
+	0x02, 0xa5, 0xcc, 0xe7, 0x06, 0x3a, 0x82, 0x62, 0xca, 0x5d, 0x86, 0xf2, 0xbe, 0x01, 0xa8, 0xf1,
+	0xe1, 0xb7, 0xea, 0x4e, 0x58, 0x0e, 0xdd, 0x87, 0x42, 0x62, 0x33, 0x63, 0x71, 0xbe, 0x1d, 0xc6,
+	0x0a, 0xf3, 0x77, 0x15, 0x8a, 0xa9, 0x0f, 0x19, 0xf6, 0xe9, 0x13, 0xb7, 0x75, 0xde, 0x03, 0x49,
+	0x3e, 0xbb, 0x51, 0xca, 0x90, 0xf3, 0x9e, 0x67, 0x35, 0x98, 0xf0, 0x29, 0x3a, 0x04, 0x8d, 0xb9,
+	0xce, 0x50, 0xe7, 0x13, 0x73, 0x32, 0x7a, 0x00, 0x30, 0xb6, 0xaa, 0xa1, 0xcd, 0x27, 0x2d, 0x0c,
+	0xa4, 0x83, 0x51, 0x1d, 0xd0, 0xb4, 0x1f, 0x8d, 0xe5, 0xf9, 0xf6, 0x59, 0x9f, 0x1a, 0x17, 0xe8,
+	0x18, 0xf4, 0xac, 0x39, 0x8d, 0xfc, 0x7c, 0xbb, 0x95, 0x32, 0xa3, 0xe4, 0x58, 0xcb, 0x2f, 0xe9,
+	0xb9, 0x63, 0x2d, 0x9f, 0xd3, 0x97, 0xad, 0x5c, 0xcb, 0x77, 0x5d, 0x27, 0xb2, 0x36, 0x9b, 0xa3,
+	0xc0, 0xa6, 0x14, 0x8b, 0x47, 0x1c, 0xbb, 0xdd, 0xdc, 0x07, 0x18, 0x7f, 0x5e, 0xa2, 0x1d, 0x80,
+	0x89, 0x3c, 0x2a, 0x3c, 0x8f, 0x85, 0x50, 0x66, 0xb1, 0x66, 0xfd, 0x7c, 0x51, 0x56, 0xde, 0x5c,
+	0x94, 0x95, 0xb7, 0x17, 0x65, 0xe5, 0xef, 0x8b, 0xb2, 0xf2, 0xc3, 0xbb, 0xf2, 0xc2, 0xdb, 0x77,
+	0xe5, 0x85, 0x3f, 0xde, 0x95, 0x17, 0xbe, 0xba, 0xd3, 0x71, 0xa2, 0x6e, 0xbf, 0x59, 0x69, 0xf9,
+	0x6e, 0xb5, 0x6d, 0xd3, 0x6e, 0x60, 0x8f, 0xaa, 0xe2, 0x6b, 0x84, 0x3d, 0x89, 0x5f, 0x1f, 0xd5,
+	0xec, 0x2f, 0x9a, 0x66, 0x8e, 0xaf, 0x1f, 0xfe, 0x37, 0x00, 0x88, 0x63, 0xfe, 0xbe, 0xec, 0x0c,
+	0x00, 0x00,
 }
 
 func (this *ConsensusParams) Equal(that interface{}) bool {
@@ -867,6 +1094,12 @@ func (this *BlockParams) Equal(that interface{}) bool {
 		return false
 	}
 	if this.MaxGas != that1.MaxGas {
+		return false
+	}
+	if this.MaxWitnessBytes != that1.MaxWitnessBytes {
+		return false
+	}
+	if this.WitnessRetention != that1.WitnessRetention {
 		return false
 	}
 	return true
@@ -982,9 +1215,6 @@ func (this *VersionParams) Equal(that interface{}) bool {
 	} else if this == nil {
 		return false
 	}
-	if this.AppVersion != that1.AppVersion {
-		return false
-	}
 	if this.ConsensusVersion != that1.ConsensusVersion {
 		return false
 	}
@@ -1022,6 +1252,89 @@ func (this *HashedParams) Equal(that interface{}) bool {
 		return false
 	}
 	if this.ProposerSilenceNs != that1.ProposerSilenceNs {
+		return false
+	}
+	return true
+}
+func (this *HashedParamsV2) Equal(that interface{}) bool {
+	if that == nil {
+		return this == nil
+	}
+
+	that1, ok := that.(*HashedParamsV2)
+	if !ok {
+		that2, ok := that.(HashedParamsV2)
+		if ok {
+			that1 = &that2
+		} else {
+			return false
+		}
+	}
+	if that1 == nil {
+		return this == nil
+	} else if this == nil {
+		return false
+	}
+	if this.ConsensusVersion != that1.ConsensusVersion {
+		return false
+	}
+	if this.BlockMaxBytes != that1.BlockMaxBytes {
+		return false
+	}
+	if this.BlockMaxGas != that1.BlockMaxGas {
+		return false
+	}
+	if this.EvidenceMaxAgeNumBlocks != that1.EvidenceMaxAgeNumBlocks {
+		return false
+	}
+	if this.EvidenceMaxAgeDurationNs != that1.EvidenceMaxAgeDurationNs {
+		return false
+	}
+	if this.EvidenceMaxBytes != that1.EvidenceMaxBytes {
+		return false
+	}
+	if len(this.ValidatorPubKeyTypes) != len(that1.ValidatorPubKeyTypes) {
+		return false
+	}
+	for i := range this.ValidatorPubKeyTypes {
+		if this.ValidatorPubKeyTypes[i] != that1.ValidatorPubKeyTypes[i] {
+			return false
+		}
+	}
+	if this.ValidatorVotingPowerThreshold != that1.ValidatorVotingPowerThreshold {
+		return false
+	}
+	if this.SynchronyMessageDelayNs != that1.SynchronyMessageDelayNs {
+		return false
+	}
+	if this.SynchronyPrecisionNs != that1.SynchronyPrecisionNs {
+		return false
+	}
+	if this.TimeoutProposeNs != that1.TimeoutProposeNs {
+		return false
+	}
+	if this.TimeoutProposeDeltaNs != that1.TimeoutProposeDeltaNs {
+		return false
+	}
+	if this.TimeoutVoteNs != that1.TimeoutVoteNs {
+		return false
+	}
+	if this.TimeoutVoteDeltaNs != that1.TimeoutVoteDeltaNs {
+		return false
+	}
+	if this.AbciRecheckTx != that1.AbciRecheckTx {
+		return false
+	}
+	if this.TimeoutProposerHeartbeatNs != that1.TimeoutProposerHeartbeatNs {
+		return false
+	}
+	if this.TimeoutProposerSilenceNs != that1.TimeoutProposerSilenceNs {
+		return false
+	}
+	if this.BlockMaxWitnessBytes != that1.BlockMaxWitnessBytes {
+		return false
+	}
+	if this.BlockWitnessRetention != that1.BlockWitnessRetention {
 		return false
 	}
 	return true
@@ -1297,6 +1610,16 @@ func (m *BlockParams) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	_ = i
 	var l int
 	_ = l
+	if m.WitnessRetention != 0 {
+		i = encodeVarintParams(dAtA, i, uint64(m.WitnessRetention))
+		i--
+		dAtA[i] = 0x28
+	}
+	if m.MaxWitnessBytes != 0 {
+		i = encodeVarintParams(dAtA, i, uint64(m.MaxWitnessBytes))
+		i--
+		dAtA[i] = 0x20
+	}
 	if m.MaxGas != 0 {
 		i = encodeVarintParams(dAtA, i, uint64(m.MaxGas))
 		i--
@@ -1441,11 +1764,6 @@ func (m *VersionParams) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 		i--
 		dAtA[i] = 0x10
 	}
-	if m.AppVersion != 0 {
-		i = encodeVarintParams(dAtA, i, uint64(m.AppVersion))
-		i--
-		dAtA[i] = 0x8
-	}
 	return len(dAtA) - i, nil
 }
 
@@ -1494,6 +1812,144 @@ func (m *HashedParams) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	}
 	if m.BlockMaxBytes != 0 {
 		i = encodeVarintParams(dAtA, i, uint64(m.BlockMaxBytes))
+		i--
+		dAtA[i] = 0x8
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *HashedParamsV2) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *HashedParamsV2) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *HashedParamsV2) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	if m == nil {
+		return 0, nil
+	}
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.BlockWitnessRetention != 0 {
+		i = encodeVarintParams(dAtA, i, uint64(m.BlockWitnessRetention))
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0x98
+	}
+	if m.BlockMaxWitnessBytes != 0 {
+		i = encodeVarintParams(dAtA, i, uint64(m.BlockMaxWitnessBytes))
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0x90
+	}
+	if m.TimeoutProposerSilenceNs != 0 {
+		i = encodeVarintParams(dAtA, i, uint64(m.TimeoutProposerSilenceNs))
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0x88
+	}
+	if m.TimeoutProposerHeartbeatNs != 0 {
+		i = encodeVarintParams(dAtA, i, uint64(m.TimeoutProposerHeartbeatNs))
+		i--
+		dAtA[i] = 0x1
+		i--
+		dAtA[i] = 0x80
+	}
+	if m.AbciRecheckTx {
+		i--
+		if m.AbciRecheckTx {
+			dAtA[i] = 1
+		} else {
+			dAtA[i] = 0
+		}
+		i--
+		dAtA[i] = 0x78
+	}
+	if m.TimeoutVoteDeltaNs != 0 {
+		i = encodeVarintParams(dAtA, i, uint64(m.TimeoutVoteDeltaNs))
+		i--
+		dAtA[i] = 0x70
+	}
+	if m.TimeoutVoteNs != 0 {
+		i = encodeVarintParams(dAtA, i, uint64(m.TimeoutVoteNs))
+		i--
+		dAtA[i] = 0x68
+	}
+	if m.TimeoutProposeDeltaNs != 0 {
+		i = encodeVarintParams(dAtA, i, uint64(m.TimeoutProposeDeltaNs))
+		i--
+		dAtA[i] = 0x60
+	}
+	if m.TimeoutProposeNs != 0 {
+		i = encodeVarintParams(dAtA, i, uint64(m.TimeoutProposeNs))
+		i--
+		dAtA[i] = 0x58
+	}
+	if m.SynchronyPrecisionNs != 0 {
+		i = encodeVarintParams(dAtA, i, uint64(m.SynchronyPrecisionNs))
+		i--
+		dAtA[i] = 0x50
+	}
+	if m.SynchronyMessageDelayNs != 0 {
+		i = encodeVarintParams(dAtA, i, uint64(m.SynchronyMessageDelayNs))
+		i--
+		dAtA[i] = 0x48
+	}
+	if m.ValidatorVotingPowerThreshold != 0 {
+		i = encodeVarintParams(dAtA, i, uint64(m.ValidatorVotingPowerThreshold))
+		i--
+		dAtA[i] = 0x40
+	}
+	if len(m.ValidatorPubKeyTypes) > 0 {
+		for iNdEx := len(m.ValidatorPubKeyTypes) - 1; iNdEx >= 0; iNdEx-- {
+			i -= len(m.ValidatorPubKeyTypes[iNdEx])
+			copy(dAtA[i:], m.ValidatorPubKeyTypes[iNdEx])
+			i = encodeVarintParams(dAtA, i, uint64(len(m.ValidatorPubKeyTypes[iNdEx])))
+			i--
+			dAtA[i] = 0x3a
+		}
+	}
+	if m.EvidenceMaxBytes != 0 {
+		i = encodeVarintParams(dAtA, i, uint64(m.EvidenceMaxBytes))
+		i--
+		dAtA[i] = 0x30
+	}
+	if m.EvidenceMaxAgeDurationNs != 0 {
+		i = encodeVarintParams(dAtA, i, uint64(m.EvidenceMaxAgeDurationNs))
+		i--
+		dAtA[i] = 0x28
+	}
+	if m.EvidenceMaxAgeNumBlocks != 0 {
+		i = encodeVarintParams(dAtA, i, uint64(m.EvidenceMaxAgeNumBlocks))
+		i--
+		dAtA[i] = 0x20
+	}
+	if m.BlockMaxGas != 0 {
+		i = encodeVarintParams(dAtA, i, uint64(m.BlockMaxGas))
+		i--
+		dAtA[i] = 0x18
+	}
+	if m.BlockMaxBytes != 0 {
+		i = encodeVarintParams(dAtA, i, uint64(m.BlockMaxBytes))
+		i--
+		dAtA[i] = 0x10
+	}
+	if m.ConsensusVersion != 0 {
+		i = encodeVarintParams(dAtA, i, uint64(m.ConsensusVersion))
 		i--
 		dAtA[i] = 0x8
 	}
@@ -1728,6 +2184,12 @@ func (m *BlockParams) Size() (n int) {
 	if m.MaxGas != 0 {
 		n += 1 + sovParams(uint64(m.MaxGas))
 	}
+	if m.MaxWitnessBytes != 0 {
+		n += 1 + sovParams(uint64(m.MaxWitnessBytes))
+	}
+	if m.WitnessRetention != 0 {
+		n += 1 + sovParams(uint64(m.WitnessRetention))
+	}
 	return n
 }
 
@@ -1781,9 +2243,6 @@ func (m *VersionParams) Size() (n int) {
 	}
 	var l int
 	_ = l
-	if m.AppVersion != 0 {
-		n += 1 + sovParams(uint64(m.AppVersion))
-	}
 	if m.ConsensusVersion != 0 {
 		n += 1 + sovParams(uint64(m.ConsensusVersion))
 	}
@@ -1810,6 +2269,75 @@ func (m *HashedParams) Size() (n int) {
 	}
 	if m.ProposerSilenceNs != 0 {
 		n += 1 + sovParams(uint64(m.ProposerSilenceNs))
+	}
+	return n
+}
+
+func (m *HashedParamsV2) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	if m.ConsensusVersion != 0 {
+		n += 1 + sovParams(uint64(m.ConsensusVersion))
+	}
+	if m.BlockMaxBytes != 0 {
+		n += 1 + sovParams(uint64(m.BlockMaxBytes))
+	}
+	if m.BlockMaxGas != 0 {
+		n += 1 + sovParams(uint64(m.BlockMaxGas))
+	}
+	if m.EvidenceMaxAgeNumBlocks != 0 {
+		n += 1 + sovParams(uint64(m.EvidenceMaxAgeNumBlocks))
+	}
+	if m.EvidenceMaxAgeDurationNs != 0 {
+		n += 1 + sovParams(uint64(m.EvidenceMaxAgeDurationNs))
+	}
+	if m.EvidenceMaxBytes != 0 {
+		n += 1 + sovParams(uint64(m.EvidenceMaxBytes))
+	}
+	if len(m.ValidatorPubKeyTypes) > 0 {
+		for _, s := range m.ValidatorPubKeyTypes {
+			l = len(s)
+			n += 1 + l + sovParams(uint64(l))
+		}
+	}
+	if m.ValidatorVotingPowerThreshold != 0 {
+		n += 1 + sovParams(uint64(m.ValidatorVotingPowerThreshold))
+	}
+	if m.SynchronyMessageDelayNs != 0 {
+		n += 1 + sovParams(uint64(m.SynchronyMessageDelayNs))
+	}
+	if m.SynchronyPrecisionNs != 0 {
+		n += 1 + sovParams(uint64(m.SynchronyPrecisionNs))
+	}
+	if m.TimeoutProposeNs != 0 {
+		n += 1 + sovParams(uint64(m.TimeoutProposeNs))
+	}
+	if m.TimeoutProposeDeltaNs != 0 {
+		n += 1 + sovParams(uint64(m.TimeoutProposeDeltaNs))
+	}
+	if m.TimeoutVoteNs != 0 {
+		n += 1 + sovParams(uint64(m.TimeoutVoteNs))
+	}
+	if m.TimeoutVoteDeltaNs != 0 {
+		n += 1 + sovParams(uint64(m.TimeoutVoteDeltaNs))
+	}
+	if m.AbciRecheckTx {
+		n += 2
+	}
+	if m.TimeoutProposerHeartbeatNs != 0 {
+		n += 2 + sovParams(uint64(m.TimeoutProposerHeartbeatNs))
+	}
+	if m.TimeoutProposerSilenceNs != 0 {
+		n += 2 + sovParams(uint64(m.TimeoutProposerSilenceNs))
+	}
+	if m.BlockMaxWitnessBytes != 0 {
+		n += 2 + sovParams(uint64(m.BlockMaxWitnessBytes))
+	}
+	if m.BlockWitnessRetention != 0 {
+		n += 2 + sovParams(uint64(m.BlockWitnessRetention))
 	}
 	return n
 }
@@ -2251,6 +2779,44 @@ func (m *BlockParams) Unmarshal(dAtA []byte) error {
 					break
 				}
 			}
+		case 4:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field MaxWitnessBytes", wireType)
+			}
+			m.MaxWitnessBytes = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowParams
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.MaxWitnessBytes |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 5:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field WitnessRetention", wireType)
+			}
+			m.WitnessRetention = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowParams
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.WitnessRetention |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
 		default:
 			iNdEx = preIndex
 			skippy, err := skipParams(dAtA[iNdEx:])
@@ -2524,25 +3090,6 @@ func (m *VersionParams) Unmarshal(dAtA []byte) error {
 			return fmt.Errorf("proto: VersionParams: illegal tag %d (wire type %d)", fieldNum, wire)
 		}
 		switch fieldNum {
-		case 1:
-			if wireType != 0 {
-				return fmt.Errorf("proto: wrong wireType = %d for field AppVersion", wireType)
-			}
-			m.AppVersion = 0
-			for shift := uint(0); ; shift += 7 {
-				if shift >= 64 {
-					return ErrIntOverflowParams
-				}
-				if iNdEx >= l {
-					return io.ErrUnexpectedEOF
-				}
-				b := dAtA[iNdEx]
-				iNdEx++
-				m.AppVersion |= uint64(b&0x7F) << shift
-				if b < 0x80 {
-					break
-				}
-			}
 		case 2:
 			if wireType != 0 {
 				return fmt.Errorf("proto: wrong wireType = %d for field ConsensusVersion", wireType)
@@ -2703,6 +3250,431 @@ func (m *HashedParams) Unmarshal(dAtA []byte) error {
 				b := dAtA[iNdEx]
 				iNdEx++
 				m.ProposerSilenceNs |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		default:
+			iNdEx = preIndex
+			skippy, err := skipParams(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthParams
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *HashedParamsV2) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowParams
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: HashedParamsV2: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: HashedParamsV2: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ConsensusVersion", wireType)
+			}
+			m.ConsensusVersion = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowParams
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.ConsensusVersion |= int32(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 2:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field BlockMaxBytes", wireType)
+			}
+			m.BlockMaxBytes = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowParams
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.BlockMaxBytes |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 3:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field BlockMaxGas", wireType)
+			}
+			m.BlockMaxGas = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowParams
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.BlockMaxGas |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 4:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field EvidenceMaxAgeNumBlocks", wireType)
+			}
+			m.EvidenceMaxAgeNumBlocks = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowParams
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.EvidenceMaxAgeNumBlocks |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 5:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field EvidenceMaxAgeDurationNs", wireType)
+			}
+			m.EvidenceMaxAgeDurationNs = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowParams
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.EvidenceMaxAgeDurationNs |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 6:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field EvidenceMaxBytes", wireType)
+			}
+			m.EvidenceMaxBytes = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowParams
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.EvidenceMaxBytes |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 7:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ValidatorPubKeyTypes", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowParams
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthParams
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthParams
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.ValidatorPubKeyTypes = append(m.ValidatorPubKeyTypes, string(dAtA[iNdEx:postIndex]))
+			iNdEx = postIndex
+		case 8:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field ValidatorVotingPowerThreshold", wireType)
+			}
+			m.ValidatorVotingPowerThreshold = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowParams
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.ValidatorVotingPowerThreshold |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 9:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field SynchronyMessageDelayNs", wireType)
+			}
+			m.SynchronyMessageDelayNs = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowParams
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.SynchronyMessageDelayNs |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 10:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field SynchronyPrecisionNs", wireType)
+			}
+			m.SynchronyPrecisionNs = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowParams
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.SynchronyPrecisionNs |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 11:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field TimeoutProposeNs", wireType)
+			}
+			m.TimeoutProposeNs = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowParams
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.TimeoutProposeNs |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 12:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field TimeoutProposeDeltaNs", wireType)
+			}
+			m.TimeoutProposeDeltaNs = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowParams
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.TimeoutProposeDeltaNs |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 13:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field TimeoutVoteNs", wireType)
+			}
+			m.TimeoutVoteNs = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowParams
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.TimeoutVoteNs |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 14:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field TimeoutVoteDeltaNs", wireType)
+			}
+			m.TimeoutVoteDeltaNs = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowParams
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.TimeoutVoteDeltaNs |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 15:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field AbciRecheckTx", wireType)
+			}
+			var v int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowParams
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				v |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			m.AbciRecheckTx = bool(v != 0)
+		case 16:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field TimeoutProposerHeartbeatNs", wireType)
+			}
+			m.TimeoutProposerHeartbeatNs = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowParams
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.TimeoutProposerHeartbeatNs |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 17:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field TimeoutProposerSilenceNs", wireType)
+			}
+			m.TimeoutProposerSilenceNs = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowParams
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.TimeoutProposerSilenceNs |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 18:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field BlockMaxWitnessBytes", wireType)
+			}
+			m.BlockMaxWitnessBytes = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowParams
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.BlockMaxWitnessBytes |= int64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 19:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field BlockWitnessRetention", wireType)
+			}
+			m.BlockWitnessRetention = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowParams
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.BlockWitnessRetention |= int64(b&0x7F) << shift
 				if b < 0x80 {
 					break
 				}

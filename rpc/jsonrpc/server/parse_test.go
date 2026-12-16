@@ -8,8 +8,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/dashpay/tenderdash/libs/bytes"
+	rpctypes "github.com/dashpay/tenderdash/rpc/jsonrpc/types"
 )
 
 func TestParseJSONMap(t *testing.T) {
@@ -328,5 +330,123 @@ func TestParseURI(t *testing.T) {
 				}
 			})
 		}
+	})
+}
+
+func TestRPCFuncMinPositionalArgs(t *testing.T) {
+	type txArgs struct {
+		Tx      []byte `json:"tx"`
+		Witness []byte `json:"witness,omitempty"`
+	}
+
+	echo := func(_ context.Context, arg *txArgs) (*txArgs, error) {
+		return arg, nil
+	}
+
+	t.Run("opted-in accepts min to max positional args and named params", func(t *testing.T) {
+		rf := NewRPCFunc(echo).MinPositionalArgs(1)
+
+		validCases := []struct {
+			name string
+			raw  string
+			want *txArgs
+		}{
+			{
+				name: "one positional arg",
+				raw:  `["dHg="]`,
+				want: &txArgs{Tx: []byte("tx")},
+			},
+			{
+				name: "two positional args",
+				raw:  `["dHg=","d2l0"]`,
+				want: &txArgs{Tx: []byte("tx"), Witness: []byte("wit")},
+			},
+			{
+				name: "two positional args with null witness",
+				raw:  `["dHg=",null]`,
+				want: &txArgs{Tx: []byte("tx")},
+			},
+			{
+				name: "named tx only",
+				raw:  `{"tx":"dHg="}`,
+				want: &txArgs{Tx: []byte("tx")},
+			},
+			{
+				name: "named tx and witness",
+				raw:  `{"tx":"dHg=","witness":"d2l0"}`,
+				want: &txArgs{Tx: []byte("tx"), Witness: []byte("wit")},
+			},
+		}
+
+		for _, tc := range validCases {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := rf.Call(t.Context(), json.RawMessage(tc.raw))
+				require.NoError(t, err)
+				assert.Equal(t, tc.want, got)
+			})
+		}
+
+		invalidCases := []struct {
+			name     string
+			raw      string
+			wantData string
+		}{
+			{name: "zero positional args", raw: `[]`, wantData: "got 0 arguments, want 1 to 2"},
+			{name: "three positional args", raw: `["dHg=","d2l0","ZXh0cmE="]`, wantData: "got 3 arguments, want 1 to 2"},
+		}
+
+		for _, tc := range invalidCases {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := rf.Call(t.Context(), json.RawMessage(tc.raw))
+				require.Error(t, err)
+				assert.Nil(t, got)
+
+				var rpcErr *rpctypes.RPCError
+				require.ErrorAs(t, err, &rpcErr)
+				assert.Equal(t, int(rpctypes.CodeInvalidParams), rpcErr.Code)
+				assert.Equal(t, tc.wantData, rpcErr.Data)
+			})
+		}
+	})
+
+	t.Run("default requires exact positional arity", func(t *testing.T) {
+		rf := NewRPCFunc(echo)
+
+		for _, tc := range []struct {
+			name     string
+			raw      string
+			wantData string
+		}{
+			{name: "zero positional args", raw: `[]`, wantData: "got 0 arguments, want 2"},
+			{name: "one positional arg", raw: `["dHg="]`, wantData: "got 1 arguments, want 2"},
+			{name: "three positional args", raw: `["dHg=","d2l0","ZXh0cmE="]`, wantData: "got 3 arguments, want 2"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				got, err := rf.Call(t.Context(), json.RawMessage(tc.raw))
+				require.Error(t, err)
+				assert.Nil(t, got)
+
+				var rpcErr *rpctypes.RPCError
+				require.ErrorAs(t, err, &rpcErr)
+				assert.Equal(t, int(rpctypes.CodeInvalidParams), rpcErr.Code)
+				assert.Equal(t, tc.wantData, rpcErr.Data)
+			})
+		}
+
+		got, err := rf.Call(t.Context(), json.RawMessage(`["dHg=","d2l0"]`))
+		require.NoError(t, err)
+		assert.Equal(t, &txArgs{Tx: []byte("tx"), Witness: []byte("wit")}, got)
+	})
+
+	t.Run("panics on out-of-range minimum", func(t *testing.T) {
+		assert.Panics(t, func() {
+			NewRPCFunc(echo).MinPositionalArgs(-1)
+		})
+		assert.Panics(t, func() {
+			NewRPCFunc(echo).MinPositionalArgs(3)
+		})
+		assert.Panics(t, func() {
+			NewRPCFunc(func(context.Context) error { return nil }).MinPositionalArgs(1)
+		})
 	})
 }

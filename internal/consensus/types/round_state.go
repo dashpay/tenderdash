@@ -87,6 +87,12 @@ type RoundState struct {
 	LockedBlockParts    *types.PartSet  `json:"locked_block_parts"`
 	Commit              *types.Commit   `json:"commit"`
 
+	// The sidecars of ProposalBlock, LockedBlock and ValidBlock. Each follows
+	// the block parts of its slot and is nil while the block has none known.
+	ProposalWitness *BlockWitness `json:"proposal_witness,omitempty"`
+	LockedWitness   *BlockWitness `json:"locked_witness,omitempty"`
+	ValidWitness    *BlockWitness `json:"valid_witness,omitempty"`
+
 	// The variables below starting with "Valid..." derive their name from
 	// the algorithm presented in this paper:
 	// [The latest gossip on BFT consensus](https://arxiv.org/abs/1807.04938).
@@ -209,6 +215,23 @@ func (rs *RoundState) BlockID() types.BlockID {
 	}
 
 	return rs.ProposalBlock.BlockID(rs.ProposalBlockParts)
+}
+
+// ProposalBlockHasID reports whether blockID is the complete BlockID of the proposal
+// block under its part set: hash, part set header and state ID. An empty slot matches
+// no BlockID, not even the zero one.
+func (rs *RoundState) ProposalBlockHasID(blockID types.BlockID) bool {
+	return rs.ProposalBlock.IsIdentifiedBy(rs.ProposalBlockParts, blockID)
+}
+
+// LockedBlockHasID is ProposalBlockHasID for the locked block.
+func (rs *RoundState) LockedBlockHasID(blockID types.BlockID) bool {
+	return rs.LockedBlock.IsIdentifiedBy(rs.LockedBlockParts, blockID)
+}
+
+// ValidBlockHasID is ProposalBlockHasID for the valid block.
+func (rs *RoundState) ValidBlockHasID(blockID types.BlockID) bool {
+	return rs.ValidBlock.IsIdentifiedBy(rs.ValidBlockParts, blockID)
 }
 
 // CompleteProposalEvent returns information about a proposed block as an event.

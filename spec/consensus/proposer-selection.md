@@ -47,13 +47,15 @@ strategy by `ConsensusParams.Version.ConsensusVersion`:
 | `ConsensusVersion` | Strategy | File |
 | --- | --- | --- |
 | 0 (default) | **Height-based**: the index advances once per height; the round offset is derived without being persisted | `height_proposer.go` (`heightProposerSelector`) |
-| 1, 2 | **Height-and-round-based**: the index advances once per height and once per round. Version 2 keeps this strategy and adds [proposer liveness](./consensus-proposer-liveness.md) | `height_round_proposer.go` (`heightRoundProposerSelector`) |
+| 1, 2, 3 | **Height-and-round-based**: the index advances once per height and once per round. Version 2 keeps this strategy and adds [proposer liveness](./consensus-proposer-liveness.md); version 3 keeps both | `height_round_proposer.go` (`heightRoundProposerSelector`) |
 
 Changing the version is a consensus-parameter update and takes effect at the
 next height ([Validator-set and parameter changes](./consensus-alternative-flows.md#validator-set-and-parameter-changes)).
 Parameter validation rejects a version above `types.MaxConsensusVersion`, the
 highest one the binary implements, so nodes must run a Tenderdash that
-implements a version before the application switches to it.
+implements a version before the application switches to it. Version 3 is not
+released yet: `types.MaxConsensusVersion` is 2. An update never lowers the
+version.
 
 ## When the index is computed
 

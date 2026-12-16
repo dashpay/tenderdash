@@ -93,8 +93,9 @@ const (
 	// The second term is the fetch pipeline's footprint rather than the
 	// backlog's, and it is not the only one of its kind: the block sync
 	// channel's receive queue is sized from a RecvBufferCapacity of 1024, which
-	// the default priority queue splits into buffers holding about 1,024
-	// messages. That is outside what these limits cover.
+	// the default priority queue uses to size its buffers and message limit.
+	// The scheduler also limits queued message bytes. These limits do not
+	// include the receive queue.
 	maxOutstandingHeights = 64
 
 	// maxConsecutiveFailures is how many block requests in a row a peer may fail
@@ -1009,11 +1010,11 @@ func BlockResponseFromProto(resp *bcproto.BlockResponse, peerID types.NodeID) (*
 	}, nil
 }
 
-// decodeBlock decodes a serialized tendermint.types.Block.
+// decodeBlock decodes a serialized tendermint.types.Block received from a peer.
 func decodeBlock(blockBytes []byte) (*types.Block, error) {
 	pbb := new(tmproto.Block)
 	if err := proto.Unmarshal(blockBytes, pbb); err != nil {
 		return nil, fmt.Errorf("cannot decode block: %w", err)
 	}
-	return types.BlockFromProto(pbb)
+	return types.ReceivedBlockFromProto(pbb)
 }

@@ -32,6 +32,7 @@ func (env *Environment) Status(ctx context.Context) (*coretypes.ResultStatus, er
 		latestBlockHash     tmbytes.HexBytes
 		latestAppHash       tmbytes.HexBytes
 		latestBlockTimeNano int64
+		latestAppVersion    uint64
 
 		latestHeight = env.BlockStore.Height()
 	)
@@ -41,6 +42,7 @@ func (env *Environment) Status(ctx context.Context) (*coretypes.ResultStatus, er
 			latestBlockHash = latestBlockMeta.BlockID.Hash
 			latestAppHash = latestBlockMeta.Header.AppHash
 			latestBlockTimeNano = latestBlockMeta.Header.Time.UnixNano()
+			latestAppVersion = latestBlockMeta.Header.Version.App
 		}
 	}
 
@@ -65,6 +67,7 @@ func (env *Environment) Status(ctx context.Context) (*coretypes.ResultStatus, er
 			LatestAppHash:       latestAppHash,
 			LatestBlockHeight:   latestHeight,
 			LatestBlockTime:     time.Unix(0, latestBlockTimeNano),
+			LatestAppVersion:    latestAppVersion,
 			EarliestBlockHash:   earliestBlockHash,
 			EarliestAppHash:     earliestAppHash,
 			EarliestBlockHeight: earliestBlockHeight,

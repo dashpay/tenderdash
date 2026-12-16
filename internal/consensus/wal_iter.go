@@ -155,6 +155,8 @@ func walMsgHeight(msg WALMessage) (int64, int32, error) {
 			return msg.Proposal.Height, msg.Proposal.Round, nil
 		case *BlockPartMessage:
 			return msg.Height, msg.Round, nil
+		case *WitnessPartMessage:
+			return msg.Height, msg.Round, nil
 		case *VoteMessage:
 			return msg.Vote.Height, msg.Vote.Round, nil
 		case *CommitMessage:

@@ -144,9 +144,11 @@ func (o *RouterOptions) Validate() error {
 //
 // Messages on channels with DropOnFullPeerQueue are dropped when a peer queue
 // is full, so one slow peer cannot stall them for other peers. Other outbound
-// sends block.
-// Inbound sends block unless the channel specifies an enqueue timeout.
-// Queues may also prioritize and drop messages.
+// sends wait for room in the peer queue, and inbound sends for room in the
+// channel queue unless the channel specifies an enqueue timeout. The fifo
+// queue has room only while its consumer keeps up. The priority queue keeps
+// taking messages while its consumer is busy; past its bounds, a peer queue
+// drops them by priority and a channel queue makes the sender wait.
 type Router struct {
 	*service.BaseService
 	logger log.Logger
@@ -166,7 +168,7 @@ type Router struct {
 	peerQueues map[types.NodeID]queue // outbound messages per peer for all channels
 	// the channels that the peer queue has open
 	peerChannels     map[types.NodeID]ChannelIDSet
-	queueFactory     func(size int) queue
+	queueFactory     func(size int, overflow queueOverflow) queue
 	nodeInfoProducer func() *types.NodeInfo
 	deliveryMtx      sync.Mutex
 	deliveries       map[types.NodeID]*deliverySet
@@ -234,17 +236,18 @@ func NewRouter(
 // createQueueFactory creates a queue factory function based on the queue type
 //
 // Caller should hold the r.channelMtx RLock.
-func (r *Router) createQueueFactory(ctx context.Context) (func(size int) queue, error) {
+func (r *Router) createQueueFactory(ctx context.Context) (func(size int, overflow queueOverflow) queue, error) {
 	switch r.options.QueueType {
 	case queueTypeFifo:
-		return newFIFOQueue, nil
+		return func(size int, _ queueOverflow) queue { return newFIFOQueue(size) }, nil
 
 	case queueTypePriority:
-		return func(size int) queue {
+		return func(size int, overflow queueOverflow) queue {
+			maxLen := size * priorityQueueCapacityMultiplier
 			if size%2 != 0 {
 				size++
 			}
-			q := newPQScheduler(r.logger, r.metrics, r.lc, r.chDescs, uint(size)/2, uint(size)/2, defaultCapacity)
+			q := newPQScheduler(r.metrics, r.lc, r.channelPriority, uint(size)/2, uint(size)/2, defaultCapacity, maxLen, overflow)
 			q.start(ctx)
 			return q
 		}, nil
@@ -252,6 +255,15 @@ func (r *Router) createQueueFactory(ctx context.Context) (func(size int) queue, 
 	default:
 		return nil, fmt.Errorf("cannot construct queue of type %q", r.options.QueueType)
 	}
+}
+
+func (r *Router) channelPriority(chID ChannelID) uint {
+	r.channelMtx.RLock()
+	defer r.channelMtx.RUnlock()
+	if desc := r.chDescs[chID]; desc != nil {
+		return uint(desc.Priority)
+	}
+	return 0
 }
 
 // ChannelCreator allows routers to construct their own channels,
@@ -287,7 +299,7 @@ func (r *Router) OpenChannel(ctx context.Context, chDesc *ChannelDescriptor) (Ch
 	}
 	r.chDescs[id] = chDesc
 
-	queue := r.queueFactory(chDesc.RecvBufferCapacity)
+	queue := r.queueFactory(chDesc.RecvBufferCapacity, overflowWait)
 	outCh := make(chan Envelope, chDesc.RecvBufferCapacity)
 	errCh := make(chan PeerError, chDesc.RecvBufferCapacity)
 	channel := NewChannel(chDesc.ID, chDesc.Name, queue.dequeue(), outCh, errCh)
@@ -690,7 +702,7 @@ func (r *Router) getOrMakeQueue(peerID types.NodeID, channels ChannelIDSet) queu
 	}
 
 	r.channelMtx.RLock()
-	peerQueue := r.queueFactory(queueBufferDefault)
+	peerQueue := r.queueFactory(queueBufferDefault, overflowDrop)
 	r.channelMtx.RUnlock()
 
 	r.peerQueues[peerID] = peerQueue

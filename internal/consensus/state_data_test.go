@@ -149,6 +149,64 @@ func TestIsValidForPrevote(t *testing.T) {
 	}
 }
 
+// TestIsValidForPrevoteExemptsOnlyTheValidBlockFromTimeliness pins which proposal
+// skips the timeliness check: the valid block itself, found timely in an earlier
+// round. A block sharing its header hash but not its bytes is another block and
+// must be timely on its own.
+func TestIsValidForPrevoteExemptsOnlyTheValidBlockFromTimeliness(t *testing.T) {
+	proposed := time.Now().Add(-time.Hour)
+	header := *factory.MakeHeader(t, &types.Header{Height: 10, CoreChainLockedHeight: 1, Time: proposed})
+	valid := &types.Block{Header: header, LastCommit: &types.Commit{}}
+	validParts, err := valid.MakePartSet(types.BlockPartSizeBytes)
+	require.NoError(t, err)
+
+	twinHeader := header
+	twinHeader.CoreChainLockedHeight = 2
+	twin := &types.Block{Header: twinHeader, LastCommit: &types.Commit{},
+		CoreChainLock: &types.CoreChainLock{CoreBlockHeight: 2, CoreBlockHash: make([]byte, 32), Signature: make([]byte, 96)}}
+	twinParts, err := twin.MakePartSet(types.BlockPartSizeBytes)
+	require.NoError(t, err)
+	require.Equal(t, valid.Hash(), twin.Hash(), "the header hash does not cover CoreChainLockedHeight")
+
+	for name, tc := range map[string]struct {
+		validBlock    *types.Block
+		validParts    *types.PartSet
+		proposal      *types.Block
+		proposalParts *types.PartSet
+		wantErr       error
+	}{
+		"the valid block":                 {validBlock: valid, validParts: validParts, proposal: valid, proposalParts: validParts},
+		"a block sharing its header hash": {validBlock: valid, validParts: validParts, proposal: twin, proposalParts: twinParts, wantErr: errPrevoteProposalNotTimely},
+		"no valid block":                  {proposal: valid, proposalParts: validParts, wantErr: errPrevoteProposalNotTimely},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stateData := StateData{
+				state: sm.State{InitialHeight: 1, LastCoreChainLockedBlockHeight: 1},
+				RoundState: cstypes.RoundState{
+					Height:              10,
+					Round:               1,
+					ProposalBlock:       tc.proposal,
+					ProposalBlockParts:  tc.proposalParts,
+					Proposal:            &types.Proposal{Height: 10, Round: 1, POLRound: 0, Timestamp: proposed},
+					ProposalReceiveTime: time.Now(),
+					ValidRound:          0,
+					ValidBlock:          tc.validBlock,
+					ValidBlockParts:     tc.validParts,
+					LockedRound:         -1,
+				},
+			}
+
+			err := stateData.isValidForPrevote()
+
+			if tc.wantErr == nil {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorIs(t, err, tc.wantErr)
+		})
+	}
+}
+
 // newReadyToApplyCommitStateData wraps the round state readyToApplyCommit reads in the
 // minimal StateData it needs to run.
 func newReadyToApplyCommitStateData(chainID string, rs cstypes.RoundState) StateData {
@@ -578,7 +636,7 @@ func TestRetargetToNeverLeavesABlockOverAnEmptyPartSet(t *testing.T) {
 		ProposalBlock:      block,
 		ProposalBlockParts: types.NewPartSetFromHeader(elsewhere.PartSetHeader),
 	})
-	require.True(t, stateData.ProposalBlock.HashesTo(blockID.Hash))
+	require.True(t, stateData.ProposalBlock.IsIdentifiedBy(parts, blockID))
 	require.False(t, stateData.ProposalBlockParts.HasHeader(blockID.PartSetHeader))
 
 	stateData.retargetTo(blockID, retargetOnParkCommit)
@@ -651,7 +709,7 @@ func TestRetargetToDropsABlockThatDisagreesWithTheKeptPartSet(t *testing.T) {
 	targetParts, err := target.MakePartSet(types.BlockPartSizeBytes)
 	require.NoError(t, err)
 	targetID := target.BlockID(targetParts)
-	require.False(t, held.HashesTo(targetID.Hash))
+	require.False(t, held.IsIdentifiedBy(nil, targetID))
 
 	// Collecting the target's parts while holding some other block.
 	stateData := newReadyToApplyCommitStateData("kept-part-set", cstypes.RoundState{
@@ -700,6 +758,77 @@ func TestCommitForALockedBlockStillDropsAStaleProposal(t *testing.T) {
 		"a proposal naming another block must not survive the round being repointed")
 	assert.True(t, stateData.ProposalReceiveTime.IsZero(),
 		"the receive time goes with the proposal it measures")
+}
+
+// TestCommitReusesTheLockedBlockOnlyForItsCompleteBlockID pins when a commit is
+// served from the locked block. The header hash does not cover every byte of the
+// block, so a block sharing it can still be another block: one the round state
+// already holds must not be swapped for the locked block and then discarded.
+func TestCommitReusesTheLockedBlockOnlyForItsCompleteBlockID(t *testing.T) {
+	header := *factory.MakeHeader(t, &types.Header{Height: 10, CoreChainLockedHeight: 1})
+	locked := &types.Block{Header: header, LastCommit: &types.Commit{}}
+	lockedParts, err := locked.MakePartSet(types.BlockPartSizeBytes)
+	require.NoError(t, err)
+	lockedID := locked.BlockID(lockedParts)
+
+	other := header
+	other.CoreChainLockedHeight = 2
+	committed := &types.Block{Header: other, LastCommit: &types.Commit{}}
+	committedParts, err := committed.MakePartSet(types.BlockPartSizeBytes)
+	require.NoError(t, err)
+	committedID := committed.BlockID(committedParts)
+	require.Equal(t, locked.Hash(), committed.Hash(), "the header hash does not cover CoreChainLockedHeight")
+	require.False(t, lockedID.Equals(committedID))
+
+	otherStateID := lockedID
+	otherStateID.StateID = committedID.StateID
+
+	otherHash := lockedID
+	otherHash.Hash = factory.RandomHash()
+
+	// A twin differing only outside the header: same hash, same state ID, other bytes.
+	bodyTwin := &types.Block{Header: header, LastCommit: &types.Commit{},
+		CoreChainLock: &types.CoreChainLock{CoreBlockHeight: 1, CoreBlockHash: make([]byte, 32), Signature: make([]byte, 96)}}
+	bodyTwinParts, err := bodyTwin.MakePartSet(types.BlockPartSizeBytes)
+	require.NoError(t, err)
+	bodyTwinID := bodyTwin.BlockID(bodyTwinParts)
+	require.Equal(t, lockedID.Hash, bodyTwinID.Hash)
+	require.Equal(t, lockedID.StateID, bodyTwinID.StateID)
+	require.False(t, lockedID.PartSetHeader.Equals(bodyTwinID.PartSetHeader))
+
+	for name, tc := range map[string]struct {
+		blockID    types.BlockID
+		heldBlock  *types.Block
+		heldParts  *types.PartSet
+		wantLocked bool
+	}{
+		"complete match":         {blockID: lockedID, wantLocked: true},
+		"other part set header":  {blockID: committedID, heldBlock: committed, heldParts: committedParts},
+		"other state ID":         {blockID: otherStateID},
+		"only hash":              {blockID: otherHash, heldBlock: committed, heldParts: committedParts},
+		"only part set header":   {blockID: bodyTwinID, heldBlock: bodyTwin, heldParts: bodyTwinParts},
+		"other block, none held": {blockID: committedID},
+	} {
+		t.Run(name, func(t *testing.T) {
+			stateData := newReadyToApplyCommitStateData("locked-block-id", cstypes.RoundState{
+				Height:             10,
+				LockedBlock:        locked,
+				LockedBlockParts:   lockedParts,
+				ProposalBlock:      tc.heldBlock,
+				ProposalBlockParts: tc.heldParts,
+			})
+
+			stateData.replaceProposalBlockOnLockedBlock(tc.blockID)
+
+			if tc.wantLocked {
+				assert.Same(t, locked, stateData.ProposalBlock)
+				assert.Same(t, lockedParts, stateData.ProposalBlockParts)
+				return
+			}
+			assert.Same(t, tc.heldBlock, stateData.ProposalBlock, "the locked block replaced the held block")
+			assert.Same(t, tc.heldParts, stateData.ProposalBlockParts, "the locked parts replaced the held parts")
+		})
+	}
 }
 
 // TestRetargetToRestartsTheGossipClockOnlyWhenTheSetIsReplaced pins when the

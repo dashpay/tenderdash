@@ -46,6 +46,9 @@ type StateProvider interface {
 	Commit(ctx context.Context, height uint64) (*types.Commit, error)
 	// State returns a state object at the given height.
 	State(ctx context.Context, height uint64) (sm.State, error)
+	// AppVersion returns the application version of the block after the given
+	// height, which the application reports once it restores a snapshot there.
+	AppVersion(ctx context.Context, height uint64) (uint64, error)
 }
 
 // stateProviderRPC is a state provider using RPC to communicate with light clients.
@@ -135,6 +138,17 @@ func (s *stateProviderRPC) AppHash(ctx context.Context, height uint64) (tmbytes.
 	return header.AppHash, nil
 }
 
+// AppVersion implements StateProvider.
+func (s *stateProviderRPC) AppVersion(ctx context.Context, height uint64) (uint64, error) {
+	s.Lock()
+	defer s.Unlock()
+	lightBlock, err := s.verifyLightBlockAtHeight(ctx, height+1, time.Now())
+	if err != nil {
+		return 0, err
+	}
+	return lightBlock.Version.App, nil
+}
+
 // Commit implements StateProvider.
 func (s *stateProviderRPC) Commit(ctx context.Context, height uint64) (*types.Commit, error) {
 	s.Lock()
@@ -174,13 +188,14 @@ func (s *stateProviderRPC) State(ctx context.Context, height uint64) (sm.State, 
 	}
 
 	state.Version = sm.Version{
-		Consensus: currentLightBlock.Version,
+		Consensus: sm.ConsensusVersion{Block: currentLightBlock.Version.Block},
 		Software:  version.TMCoreSemVer,
 	}
 	state.LastBlockHeight = lastLightBlock.Height
 	state.LastBlockRound = lastLightBlock.Commit.Round
 	state.LastBlockTime = lastLightBlock.Time
 	state.LastBlockID = lastLightBlock.Commit.BlockID
+	state.LastBlockAppVersion = lastLightBlock.Version.App
 	state.LastCoreChainLockedBlockHeight = lastLightBlock.Header.CoreChainLockedHeight
 	state.LastAppHash = currentLightBlock.AppHash
 	state.LastResultsHash = currentLightBlock.ResultsHash
@@ -292,6 +307,17 @@ func (s *stateProviderP2P) AppHash(ctx context.Context, height uint64) (tmbytes.
 	return header.AppHash, nil
 }
 
+// AppVersion implements StateProvider.
+func (s *stateProviderP2P) AppVersion(ctx context.Context, height uint64) (uint64, error) {
+	s.Lock()
+	defer s.Unlock()
+	lightBlock, err := s.verifyLightBlockAtHeight(ctx, height+1, time.Now())
+	if err != nil {
+		return 0, err
+	}
+	return lightBlock.Version.App, nil
+}
+
 // Commit implements StateProvider.
 func (s *stateProviderP2P) Commit(ctx context.Context, height uint64) (*types.Commit, error) {
 	s.Lock()
@@ -331,13 +357,14 @@ func (s *stateProviderP2P) State(ctx context.Context, height uint64) (sm.State, 
 	}
 
 	state.Version = sm.Version{
-		Consensus: currentLightBlock.Version,
+		Consensus: sm.ConsensusVersion{Block: currentLightBlock.Version.Block},
 		Software:  version.TMCoreSemVer,
 	}
 	state.LastBlockHeight = lastLightBlock.Height
 	state.LastBlockRound = lastLightBlock.Commit.Round
 	state.LastBlockTime = lastLightBlock.Time
 	state.LastBlockID = lastLightBlock.Commit.BlockID
+	state.LastBlockAppVersion = lastLightBlock.Version.App
 	state.LastCoreChainLockedBlockHeight = lastLightBlock.Header.CoreChainLockedHeight
 	state.LastAppHash = currentLightBlock.AppHash
 	state.LastResultsHash = currentLightBlock.ResultsHash
@@ -504,8 +531,13 @@ func authenticateStateSyncValidatorSetWithQuorumInfo(
 }
 
 // verifyConsensusParams checks peer-supplied consensus params before Bootstrap
-// persists them. The legacy consensus hash covers only block and version fields,
-// so the validator threshold must match the value stored from local genesis.
+// persists them. For every version it validates the params and checks their
+// commitment against the signed header hash. Below CONSENSUS_VERSION_3, the
+// legacy hash does not cover Validator.VotingPowerThreshold, so the threshold
+// must also match the value stored from local genesis. From CONSENSUS_VERSION_3
+// onward (FullCommitmentEnabled), the full consensus params hash commits
+// Validator.VotingPowerThreshold, so a threshold that changed on-chain after
+// genesis is accepted when the authenticated hash matches.
 func verifyConsensusParams(
 	params types.ConsensusParams,
 	expectedHash tmbytes.HexBytes,
@@ -515,11 +547,16 @@ func verifyConsensusParams(
 	if err := params.ValidateConsensusParams(); err != nil {
 		return fmt.Errorf("invalid consensus params at height %d: %w", height, err)
 	}
-	if !bytes.Equal(expectedHash, params.HashConsensusParams()) {
-		return fmt.Errorf("consensus params hash mismatch at height %d. Expected %v, got %v",
-			height, expectedHash, params.HashConsensusParams())
+	hash, err := params.Hash()
+	if err != nil {
+		return fmt.Errorf("invalid consensus params at height %d: %w", height, err)
 	}
-	if !equalUint64Ptr(params.Validator.VotingPowerThreshold, trustedVotingPowerThreshold) {
+	if !bytes.Equal(expectedHash, hash) {
+		return fmt.Errorf("consensus params hash mismatch at height %d. Expected %v, got %v",
+			height, expectedHash, hash)
+	}
+	if !params.Version.FullCommitmentEnabled() &&
+		!equalUint64Ptr(params.Validator.VotingPowerThreshold, trustedVotingPowerThreshold) {
 		return fmt.Errorf("consensus params voting power threshold at height %d does not match trusted local state", height)
 	}
 	return nil

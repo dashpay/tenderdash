@@ -96,6 +96,9 @@ type SyncInfo struct {
 	LatestAppHash     bytes.HexBytes `json:"latest_app_hash"`
 	LatestBlockHeight int64          `json:"latest_block_height,string"`
 	LatestBlockTime   time.Time      `json:"latest_block_time"`
+	// LatestAppVersion is the application version of the latest stored block
+	// header, the version the application runs now; 0 before the first block.
+	LatestAppVersion uint64 `json:"latest_app_version,string"`
 
 	EarliestBlockHash   bytes.HexBytes `json:"earliest_block_hash"`
 	EarliestAppHash     bytes.HexBytes `json:"earliest_app_hash"`

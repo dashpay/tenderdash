@@ -300,14 +300,7 @@ func (app *Application) InitChain(_ context.Context, req *abci.RequestInitChain)
 	if err != nil {
 		return nil, err
 	}
-	consensusParams, ok := app.consensusParamsUpdates[app.initialHeight]
-	if !ok {
-		consensusParams = types1.ConsensusParams{
-			Version: &types1.VersionParams{
-				AppVersion: uint64(app.LastCommittedState.GetHeight()) + 1,
-			},
-		}
-	}
+	consensusParams := app.consensusParamsUpdates[app.initialHeight]
 	vsu := app.getValidatorSetUpdate(app.initialHeight, 0)
 	if vsu == nil {
 		return nil, errors.New("validator-set update cannot be nil")
@@ -384,6 +377,12 @@ func (app *Application) ProcessProposal(_ context.Context, req *abci.RequestProc
 		}
 		clear(app.processedProposals)
 		app.processedProposals[req.Round] = bytes.Clone(req.Hash)
+	}
+
+	// Only a block with a sidecar has witnesses to check.
+	if i := missingWitness(req.Txs, req.Witnesses); i >= 0 && req.WitnessPartSetHeader != nil && !req.WitnessesOmitted {
+		app.logger.Error("transaction without witness in process proposal request", "height", req.Height, "index", i)
+		return &abci.ResponseProcessProposal{Status: abci.ResponseProcessProposal_REJECT}, nil
 	}
 
 	roundState, txResults, err := app.executeProposal(req.Height, req.Round, types.NewTxs(req.Txs))

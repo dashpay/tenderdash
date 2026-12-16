@@ -30,10 +30,9 @@ func TestLoadRouterSharedQueueOccupancyAndDrops(t *testing.T) {
 	// Use a small queue to reach its ceiling quickly.
 	const capacity = 8
 	q := newRouterPriorityQueue(t, ctx, capacity)
-	// The queue holds envelopes in its input and output buffers, plus one it
-	// has taken from input and waits to hand to output. Its heap is empty
-	// while it waits, so once both buffers are full the sender waits too.
-	ceiling := cap(q.enqueueCh) + cap(q.dequeueCh) + 1
+	// The queue holds envelopes in its buffers and scheduler, plus one
+	// waiting for room. That pending envelope stops it taking further input.
+	ceiling := cap(q.enqueueCh) + cap(q.dequeueCh) + q.maxLen + 1
 
 	// Nothing drains while this runs, which is the case that matters: a
 	// consumer keeping up leaves the queue empty whatever arrives. Offering
@@ -59,6 +58,8 @@ func TestLoadRouterSharedQueueOccupancyAndDrops(t *testing.T) {
 	require.LessOrEqual(t, held, ceiling,
 		"the shared inbound queue retained more than its ceiling, so its memory is unbounded")
 	require.Positive(t, held, "the queue retained nothing, so it was never exercised")
+	require.Less(t, accepted, offered, "the producer should wait when the inbound queue fills")
+	require.Zero(t, dropped, "a full inbound queue should make the producer wait")
 
 	// What the same arithmetic gives at the shipped capacities. These are the
 	// figures the consensus-side ceilings sit behind: the peer lanes bound what
@@ -67,7 +68,7 @@ func TestLoadRouterSharedQueueOccupancyAndDrops(t *testing.T) {
 		size := chDesc.RecvBufferCapacity
 		chQueue := newRouterPriorityQueue(t, ctx, size)
 		reportf(t, "channel %q: receive buffer size %d, shared inbound queue holds up to %d envelopes of up to %d bytes",
-			chDesc.Name, size, cap(chQueue.enqueueCh)+cap(chQueue.dequeueCh)+1, chDesc.RecvMessageCapacity)
+			chDesc.Name, size, cap(chQueue.enqueueCh)+cap(chQueue.dequeueCh)+chQueue.maxLen+1, chDesc.RecvMessageCapacity)
 	}
 }
 
@@ -94,7 +95,7 @@ func newRouterPriorityQueue(t *testing.T, ctx context.Context, size int) *pqSche
 		func() *types.NodeInfo { return &types.NodeInfo{} }, nil, nil, RouterOptions{QueueType: queueTypePriority})
 	require.NoError(t, err)
 	require.NoError(t, r.setupQueueFactory(ctx))
-	q, ok := r.queueFactory(size).(*pqScheduler)
+	q, ok := r.queueFactory(size, overflowWait).(*pqScheduler)
 	require.True(t, ok)
 	t.Cleanup(q.close)
 	return q
