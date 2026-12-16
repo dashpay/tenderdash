@@ -222,7 +222,7 @@ func TestPQSchedulerUsesPriorityOfChannelOpenedLater(t *testing.T) {
 	go func() {
 		for range 1_000 {
 			select {
-			case q.enqueue() <- Envelope{ChannelID: low, Message: &testMessage{Value: "lower priority, larger"}}:
+			case q.enqueue() <- Envelope{ChannelID: low, Message: &testMessage{Value: "lower priority"}}:
 			case <-ctx.Done():
 				return
 			}
@@ -245,7 +245,7 @@ func TestPQSchedulerUsesPriorityOfChannelOpenedLater(t *testing.T) {
 		require.Equal(t, "buffered", receivePQ(t, q).Message.(*testMessage).Value)
 	}
 	require.Equal(t, "higher", receivePQ(t, q).Message.(*testMessage).Value)
-	require.Equal(t, "lower priority, larger", receivePQ(t, q).Message.(*testMessage).Value)
+	require.Equal(t, "lower priority", receivePQ(t, q).Message.(*testMessage).Value)
 }
 
 func TestPQSchedulerKeepsArrivalOrderWithinPriority(t *testing.T) {

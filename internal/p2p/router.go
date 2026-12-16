@@ -37,8 +37,8 @@ type RouterOptions struct {
 	// no timeout.
 	HandshakeTimeout time.Duration
 
-	// QueueType must be, "priority", or "fifo". Defaults to
-	// "fifo". NewRouter maps the deprecated "simple-priority" to "priority".
+	// QueueType selects "priority" or "fifo" and defaults to "fifo".
+	// NewRouter maps the deprecated "simple-priority" to "priority".
 	QueueType string
 
 	// MaxIncomingConnectionAttempts rate limits the number of incoming connection
