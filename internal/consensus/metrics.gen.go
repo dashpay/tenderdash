@@ -174,7 +174,7 @@ func PrometheusMetrics(namespace string, labelsAndValues ...string) *Metrics {
 			Namespace: namespace,
 			Subsystem: MetricsSubsystem,
 			Name:      "witness_gossip_parts_received",
-			Help:      "Witness parts counted during consensus and WAL replay. matches_current=true counts parts newly added to the current sidecar. matches_current=false counts unexpected parts and parts that fail position or proof checks.",
+			Help:      "Witness parts processed by the state machine, including WAL replay. matches_current=true counts new additions to the sidecar. matches_current=false counts only height mismatches, parts received while not collecting and failed position or proof checks. Excludes parts dropped before verification for exceeding the proof budget.",
 		}, append(labels, "matches_current")).With(labelsAndValues...),
 		QuorumPrevoteDelay: prometheus.NewGaugeFrom(stdprometheus.GaugeOpts{
 			Namespace: namespace,
@@ -218,7 +218,7 @@ func PrometheusMetrics(namespace string, labelsAndValues ...string) *Metrics {
 			Namespace: namespace,
 			Subsystem: MetricsSubsystem,
 			Name:      "block_part_proof_drops",
-			Help:      "Number of peer block parts dropped before proof verification because the sender's invalid-proof allowance was spent.",
+			Help:      "Number of peer block and witness parts dropped before proof verification because the sender's invalid-proof allowance was spent.",
 		}, labels).With(labelsAndValues...),
 		StateChannelDrops: prometheus.NewCounterFrom(stdprometheus.CounterOpts{
 			Namespace: namespace,

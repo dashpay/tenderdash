@@ -11,7 +11,10 @@ import (
 	"time"
 
 	"github.com/cosmos/gogoproto/proto"
+	kitprometheus "github.com/go-kit/kit/metrics/prometheus"
 	"github.com/jonboulle/clockwork"
+	"github.com/prometheus/client_golang/prometheus"
+	dto "github.com/prometheus/client_model/go"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
 
@@ -184,6 +187,32 @@ func TestPeerStateWitnessParts(t *testing.T) {
 		ps.ApplyNewRoundStepMessage(&NewRoundStepMessage{Height: 7, Round: 3, Step: cstypes.RoundStepPropose})
 		requireNone(t, ps)
 	})
+	t.Run("a received commit advances the height", func(t *testing.T) {
+		ps := fresh()
+		ps.SetHasProposal(proposal)
+		ps.SetHasCommit(&types.Commit{Height: 8, Round: 0})
+		requireNone(t, ps)
+	})
+	t.Run("a sent commit advances the round", func(t *testing.T) {
+		ps := fresh()
+		ps.SetHasProposal(proposal)
+		ps.SetCommitSent(&types.Commit{Height: 7, Round: 3})
+		requireNone(t, ps)
+	})
+	t.Run("a commit announcement advances the round", func(t *testing.T) {
+		ps := fresh()
+		ps.SetHasProposal(proposal)
+		ps.ApplyHasCommitMessage(&HasCommitMessage{Height: 7, Round: 3})
+		requireNone(t, ps)
+	})
+	t.Run("old and current commits preserve progress", func(t *testing.T) {
+		ps := fresh()
+		ps.SetHasProposal(proposal)
+		ps.SetHasWitnessPart(7, 2, 1)
+		ps.SetHasCommit(&types.Commit{Height: 7, Round: 1})
+		ps.SetCommitSent(&types.Commit{Height: 7, Round: 2})
+		requireCollects(t, ps, 1)
+	})
 	t.Run("a part of another height or round is not marked", func(t *testing.T) {
 		ps := fresh()
 		ps.SetHasProposal(proposal)
@@ -199,6 +228,54 @@ func TestPeerStateWitnessParts(t *testing.T) {
 		prs.WitnessPartSetHeader.Hash[0] ^= 0xff
 		requireCollects(t, ps)
 	})
+}
+
+func TestWitnessGossipPartsReceived(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	h := newWitnessHarness(ctx, t)
+	received := prometheus.NewCounterVec(prometheus.CounterOpts{Name: "received"}, []string{"matches_current"})
+	h.cs.metrics.WitnessGossipPartsReceived = kitprometheus.NewCounter(received)
+	requireCounts := func(added, unmatched float64) {
+		t.Helper()
+		for label, want := range map[string]float64{"true": added, "false": unmatched} {
+			var metric dto.Metric
+			require.NoError(t, received.WithLabelValues(label).Write(&metric))
+			require.Equal(t, want, metric.GetCounter().GetValue(), "matches_current=%s", label)
+		}
+	}
+
+	p := h.propose(nil, nil)
+	part := p.witnessParts.GetPart(0)
+	require.NoError(t, h.addWitnessPart(part), "no sidecar under way")
+	requireCounts(0, 1)
+	h.recvProposal(p.proposal)
+	msg := &WitnessPartMessage{Height: h.sd.Height + 1, Round: h.round, Part: part}
+	event := &AddWitnessPartEvent{Msg: msg, PeerID: "peer"}
+	require.NoError(t, h.cs.ctrl.Dispatch(h.ctx, event, &h.sd))
+	requireCounts(0, 2)
+	require.ErrorIs(t, h.addWitnessPart(testWitnessParts().GetPart(0)), types.ErrInvalidWitnessPart)
+	requireCounts(0, 3)
+
+	action := h.cs.ctrl.Get(AddWitnessPartType).(*AddWitnessPartAction)
+	clock := clockwork.NewFakeClock()
+	budget := newBlockPartProofBudget(withBlockPartProofClock(clock))
+	budget.chargeFailure("peer", false, blockPartProofBurstBytes)
+	action.blockParts.partProofBudget = budget
+	drops := &recordingCounter{}
+	h.cs.metrics.BlockPartProofDrops = drops
+	require.NoError(t, h.addWitnessPart(part), "over budget")
+	require.Equal(t, 1.0, drops.value)
+	requireCounts(0, 3)
+	msg.Height = h.sd.Height
+	event.FromReplay = true
+	require.NoError(t, h.cs.ctrl.Dispatch(h.ctx, event, &h.sd))
+	requireCounts(1, 3)
+	clock.Advance(time.Minute)
+	require.NoError(t, h.addWitnessPart(part), "duplicate")
+	requireCounts(1, 3)
+	require.NoError(t, h.addWitnessPart(p.witnessParts.GetPart(1)))
+	requireCounts(2, 3)
 }
 
 // newWitnessReactor is a reactor of a CONSENSUS_VERSION_3 node that allows

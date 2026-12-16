@@ -88,9 +88,10 @@ type Metrics struct {
 	// was relevant to the block the node is trying to gather or not.
 	BlockGossipPartsReceived metrics.Counter `metrics_labels:"matches_current"`
 
-	// Witness parts counted during consensus and WAL replay. matches_current=true
-	// counts parts newly added to the current sidecar. matches_current=false
-	// counts unexpected parts and parts that fail position or proof checks.
+	// Witness parts processed by the state machine, including WAL replay.
+	// matches_current=true counts new additions to the sidecar. matches_current=false
+	// counts only height mismatches, parts received while not collecting and failed
+	// position or proof checks. Excludes parts dropped before verification for exceeding the proof budget.
 	WitnessGossipPartsReceived metrics.Counter `metrics_labels:"matches_current"`
 
 	// QuroumPrevoteMessageDelay is the interval in seconds between the proposal
@@ -135,11 +136,11 @@ type Metrics struct {
 	//metrics:Number of queued peer consensus messages dropped by the per-peer scheduler.
 	PeerLaneDrops metrics.Counter
 
-	// BlockPartProofDrops is the number of peer block parts dropped without
+	// BlockPartProofDrops is the number of peer block and witness parts dropped without
 	// verifying their proof, because the sending peer had already spent its
 	// allowance on proofs that did not check out. A local shed decision that
 	// never counts against the peer.
-	//metrics:Number of peer block parts dropped before proof verification because the sender's invalid-proof allowance was spent.
+	//metrics:Number of peer block and witness parts dropped before proof verification because the sender's invalid-proof allowance was spent.
 	BlockPartProofDrops metrics.Counter
 
 	// StateChannelDrops is the number of State- and VoteSetBits-channel messages

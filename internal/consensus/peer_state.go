@@ -863,7 +863,6 @@ func (ps *PeerState) markHasCommit(commit *types.Commit) {
 	if ps.PRS.Height < commit.Height || (ps.PRS.Height == commit.Height && ps.PRS.Round < commit.Round) {
 		ps.PRS.ProposalBlockPartSetHeader = commit.BlockID.PartSetHeader
 		ps.PRS.ProposalBlockParts = bits.NewBitArray(int(commit.BlockID.PartSetHeader.Total))
-		ps.PRS.WitnessPartSetHeader, ps.PRS.WitnessParts = nil, nil
 		ps.PRS.ProposalPOLRound = -1
 		ps.PRS.ProposalPOL = nil
 	}
@@ -879,6 +878,9 @@ func (ps *PeerState) setHasCommit(height int64, round int32) {
 	)
 
 	if ps.PRS.Height < height || (ps.PRS.Height == height && ps.PRS.Round <= round) {
+		if ps.PRS.Height != height || ps.PRS.Round != round {
+			ps.PRS.WitnessPartSetHeader, ps.PRS.WitnessParts = nil, nil
+		}
 		ps.PRS.Height = height
 		ps.PRS.Round = round
 		ps.PRS.Step = cstypes.RoundStepPropose // shouldn't matter
