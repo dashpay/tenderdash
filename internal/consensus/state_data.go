@@ -570,7 +570,7 @@ func (s *StateData) readyToApplyCommit(
 	// A Proposal attests which block the round is collecting, not that it has
 	// arrived, so first check whether the block is held. The caller then checks
 	// every BlockID field against that block before processing it.
-	if s.holdsProposalBlock(commit.BlockID) && sidecarReady(&s.RoundState) {
+	if s.holdsReadyProposalBlock(commit.BlockID) {
 		return true, nil
 	}
 
@@ -691,6 +691,11 @@ func (s *StateData) dropStaleProposal(blockID types.BlockID, reason retargetReas
 // part set is excluded: IsIdentifiedBy would rebuild one from the block.
 func (s *StateData) holdsProposalBlock(blockID types.BlockID) bool {
 	return s.ProposalBlockParts != nil && s.ProposalBlockHasID(blockID)
+}
+
+// holdsReadyProposalBlock also requires any committed sidecar to be validated.
+func (s *StateData) holdsReadyProposalBlock(blockID types.BlockID) bool {
+	return s.holdsProposalBlock(blockID) && sidecarReady(&s.RoundState)
 }
 
 // replaceProposalBlockOnLockedBlock repoints the round state at blockID using the
