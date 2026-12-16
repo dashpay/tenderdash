@@ -323,6 +323,7 @@ func TestTxCorruptWitnessSidecar(t *testing.T) {
 		sidecar []byte
 	}{
 		{"decode failure", txs, []byte{0xff}},
+		{"empty envelope witness", txs, types.WitnessData{nil, nil}.Encode()},
 		{"wrong entry count", append(txs, types.Tx("extra")), types.WitnessData{nil, witness}.Encode()},
 		{"index out of range", txs[:1], types.WitnessData{witness}.Encode()},
 		{"corrupt part", nil, nil},
@@ -354,6 +355,24 @@ func TestTxCorruptWitnessSidecar(t *testing.T) {
 			assert.Contains(t, logs.String(), `"height":2`)
 		})
 	}
+}
+
+func TestTxWitnessNegativeTransactionCount(t *testing.T) {
+	c := standardWitnessChain(t)
+	meta := c.store.LoadBlockMeta(2)
+	meta.NumTxs = -1
+	bs := statemocks.NewBlockStore(t)
+	bs.EXPECT().LoadBlockMeta(int64(2)).Return(meta)
+	bs.EXPECT().ReadWitnessData(int64(2)).Return(c.store.LoadWitnessData(2), nil)
+	c.env.BlockStore = bs
+	var logs bytes.Buffer
+	logger, err := log.NewLogger(log.LogLevelDebug, &logs)
+	require.NoError(t, err)
+	c.env.Logger = logger
+
+	assertTxWitness(t, c.env, c.envelopes[2], false, nil, true)
+	assert.Contains(t, logs.String(), "corrupt")
+	assert.Contains(t, logs.String(), `"height":2`)
 }
 
 func TestTxWitnessReadError(t *testing.T) {

@@ -167,6 +167,10 @@ func (env *Environment) setTxWitness(res *coretypes.ResultTx) error {
 		res.WitnessNotHeld = true
 		return nil
 	}
+	if meta.NumTxs < 0 {
+		env.markCorruptTxWitness(res, fmt.Errorf("negative transaction count %d", meta.NumTxs))
+		return nil
+	}
 	witnesses, err := types.DecodeWitnessData(sidecar, meta.NumTxs)
 	switch {
 	case err != nil:
@@ -175,6 +179,8 @@ func (env *Environment) setTxWitness(res *coretypes.ResultTx) error {
 		env.markCorruptTxWitness(res, fmt.Errorf("%d entries for %d transactions", len(witnesses), meta.NumTxs))
 	case int64(res.Index) >= int64(len(witnesses)):
 		env.markCorruptTxWitness(res, fmt.Errorf("transaction index %d out of range for %d entries", res.Index, len(witnesses)))
+	case len(witnesses[res.Index]) == 0:
+		env.markCorruptTxWitness(res, fmt.Errorf("empty witness for envelope at index %d", res.Index))
 	default:
 		res.Witness = witnesses[res.Index]
 	}
