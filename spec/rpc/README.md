@@ -1101,10 +1101,13 @@ curl -X POST https://localhost:26657 -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\
 Get a committed transaction.
 
 For a transaction committed with a witness, the result includes `witness`,
-read from the stored sidecar of its block. When the node does not hold that
-sidecar (omitted in sync, pruned, or deleted with its block), the result has
-`"witness_not_held": true` instead. A transaction without a witness has neither
-field. Witness applicability at the transaction's indexed height is determined
+read from the stored sidecar of its block. If the sidecar is missing (omitted
+in sync, pruned, or deleted with its block), the result has
+`"witness_not_held": true` instead. The same applies if the sidecar cannot be
+decoded, its entry count differs from the block's transaction count, or the
+transaction index is out of range. Database read errors fail the request.
+A transaction without a witness has neither field.
+Witness applicability at the transaction's indexed height is determined
 against the non-pruned consensus version 3 activation height (or, on a node
 state-synced after version 3 was already active, its bootstrap height lower
 bound), so pre-activation transactions remain without witness fields even after

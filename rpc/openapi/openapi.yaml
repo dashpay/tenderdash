@@ -1594,9 +1594,12 @@ paths:
         Get a transaction.
 
         For a transaction committed with a witness, the result includes the
-        witness, read from the stored sidecar of its block. If the node does
-        not hold that sidecar (omitted in sync, pruned, or deleted with its
-        block), the result has `witness_not_held: true` and no witness. A
+        witness, read from the stored sidecar of its block. If the sidecar is
+        missing (omitted in sync, pruned, or deleted with its block), the
+        result has `witness_not_held: true` and no witness. The same applies
+        if the sidecar cannot be decoded, its entry count differs from the
+        block's transaction count, or the transaction index is out of range.
+        Database read errors fail the request. A
         transaction without a witness has neither field. Witness applicability
         at the transaction's indexed height is determined against the
         non-pruned consensus version 3 activation height (or, on a node
@@ -3172,11 +3175,11 @@ components:
               example: "5wHwYl3uCkaoo2GaChQmSIu8hxpJxLcCuIi8fiHN4TMwrRIU/Af1cEG7Rcs/6LjTl7YjRSymJfYaFAoFdWF0b20SCzE0OTk5OTk1MDAwEhMKDQoFdWF0b20SBDUwMDAQwJoMGmoKJuta6YchAwswBShaB1wkZBctLIhYqBC3JrAI28XGzxP+rVEticGEEkAc+khTkKL9CDE47aDvjEHvUNt+izJfT4KVF2v2JkC+bmlH9K08q3PqHeMI9Z5up+XMusnTqlP985KF+SI5J3ZOIhhNYWRlIGJ5IENpcmNsZSB3aXRoIGxvdmU="
             witness:
               type: string
-              description: Base-64 encoded witness the transaction was committed with. Absent when it has none or the node does not hold it.
+              description: Base-64 encoded witness the transaction was committed with. Absent when it has none or the sidecar is missing or malformed.
               example: "d2l0bmVzcw=="
             witness_not_held:
               type: boolean
-              description: True when the transaction has a witness that the node does not hold. Absent otherwise.
+              description: True when the transaction has a witness but the sidecar is missing or malformed. Absent otherwise.
               example: true
           type: object
 
