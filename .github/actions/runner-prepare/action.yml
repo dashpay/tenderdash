@@ -51,7 +51,16 @@ runs:
         for deb in "$work"/cache/archives/*.deb; do
           dpkg-deb -x "$deb" "$work/root"
         done
-        libdir="$work/root/usr/lib/$(gcc -dumpmachine)"
+        triplet="$(gcc -dumpmachine)"
+        libdir="$work/root/usr/lib/$triplet"
+        # apt does not download a library the machine already has, which
+        # leaves the development symlink to it dangling in the unpacked copy:
+        # point such a link at the machine's library.
+        for link in "$libdir"/*.so; do
+          if [ -L "$link" ] && [ ! -e "$link" ]; then
+            ln -sf "/usr/lib/$triplet/$(basename "$(readlink "$link")")" "$link"
+          fi
+        done
         test -f "$libdir/libpcap.so"
         {
           echo "CGO_CPPFLAGS=${CGO_CPPFLAGS:+$CGO_CPPFLAGS }-I$work/root/usr/include"
