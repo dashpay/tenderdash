@@ -72,6 +72,9 @@ type Metrics struct {
 	// Number of block parts transmitted by each peer.
 	BlockParts metrics.Counter `metrics_labels:"peer_id"`
 
+	// Number of witness parts transmitted by each peer.
+	WitnessParts metrics.Counter `metrics_labels:"peer_id"`
+
 	// Histogram of durations for each step in the consensus protocol.
 	StepDuration metrics.Histogram `metrics_labels:"step" metrics_buckettype:"exprange" metrics_bucketsizes:"0.1, 100, 8"`
 	stepStart    time.Time
@@ -84,6 +87,12 @@ type Metrics struct {
 	// Number of block parts received by the node, separated by whether the part
 	// was relevant to the block the node is trying to gather or not.
 	BlockGossipPartsReceived metrics.Counter `metrics_labels:"matches_current"`
+
+	// Witness parts processed by the state machine, including WAL replay.
+	// matches_current=true counts new additions to the sidecar. matches_current=false
+	// counts only height mismatches, parts received while not collecting and failed
+	// position or proof checks. Excludes parts dropped before verification for exceeding the proof budget.
+	WitnessGossipPartsReceived metrics.Counter `metrics_labels:"matches_current"`
 
 	// QuroumPrevoteMessageDelay is the interval in seconds between the proposal
 	// timestamp and the timestamp of the earliest prevote that achieved a quorum
@@ -127,11 +136,11 @@ type Metrics struct {
 	//metrics:Number of queued peer consensus messages dropped by the per-peer scheduler.
 	PeerLaneDrops metrics.Counter
 
-	// BlockPartProofDrops is the number of peer block parts dropped without
+	// BlockPartProofDrops is the number of peer block and witness parts dropped without
 	// verifying their proof, because the sending peer had already spent its
 	// allowance on proofs that did not check out. A local shed decision that
 	// never counts against the peer.
-	//metrics:Number of peer block parts dropped before proof verification because the sender's invalid-proof allowance was spent.
+	//metrics:Number of peer block and witness parts dropped before proof verification because the sender's invalid-proof allowance was spent.
 	BlockPartProofDrops metrics.Counter
 
 	// StateChannelDrops is the number of State- and VoteSetBits-channel messages

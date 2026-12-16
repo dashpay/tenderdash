@@ -2623,6 +2623,23 @@ components:
                                 type: string
                                 example: ""
                             type: object
+                          witness_part_set_header:
+                            description: Witness part-set header of the sidecar the peer collects for its target block, from CONSENSUS_VERSION_3 on. Omitted while the peer collects none.
+                            required:
+                              - "total"
+                              - "hash"
+                            properties:
+                              total:
+                                type: integer
+                                example: 2
+                              hash:
+                                type: string
+                                example: "AAF7E787584E6C2E6AE82889C73DBCBBCB07B781C40D94007E926B7D72646AF6"
+                            type: object
+                          witness_parts:
+                            description: Witness parts the peer holds of that sidecar. Omitted with witness_part_set_header.
+                            type: string
+                            example: "x_"
                           proposal_pol_round:
                             nullable: true
                             type: integer

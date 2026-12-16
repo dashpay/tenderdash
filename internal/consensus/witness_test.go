@@ -479,7 +479,10 @@ func TestWitnessPartReceipt(t *testing.T) {
 			pr.WitnessPartSetHeader = &header
 		})
 		h.recvProposal(p.proposal)
+		received := &recordingCounter{}
+		h.cs.metrics.WitnessGossipPartsReceived = received
 		require.NoError(t, h.addWitnessPart(cut.GetPart(0)), "not the sender's fault")
+		require.Zero(t, received.value, "a non-canonical cut counts under neither label")
 		require.Equal(t, cstypes.WitnessInvalid, h.verdict())
 		require.Nil(t, h.sd.Proposal, "the proposal is invalid")
 		require.NoError(t, h.addWitnessPart(cut.GetPart(1)), "no longer collected")

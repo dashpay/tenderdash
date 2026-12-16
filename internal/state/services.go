@@ -44,6 +44,9 @@ type BlockStore interface {
 	LoadBlockByHash(hash []byte) *types.Block
 	LoadBlockMetaByHash(hash []byte) *types.BlockMeta
 	LoadBlockPart(height int64, index int) *types.Part
+	// LoadWitnessPart returns the part at index of the sidecar of the block at
+	// height, or nil if the store does not hold it.
+	LoadWitnessPart(height int64, index int) *types.Part
 
 	LoadBlockCommit(height int64) *types.Commit
 	LoadSeenCommit() *types.Commit
