@@ -193,6 +193,15 @@ and uses `priority`, logging a warning at startup. Set
 `queue-type = "priority"`, or remove the key, to keep the same behaviour
 without the warning. Any other unknown value still fails node startup.
 
+When a full inbound channel queue holds up a message that fits its limits,
+the peer's receive loop waits for room. If the channel has an enqueue timeout,
+the router drops a message that cannot enter the queue before that timeout.
+Outbound peer queues make room for higher-priority messages by dropping the
+oldest queued messages of the lowest priority first. They drop the incoming
+message if removing lower-priority messages cannot make enough room. The
+scheduler limits queued messages by count and bytes. It drops a message that
+exceeds the byte limit even when the queue is empty.
+
 ## v2.0.0
 
 ### BREAKING: the `[p2p]` config section is now validated at startup

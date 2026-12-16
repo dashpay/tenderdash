@@ -208,36 +208,44 @@ func TestPQSchedulerPendingSendBytesTracksQueuedBytes(t *testing.T) {
 func TestPQSchedulerUsesPriorityOfChannelOpenedLater(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	r := &Router{
-		logger:  log.NewNopLogger(),
-		metrics: NopMetrics(),
-		lc:      newMetricsLabelCache(),
-		options: RouterOptions{QueueType: queueTypePriority},
-		chDescs: map[ChannelID]*ChannelDescriptor{0x01: {ID: 0x01, Priority: 1}},
-	}
-	require.NoError(t, r.setupQueueFactory(ctx))
-	q := r.queueFactory(queueBufferDefault, overflowDrop).(*pqScheduler)
-	defer q.close()
-	r.channelMtx.Lock()
-	r.chDescs[0x02] = &ChannelDescriptor{ID: 0x02, Priority: 9}
-	r.channelMtx.Unlock()
+	r := queueTestRouter(t, ctx, NopMetrics(), queueTypePriority)
+	q := r.getOrMakeQueue("peer", nil).(*pqScheduler)
 
+	const low, high ChannelID = 1, 100
 	buffered := cap(q.dequeue())
 	for range buffered {
-		enqueuePQ(t, ctx, q, Envelope{ChannelID: 0x01, Message: &testMessage{Value: "buffered"}})
+		enqueuePQ(t, ctx, q, Envelope{ChannelID: low, Message: &testMessage{Value: "buffered"}})
 	}
 	waitPQOutputFull(t, ctx, q)
-	enqueuePQ(t, ctx, q, Envelope{ChannelID: 0x01, Message: &testMessage{Value: "lower priority, larger"}})
-	enqueuePQ(t, ctx, q, Envelope{ChannelID: 0x02, Message: &testMessage{Value: "higher"}})
-	waitPQAdmitted(t, ctx, q)
 
-	var order []string
-	for range buffered + 2 {
-		if msg, ok := receivePQ(t, q).Message.(*testMessage); ok && msg.Value != "buffered" {
-			order = append(order, msg.Value)
+	producerDone := make(chan struct{})
+	go func() {
+		for range 1_000 {
+			select {
+			case q.enqueue() <- Envelope{ChannelID: low, Message: &testMessage{Value: "lower priority, larger"}}:
+			case <-ctx.Done():
+				return
+			}
 		}
+		close(producerDone)
+	}()
+	for id := low; id <= high; id++ {
+		_, err := r.OpenChannel(ctx, &ChannelDescriptor{ID: id, Priority: int(id), RecvBufferCapacity: 2})
+		require.NoError(t, err)
 	}
-	require.Equal(t, []string{"higher", "lower priority, larger"}, order)
+	select {
+	case <-producerDone:
+	case <-ctx.Done():
+		t.Fatal("enqueue stalled during channel registration")
+	}
+
+	enqueuePQ(t, ctx, q, Envelope{ChannelID: high, Message: &testMessage{Value: "higher"}})
+	waitPQAdmitted(t, ctx, q)
+	for range buffered {
+		require.Equal(t, "buffered", receivePQ(t, q).Message.(*testMessage).Value)
+	}
+	require.Equal(t, "higher", receivePQ(t, q).Message.(*testMessage).Value)
+	require.Equal(t, "lower priority, larger", receivePQ(t, q).Message.(*testMessage).Value)
 }
 
 func TestPQSchedulerKeepsArrivalOrderWithinPriority(t *testing.T) {

@@ -34,32 +34,22 @@ func TestLoadRouterSharedQueueOccupancyAndDrops(t *testing.T) {
 	// waiting for room. That pending envelope stops it taking further input.
 	ceiling := cap(q.enqueueCh) + cap(q.dequeueCh) + q.maxLen + 1
 
-	// Nothing drains while this runs, which is the case that matters: a
-	// consumer keeping up leaves the queue empty whatever arrives. Offering
-	// stops at the first envelope the queue does not take.
-	const offered = 40 * capacity * capacity
-	evicted := make(chan struct{}, offered)
-	accepted := 0
-	for accepted < offered {
+	// Fill the queue before checking that the next send has to wait.
+	evicted := make(chan struct{}, ceiling)
+	for range ceiling {
 		e := Envelope{ChannelID: ConsensusVoteChannel, Message: &tmcons.Vote{}}
 		e.EnableDeliveryNotification()
 		e.delivery.setOnCompleted(func() { evicted <- struct{}{} })
-		if !offerWithin(q, e, 100*time.Millisecond) {
-			break
-		}
-		accepted++
+		enqueuePQ(t, ctx, q, e)
 	}
+	e := Envelope{ChannelID: ConsensusVoteChannel, Message: &tmcons.Vote{}}
+	require.False(t, offerWithin(q, e, 100*time.Millisecond), "a full inbound queue should make the producer wait")
 
-	held, dropped := drainQueue(t, ctx, q, evicted, accepted)
-	reportf(t, "shared inbound queue with buffer size %d: %d envelopes offered, %d accepted before the sender "+
-		"had to wait, %d retained (ceiling %d), %d evicted",
-		capacity, offered, accepted, held, ceiling, dropped)
-
-	require.LessOrEqual(t, held, ceiling,
-		"the shared inbound queue retained more than its ceiling, so its memory is unbounded")
-	require.Positive(t, held, "the queue retained nothing, so it was never exercised")
-	require.Less(t, accepted, offered, "the producer should wait when the inbound queue fills")
-	require.Zero(t, dropped, "a full inbound queue should make the producer wait")
+	held, dropped := drainQueue(t, ctx, q, evicted, ceiling)
+	require.Equal(t, ceiling, held)
+	require.Zero(t, dropped)
+	reportf(t, "shared inbound queue with buffer size %d: %d envelopes retained (ceiling %d), %d evicted",
+		capacity, held, ceiling, dropped)
 
 	// What the same arithmetic gives at the shipped capacities. These are the
 	// figures the consensus-side ceilings sit behind: the peer lanes bound what
