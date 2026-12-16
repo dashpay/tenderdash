@@ -36,6 +36,7 @@ func init() {
 	jsontypes.MustRegister(&ProposalMessage{})
 	jsontypes.MustRegister(&ProposalPOLMessage{})
 	jsontypes.MustRegister(&BlockPartMessage{})
+	jsontypes.MustRegister(&WitnessPartMessage{})
 	jsontypes.MustRegister(&VoteMessage{})
 	jsontypes.MustRegister(&HasVoteMessage{})
 	jsontypes.MustRegister(&VoteSetMaj23Message{})
@@ -232,6 +233,35 @@ func (m *BlockPartMessage) ValidateBasic() error {
 // String returns a string representation.
 func (m *BlockPartMessage) String() string {
 	return fmt.Sprintf("[BlockPart H:%v R:%v P:%v]", m.Height, m.Round, m.Part)
+}
+
+// WitnessPartMessage is sent when gossipping a part of a block's witness
+// sidecar. It exists only from CONSENSUS_VERSION_3 on.
+type WitnessPartMessage struct {
+	Height int64 `json:",string"`
+	Round  int32
+	Part   *types.Part
+}
+
+func (*WitnessPartMessage) TypeTag() string { return "tendermint/WitnessPart" }
+
+// ValidateBasic performs basic validation.
+func (m *WitnessPartMessage) ValidateBasic() error {
+	if m.Height < 0 {
+		return errors.New("negative Height")
+	}
+	if m.Round < 0 {
+		return errors.New("negative Round")
+	}
+	if err := m.Part.ValidateBasic(); err != nil {
+		return fmt.Errorf("wrong Part: %w", err)
+	}
+	return nil
+}
+
+// String returns a string representation.
+func (m *WitnessPartMessage) String() string {
+	return fmt.Sprintf("[WitnessPart H:%v R:%v P:%v]", m.Height, m.Round, m.Part)
 }
 
 // VoteMessage is sent when voting for a proposal (or lack thereof).
@@ -517,6 +547,20 @@ func MsgToProto(msg Message) (*tmcons.Message, error) {
 				},
 			},
 		}
+	case *WitnessPartMessage:
+		part, err := msg.Part.ToProto()
+		if err != nil {
+			return nil, fmt.Errorf("msg to proto error: %w", err)
+		}
+		pb = tmcons.Message{
+			Sum: &tmcons.Message_WitnessPart{
+				WitnessPart: &tmcons.WitnessPart{
+					Height: msg.Height,
+					Round:  msg.Round,
+					Part:   *part,
+				},
+			},
+		}
 	case *VoteMessage:
 		vote := msg.Vote.ToProto()
 		pb = tmcons.Message{
@@ -635,6 +679,8 @@ func MsgFromProtoMsg(msg *tmcons.Message) (Message, error) {
 		return MsgFromProto(msg.ProposalPol)
 	case *tmcons.Message_BlockPart:
 		return MsgFromProto(msg.BlockPart)
+	case *tmcons.Message_WitnessPart:
+		return MsgFromProto(msg.WitnessPart)
 	case *tmcons.Message_Vote:
 		return MsgFromProto(msg.Vote)
 	case *tmcons.Message_HasVote:
@@ -699,7 +745,7 @@ func MsgFromProto(msg proto.Message) (Message, error) {
 			IsCommit:           msg.IsCommit,
 		}
 	case *tmcons.Proposal:
-		pbP, err := types.ReceivedProposalFromProto(&msg.Proposal)
+		pbP, err := types.ProposalFromProto(&msg.Proposal)
 		if err != nil {
 			return nil, fmt.Errorf("proposal msg to proto error: %w", err)
 		}
@@ -727,6 +773,16 @@ func MsgFromProto(msg proto.Message) (Message, error) {
 			Height: msg.Height,
 			Round:  msg.Round,
 			Part:   parts,
+		}
+	case *tmcons.WitnessPart:
+		part, err := types.PartFromProto(&msg.Part)
+		if err != nil {
+			return nil, fmt.Errorf("witness part msg to proto error: %w", err)
+		}
+		pb = &WitnessPartMessage{
+			Height: msg.Height,
+			Round:  msg.Round,
+			Part:   part,
 		}
 	case *tmcons.Vote:
 		// Vote validation will be handled in the vote message ValidateBasic

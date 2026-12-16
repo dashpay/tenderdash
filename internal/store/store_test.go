@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	gogoproto "github.com/cosmos/gogoproto/proto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -612,4 +613,47 @@ func TestLoadBlockKeepsWitnessPartSetHeader(t *testing.T) {
 	loaded := bs.LoadBlock(block.Height)
 	require.NotNil(t, loaded)
 	require.Equal(t, block.WitnessPartSetHeader, loaded.WitnessPartSetHeader)
+}
+
+// malformedWitnessFields are encodings of Block field 6 that releases without
+// segregated witness skip as an unknown field, but that do not decode as a
+// witness part set header.
+var malformedWitnessFields = map[string][]byte{
+	"varint":           {0x30, 0x01},
+	"fixed64":          {0x31, 1, 2, 3, 4, 5, 6, 7, 8},
+	"fixed32":          {0x35, 1, 2, 3, 4},
+	"group":            {0x33, 0x08, 0x01, 0x34},
+	"nested wire type": {0x32, 0x02, 0x0a, 0x00},
+	"nested truncated": {0x32, 0x01, 0x08},
+	// The tag's field number is 6 once truncated to 32 bits, as decoders read it.
+	"wide tag": append(gogoproto.EncodeVarint((6+1<<32)<<3), 0x01),
+}
+
+// A block committed before CONSENSUS_VERSION_3 may carry a field 6 that does
+// not decode as a witness part set header; earlier releases skip it, and so
+// does LoadBlock, instead of failing to read a block the chain committed.
+func TestLoadBlockSkipsMalformedWitnessPartSetHeader(t *testing.T) {
+	for name, field := range malformedWitnessFields {
+		t.Run(name, func(t *testing.T) {
+			state, bs := makeStateAndBlockStore(t, t.TempDir())
+			block, err := factory.MakeBlock(state, 1, new(types.Commit), 0)
+			require.NoError(t, err)
+			pb, err := block.ToProto()
+			require.NoError(t, err)
+			legacy, err := pb.Marshal()
+			require.NoError(t, err)
+			partSet := types.NewPartSetFromData(append(legacy, field...), types.BlockPartSizeBytes)
+			bs.SaveBlock(block, partSet, makeTestCommit(t, state, block.Height))
+
+			var loaded *types.Block
+			require.NotPanics(t, func() { loaded = bs.LoadBlock(block.Height) })
+			require.NotNil(t, loaded)
+			require.Nil(t, loaded.WitnessPartSetHeader)
+			got, err := loaded.ToProto()
+			require.NoError(t, err)
+			gotBytes, err := got.Marshal()
+			require.NoError(t, err)
+			require.Equal(t, legacy, gotBytes)
+		})
+	}
 }

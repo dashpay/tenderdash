@@ -65,7 +65,28 @@ func (txr *TxRecords) Add(tx *abci.TxRecord) (abci.TxRecord_TxAction, error) {
 }
 
 func prepareTxs(req abci.RequestPrepareProposal) ([]*abci.TxRecord, error) {
-	return substPrepareTx(req.Txs, req.MaxTxBytes)
+	return substPrepareTx(req.Txs, req.Witnesses, req.MaxTxBytes)
+}
+
+// WitnessAt returns the witness of transaction i of a request whose witnesses
+// are either empty or one per transaction.
+func WitnessAt(witnesses [][]byte, i int) []byte {
+	if i >= len(witnesses) {
+		return nil
+	}
+	return witnesses[i]
+}
+
+// missingWitness returns the index of the first envelope in txs whose witness
+// is empty, or -1. Tenderdash checks that a witness matches its envelope; any
+// witness authorizes the transaction in this application.
+func missingWitness(txs, witnesses [][]byte) int {
+	for i, tx := range txs {
+		if types.IsEnvelope(tx) && len(WitnessAt(witnesses, i)) == 0 {
+			return i
+		}
+	}
+	return -1
 }
 
 func txRecords2Txs(txRecords []*abci.TxRecord) types.Txs {
@@ -128,14 +149,14 @@ func execPrepareTx(_ []byte) (abci.ExecTxResult, error) {
 // proposal for transactions with the prefix stripped.
 // It marks all of the original transactions as 'REMOVED' so that
 // Tendermint will remove them from its mempool.
-func substPrepareTx(txs [][]byte, maxTxBytes int64) ([]*abci.TxRecord, error) {
+func substPrepareTx(txs, witnesses [][]byte, maxTxBytes int64) ([]*abci.TxRecord, error) {
 	trs := TxRecords{
 		Size:  0,
 		Limit: maxTxBytes,
 		Txs:   make([]*abci.TxRecord, 0, len(txs)+1),
 	}
 
-	for _, tx := range txs {
+	for i, tx := range txs {
 		action := abci.TxRecord_UNMODIFIED
 
 		// As a special logic of this app, we replace tx with the prefix 'prepare' with one without the prefix.
@@ -157,8 +178,9 @@ func substPrepareTx(txs [][]byte, maxTxBytes int64) ([]*abci.TxRecord, error) {
 
 		// Now we add the transaction to the list of transactions
 		transaction := &abci.TxRecord{
-			Tx:     tx,
-			Action: action,
+			Tx:      tx,
+			Action:  action,
+			Witness: WitnessAt(witnesses, i),
 		}
 		if _, err := trs.Add(transaction); err != nil {
 			// this should definitely not fail, as we don't add anything new
@@ -175,8 +197,14 @@ func isPrepareTx(tx []byte) bool {
 	return bytes.HasPrefix(tx, []byte(PreparePrefix))
 }
 
-// parseTx parses a tx in 'key=value' format into a key and value.
+// parseTx parses a tx in 'key=value' format, or an envelope with such a body,
+// into a key and value. The application does not track the consensus version
+// in force, so it reads an envelope at every version: before version 3 too, a
+// transaction that starts like a version-1 envelope is executed as its body.
 func parseTx(tx types.Tx) (string, string, error) {
+	if types.IsEnvelope(tx) && len(tx) >= types.EnvelopeMinBytes && tx[1] == types.EnvelopeVersion1 {
+		tx = tx[types.EnvelopeMinBytes:]
+	}
 	parts := bytes.SplitN(tx, []byte("="), 2)
 	switch len(parts) {
 	case 0:

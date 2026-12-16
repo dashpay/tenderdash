@@ -48,6 +48,10 @@ type CurrentRoundState struct {
 	LastHeightValidatorsChanged int64
 
 	Params RoundParams
+
+	// WitnessesOmitted is set when ProcessProposal processed the block with
+	// witnesses_omitted: such a result never stands in for one with witnesses.
+	WitnessesOmitted bool
 }
 
 // NewCurrentRoundState returns a new instance of CurrentRoundState

@@ -230,6 +230,7 @@ func (p *byzantinePrevoter) Do(ctx context.Context, stateData *StateData) error 
 	uncommittedState, err := p.blockExec.ProcessProposal(
 		ctx,
 		stateData.ProposalBlock,
+		sm.BlockWitnesses{},
 		stateData.Round,
 		stateData.state,
 		true,
@@ -286,7 +287,7 @@ func enterProposeWithBzProposalDecider(state *State) {
 }
 
 func (p *bzProposalDecider) Create(ctx context.Context, height int64, round int32, rs *cstypes.RoundState) error {
-	block, blockParts, err := p.createProposalBlock(ctx, round, rs)
+	block, blockParts, _, err := p.createProposalBlock(ctx, round, rs)
 	if err != nil {
 		return err
 	}

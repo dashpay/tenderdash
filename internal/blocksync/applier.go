@@ -35,6 +35,8 @@ type (
 		// Retain a successful ProcessProposal across commit-extension rejection,
 		// so a retry of the same block and round does not process it again.
 		processedState *sm.CurrentRoundState
+		// processedBlockID is the complete block ID of processedState's block.
+		processedBlockID types.BlockID
 	}
 )
 
@@ -145,16 +147,19 @@ func (e *blockApplier) apply(
 	// Validate the app response before persisting; save before FinalizeBlock so
 	// crash recovery never finds the block store behind the application.
 	start = time.Now()
-	// Same reuse rule as consensus' ensureProcess. The header alone identifies
-	// the block here: verify above has authenticated the commit for it.
+	// Same reuse rule as consensus' ensureProcess: the same complete block ID,
+	// which blocks with the same header and different sidecars do not share.
 	if e.processedState == nil || e.processedState.Params.Source != sm.ProcessProposalSource ||
+		e.processedState.WitnessesOmitted || !e.processedBlockID.Equals(blockID) ||
 		!e.processedState.MatchesBlock(block.Header, commit.Round) {
 		e.processedState = nil
-		processed, err := e.blockExec.ProcessProposal(ctx, block, commit.Round, e.state, true, e.lastCommit)
+		processed, err := e.blockExec.ProcessProposal(ctx, block, sm.BlockWitnesses{}, commit.Round, e.state, true,
+			e.lastCommit)
 		if err != nil {
 			panic(fmt.Sprintf("failed to process committed block (%d:%X): %v", block.Height, block.Hash(), err))
 		}
 		e.processedState = &processed
+		e.processedBlockID = blockID
 	}
 	if err := sm.VerifyCommitExtensions(ctx, e.blockExec, commit); err != nil {
 		e.metrics.CommitVerifyFailures.With("reason", consensus.CommitVerifyFailureReason(err)).Add(1)

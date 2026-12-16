@@ -39,7 +39,7 @@ func (p *prevoter) Do(ctx context.Context, stateData *StateData) error {
 	if err != nil {
 		keyVals := append(prevoteKeyVals(stateData), "err", err)
 
-		if !errors.Is(err, errPrevoteProposalBlockNil) {
+		if !errors.Is(err, errPrevoteProposalBlockNil) && !errors.Is(err, errSidecarNotHeld) {
 			p.logger.Error("prevote is invalid", keyVals...)
 		}
 		p.logger.Debug("we don't have a valid block for this round, prevoting nil", keyVals...)

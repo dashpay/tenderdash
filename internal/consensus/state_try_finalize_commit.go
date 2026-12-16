@@ -57,6 +57,11 @@ func (cs *TryFinalizeCommitAction) Execute(ctx context.Context, stateEvent State
 		)
 		return nil
 	}
+	if !sidecarReady(&stateData.RoundState) {
+		stateData.haltOnInvalidCommittedBlock()
+		logger.Debug("waiting for the witness sidecar of the commit block", "commit_block", blockID.Hash)
+		return nil
+	}
 
 	cs.finalizeCommit(ctx, stateEvent.Ctrl, stateData, event.Height)
 	return nil
