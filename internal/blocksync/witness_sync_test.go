@@ -3,7 +3,6 @@ package blocksync
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"slices"
 	"strings"
@@ -67,13 +66,6 @@ func enableWitnesses() func(*sm.State) {
 	}
 }
 
-// witnessEnvelope returns a version-1 envelope that commits to witness.
-func witnessEnvelope(witness []byte) types.Tx {
-	hash := sha256.Sum256(witness)
-	tx := append([]byte{types.EnvelopeMarker, types.EnvelopeVersion1}, hash[:]...)
-	return append(tx, "body"...)
-}
-
 // witnessBlock is a committed block with a witness commitment.
 type witnessBlock struct {
 	block   *types.Block
@@ -95,8 +87,8 @@ func makeWitnessBlock(
 ) witnessBlock {
 	t.Helper()
 	proposer := state.GetProposerFromState(height, 0)
-	block := state.MakeBlock(height, types.Txs{witnessEnvelope(witness), types.Tx("plain")}, lastCommit, nil,
-		proposer.ProTxHash, 0)
+	txs := types.Txs{types.NewWitnessEnvelope(witness, []byte("body")), types.Tx("plain")}
+	block := state.MakeBlock(height, txs, lastCommit, nil, proposer.ProTxHash, 0)
 	block.CoreChainLockedHeight = state.LastCoreChainLockedBlockHeight
 	block.AppHash = make([]byte, crypto.DefaultAppHashSize)
 	var err error

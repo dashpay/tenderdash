@@ -47,6 +47,17 @@ var (
 	ErrInvalidWitnessCommitment = errors.New("invalid witness commitment")
 )
 
+// NewWitnessEnvelope builds a version-1 transaction committing to witness.
+// The body may be empty. An empty witness is hashed like any other input,
+// but ValidateWitnessPair rejects the resulting pair.
+func NewWitnessEnvelope(witness, body []byte) Tx {
+	hash := sha256.Sum256(witness)
+	tx := make(Tx, 0, EnvelopeMinBytes+len(body))
+	tx = append(tx, EnvelopeMarker, EnvelopeVersion1)
+	tx = append(tx, hash[:]...)
+	return append(tx, body...)
+}
+
 // IsEnvelope reports whether tx starts with EnvelopeMarker.
 func IsEnvelope(tx []byte) bool {
 	return len(tx) > 0 && tx[0] == EnvelopeMarker

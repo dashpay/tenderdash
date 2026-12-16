@@ -3,7 +3,6 @@ package app
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/base64"
 	"os"
 	"path/filepath"
@@ -297,18 +296,11 @@ func TestConsensusVersion3UpdateRequiresGenesisParams(t *testing.T) {
 	require.ErrorContains(t, err, "genesis_consensus_params")
 }
 
-// witnessEnvelope returns a version-1 envelope of body committing to witness.
-func witnessEnvelope(witness []byte, body string) []byte {
-	hash := sha256.Sum256(witness)
-	tx := append([]byte{types.EnvelopeMarker, types.EnvelopeVersion1}, hash[:]...)
-	return append(tx, body...)
-}
-
 // witnessProposal returns a ProcessProposal request for a block with a sidecar:
 // one envelope and its witness.
 func witnessProposal(t *testing.T) abci.RequestProcessProposal {
 	witness := []byte("witness-bytes")
-	tx := witnessEnvelope(witness, "a=1")
+	tx := types.NewWitnessEnvelope(witness, []byte("a=1"))
 	require.NoError(t, types.ValidateWitnessPair(tx, witness))
 	return abci.RequestProcessProposal{
 		Height:               1,
