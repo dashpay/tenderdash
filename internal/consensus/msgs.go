@@ -6,6 +6,7 @@ import (
 
 	"github.com/cosmos/gogoproto/proto"
 
+	"github.com/dashpay/tenderdash/crypto"
 	cstypes "github.com/dashpay/tenderdash/internal/consensus/types"
 	"github.com/dashpay/tenderdash/internal/jsontypes"
 	"github.com/dashpay/tenderdash/libs/bits"
@@ -167,8 +168,8 @@ func (m *NewValidBlockMessage) validateWitnessParts() error {
 		}
 		return nil
 	}
-	if err := header.ValidateBasic(); err != nil {
-		return fmt.Errorf("wrong WitnessPartSetHeader: %w", err)
+	if len(header.Hash) != crypto.HashSize {
+		return fmt.Errorf("witnessPartSetHeader hash has %d bytes, want %d", len(header.Hash), crypto.HashSize)
 	}
 	if header.Total == 0 || header.Total > types.MaxBlockPartsCount {
 		return fmt.Errorf("witnessPartSetHeader total %d, want 1 to %d", header.Total, types.MaxBlockPartsCount)

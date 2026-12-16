@@ -52,7 +52,7 @@ func TestNewValidBlockWitnessFields(t *testing.T) {
 	witness := testWitnessParts()
 	legacy := &NewValidBlockMessage{Height: 7, Round: 2, BlockPartSetHeader: parts.Header(), BlockParts: parts.BitArray()}
 
-	t.Run("round trip", func(t *testing.T) {
+	t.Run("full-length witness hash round trip", func(t *testing.T) {
 		msg := *legacy
 		msg.WitnessPartSetHeader, msg.WitnessParts = headerPtr(witness.Header()), witness.BitArray()
 		pb, err := MsgToProto(&msg)
@@ -79,6 +79,7 @@ func TestNewValidBlockWitnessFields(t *testing.T) {
 		"bits without a header":    {nil, bits.NewBitArray(2)},
 		"total zero":               {&types.PartSetHeader{Hash: witness.Header().Hash}, nil},
 		"total above the bound":    {&tooMany, bits.NewBitArray(int(tooMany.Total))},
+		"empty hash":               {&types.PartSetHeader{Total: 2}, bits.NewBitArray(2)},
 		"short hash":               {&types.PartSetHeader{Total: 2, Hash: []byte{1}}, bits.NewBitArray(2)},
 	}
 	for name, tc := range testCases {
