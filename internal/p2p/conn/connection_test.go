@@ -1360,21 +1360,35 @@ func TestRecvConnAllowanceOnlyForSmallChannels(t *testing.T) {
 func TestRecvPacketMsgGrowthReservesBothBuffers(t *testing.T) {
 	for _, tc := range []struct {
 		limit int64
+		eof   bool
 		ok    bool
-	}{{limit: 119}, {limit: 120, ok: true}} {
+	}{
+		// A partial message grows from 40 to 80 bytes.
+		{limit: 119},
+		{limit: 120, ok: true},
+		// The final fragment needs only 40 + 60 bytes during the copy.
+		{limit: 99, eof: true},
+		{limit: 100, eof: true, ok: true},
+	} {
 		budget := NewRecvBudget(tc.limit)
 		ch := newRecvBudgetChannel(budget)
 		_, err := ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: make([]byte, 40)})
 		require.NoError(t, err)
-		// 40 -> 80 bytes: 40 + 80 live while copying.
-		_, err = ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: make([]byte, 20)})
+		msg, err := ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: make([]byte, 20), EOF: tc.eof})
 		if !tc.ok {
 			require.Error(t, err, "limit %d", tc.limit)
 			require.Equal(t, int64(40), budget.Used())
 			continue
 		}
 		require.NoError(t, err)
-		require.Equal(t, int64(cap(ch.recving)), budget.Used(), "the old buffer is released after the copy")
+		if tc.eof {
+			require.Len(t, msg, 60)
+			require.Equal(t, int64(60), budget.Used())
+			ch.releaseRecv()
+			require.Zero(t, budget.Used())
+		} else {
+			require.Equal(t, int64(cap(ch.recving)), budget.Used(), "the old buffer is released after the copy")
+		}
 	}
 }
 

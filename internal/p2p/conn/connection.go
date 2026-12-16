@@ -791,7 +791,10 @@ func (ch *channel) recvPacketMsg(packet tmp2p.PacketMsg) ([]byte, error) {
 	// over-allocates), reserving the growth against the shared budget before the
 	// buffer is enlarged so the configured limit bounds real assembly memory.
 	if recvReceived > cap(ch.recving) {
-		newCap := growRecvCap(cap(ch.recving), recvReceived, recvCap)
+		newCap := recvReceived
+		if !packet.EOF {
+			newCap = growRecvCap(cap(ch.recving), recvReceived, recvCap)
+		}
 		// Both arrays are live during the copy: reserve the new one in full and
 		// release the old one afterwards.
 		res, ok := ch.reserveRecv(int64(newCap))
