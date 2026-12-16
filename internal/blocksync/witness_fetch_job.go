@@ -51,6 +51,11 @@ func (e *errWitnessFetch) Unwrap() error {
 }
 
 func witnessErrorResult(peer PeerData, height int64, requestID uint64, err error, faulty bool) workerpool.Result {
+	var missing *client.ErrWitnessNotFound
+	if errors.As(err, &missing) && missing.Height != height {
+		err = fmt.Errorf("peer reported no sidecar at height %d, requested height %d", missing.Height, height)
+		faulty = true
+	}
 	return workerpool.Result{Err: &errWitnessFetch{
 		peerID:    peer.peerID,
 		connID:    peer.connID,

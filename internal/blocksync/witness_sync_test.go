@@ -356,6 +356,35 @@ func TestNoWitnessResponseAsksAnotherPeer(t *testing.T) {
 	require.Equal(t, types.NodeID("b"), peer.peerID)
 }
 
+func TestNoWitnessResponseHeightMismatch(t *testing.T) {
+	ctx := context.Background()
+	const height int64 = 7
+	peer := peerWithWitnessBase("archive", 1, 10, 1)
+	blockClient := clientmocks.NewBlockClient(t)
+	blockClient.On("GetWitness", mock.Anything, height, peer.peerID).Once().
+		Return(promise.New(func(_ func(*bcproto.WitnessResponse), reject func(error)) {
+			reject(&client.ErrWitnessNotFound{Height: height - 1})
+		}), nil)
+	blockClient.On("Send", mock.Anything, mock.MatchedBy(func(err p2p.PeerError) bool {
+		return err.NodeID == peer.peerID
+	})).Once().Return(nil)
+	applier := newBlockApplier(mocks.NewExecutor(t), mocks.NewBlockStore(t))
+	pool, results := newWitnessPool(t, blockClient, applier, log.NewNopLogger(), peer)
+	pool.pendingToApply[height] = pendingWitnessBlock(height, 1, true)
+	id, limit := pool.reserveWitnessRequest(height, peer.peerID, nil)
+
+	result := witnessFetchJobHandler(blockClient, peer, height, limit, id)(ctx)
+	var missing *client.ErrWitnessNotFound
+	require.NotErrorAs(t, result.Err, &missing, "the response cannot establish a missing range")
+	results <- result
+	require.NoError(t, pool.consumeJobResult(ctx, ctx))
+	_, present := pool.peerStore.Get(peer.peerID)
+	require.False(t, present, "a malformed response drops the peer")
+	pool.AddPeer(peer)
+	require.True(t, pool.peerStore.HasWitnessPeer(height))
+	require.True(t, pool.peerStore.HasWitnessPeer(height-1))
+}
+
 func TestWitnessFetchJobRefusesMalformedResponses(t *testing.T) {
 	testCases := []struct {
 		name   string
