@@ -458,15 +458,17 @@ func TestUnavailableSidecarIsReported(t *testing.T) {
 	require.Contains(t, logs.String(), "witness-archive-peers")
 }
 
-// A height whose sidecar no peer serves does not end block sync, however long
-// it waits and whatever peers advertise.
+// While syncing history, the node waits for a missing sidecar even if rotation
+// leaves only peers at or below the height to apply.
 func (suite *SynchronizerTestSuite) TestWaitForSyncKeepsSyncingWhileASidecarIsMissing() {
+	const height = int64(100)
 	for name, peers := range map[string][]PeerData{
-		"block servable":   {newPeerData("peer in range", 1, 100+maxCatchupGap)},
+		"block servable":   {newPeerData("peer in range", 1, height+maxCatchupGap)},
 		"nothing to fetch": nil,
+		"empty peer":       {newPeerData("starting", 0, 0)},
+		"level peer":       {newPeerData("level", 1, height)},
 	} {
 		suite.Run(name, func() {
-			const height = int64(100)
 			h := suite.newWaitForSyncHarness(height, peers...)
 			defer h.cancel()
 			h.setLastBlockTime(h.clock.Now().Add(-2 * staleBlockAge))
@@ -478,6 +480,21 @@ func (suite *SynchronizerTestSuite) TestWaitForSyncKeepsSyncingWhileASidecarIsMi
 			suite.Require().False(ended, "block sync ended after %s waiting for a sidecar", elapsed)
 		})
 	}
+}
+
+func (suite *SynchronizerTestSuite) TestWaitForSyncHandsOverWithRecentBlockAndMissingSidecar() {
+	const height = int64(100)
+	h := suite.newWaitForSyncHarness(height, newPeerData("level", 1, height))
+	defer h.cancel()
+	h.sync.mtx.Lock()
+	h.sync.pendingToApply[height] = pendingWitnessBlock(height, 1, true)
+	h.sync.mtx.Unlock()
+
+	h.clock.Advance(switchToConsensusIntervalSeconds * time.Second)
+	caughtUp, ended := h.result(2 * time.Second)
+	suite.Require().True(ended, "a recent block allows immediate handover at the tip")
+	suite.Require().True(caughtUp)
+	suite.Require().Equal(height, h.target)
 }
 
 // The witness of a block pending above the height to apply comes back with the

@@ -621,7 +621,9 @@ func (s *Synchronizer) WaitForSync(ctx context.Context) (caughtUp bool, targetHe
 			if age := now.Sub(st.lastBlockTime); !recent || tipAge-age > tipGain {
 				atTipSince, tipAge = now, age
 			}
-			if st.hasPeers && st.height >= st.maxPeerHeight {
+			// Rotation can leave only lagging peers. Hand a missing sidecar
+			// over to consensus only when the last applied block is recent.
+			if st.hasPeers && st.height >= st.maxPeerHeight && (!st.awaitingSidecar || recent) {
 				return true, target
 			}
 			// Only far back in the chain's history does the distance to what peers
