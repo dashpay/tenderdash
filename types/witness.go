@@ -47,6 +47,17 @@ var (
 	ErrInvalidWitnessCommitment = errors.New("invalid witness commitment")
 )
 
+// ErrSidecarTooLarge reports the encoded size of all witness entries in a
+// proposed block when it exceeds Block.MaxWitnessBytes.
+type ErrSidecarTooLarge struct {
+	Max    int64
+	Actual int64
+}
+
+func (e ErrSidecarTooLarge) Error() string {
+	return fmt.Sprintf("sidecar of %d bytes exceeds the maximum %d", e.Actual, e.Max)
+}
+
 // NewWitnessEnvelope builds a version-1 transaction committing to witness.
 // The body may be empty. An empty witness is hashed like any other input,
 // but ValidateWitnessPair rejects the resulting pair.
@@ -183,7 +194,7 @@ func validateWitnesses(txs Txs, witnesses WitnessData, enabled bool, maxWitnessB
 		return false, ErrWitnessesForbidden
 	}
 	if size > maxWitnessBytes {
-		return false, ErrWitnessTooLarge{Max: maxWitnessBytes, Actual: size}
+		return false, ErrSidecarTooLarge{Max: maxWitnessBytes, Actual: size}
 	}
 	return true, nil
 }

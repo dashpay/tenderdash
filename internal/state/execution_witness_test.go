@@ -181,7 +181,7 @@ func TestCreateProposalBlockRefusesInvalidWitnesses(t *testing.T) {
 		"added witness over the budget": {20,
 			&abci.TxRecord{Action: abci.TxRecord_ADDED, Tx: witnessEnvelope(make([]byte, 19), "x"),
 				Witness: make([]byte, 19)},
-			types.ErrWitnessTooLarge{Max: 20, Actual: 21}},
+			types.ErrSidecarTooLarge{Max: 20, Actual: 21}},
 		"witnesses forbidden": {0,
 			&abci.TxRecord{Action: abci.TxRecord_UNMODIFIED, Tx: e1, Witness: w1},
 			types.ErrWitnessesForbidden},
@@ -191,6 +191,10 @@ func TestCreateProposalBlockRefusesInvalidWitnesses(t *testing.T) {
 			f := newWitnessExecFixture(t, version3, tc.maxWitnessBytes)
 			_, _, _, err := f.prepare(t, types.Txs{plain, e1}, types.WitnessData{nil, w1}, []*abci.TxRecord{tc.record})
 			require.ErrorIs(t, err, tc.wantErr)
+			var tooLarge types.ErrSidecarTooLarge
+			if errors.As(err, &tooLarge) {
+				require.ErrorContains(t, err, "sidecar of 21 bytes exceeds the maximum 20")
+			}
 		})
 	}
 }
