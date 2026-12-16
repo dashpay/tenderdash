@@ -101,7 +101,9 @@ func TestApplyBlock(t *testing.T) {
 	require.NoError(t, err)
 	blockID := types.BlockID{Hash: block.Hash(), PartSetHeader: bps.Header()}
 
-	state, err = blockExec.ApplyBlock(ctx, state, blockID, block, new(types.Commit), types.VerifiedCommit{})
+	state, err = blockExec.ApplyBlockWithWitnesses(
+		ctx, state, blockID, block, sm.BlockWitnesses{}, new(types.Commit), types.VerifiedCommit{},
+	)
 	require.NoError(t, err)
 
 	// State for next block
@@ -197,7 +199,9 @@ func TestFinalizeBlockByzantineValidators(t *testing.T) {
 
 	blockID := types.BlockID{Hash: block.Hash(), PartSetHeader: bps.Header()}
 
-	_, err = blockExec.ApplyBlock(ctx, state, blockID, block, new(types.Commit), types.VerifiedCommit{})
+	_, err = blockExec.ApplyBlockWithWitnesses(
+		ctx, state, blockID, block, sm.BlockWitnesses{}, new(types.Commit), types.VerifiedCommit{},
+	)
 	require.NoError(t, err)
 
 	// TODO check state and mempool
@@ -1188,7 +1192,9 @@ func TestFinalizeBlockValidatorUpdatesResultingInEmptySet(t *testing.T) {
 	}
 
 	assert.NotPanics(t, func() {
-		state, err = blockExec.ApplyBlock(ctx, state, blockID, block, new(types.Commit), types.VerifiedCommit{})
+		state, err = blockExec.ApplyBlockWithWitnesses(
+			ctx, state, blockID, block, sm.BlockWitnesses{}, new(types.Commit), types.VerifiedCommit{},
+		)
 	})
 	assert.NotNil(t, err)
 	assert.NotEmpty(t, state.Validators.Validators)
@@ -1733,14 +1739,9 @@ func txsToTxRecords(txs []types.Tx) []*abci.TxRecord {
 	return trs
 }
 
-// TestApplyBlockValidatesBlock pins the invariant that ApplyBlock rejects an
-// invalid block.
-//
-// ApplyBlock calls ProcessProposal with verify=false and relies solely on the
-// ValidateBlockWithRoundState inside FinalizeBlock. That coupling is invisible
-// from either function on its own, so removing FinalizeBlock's validation as
-// "redundant" would silently leave the block sync apply path with no validation
-// at all. This test fails if that happens.
+// TestApplyBlockValidatesBlock checks that replay rejects invalid blocks.
+// ApplyBlockWithWitnesses calls ProcessProposal with verify=false and relies
+// on ValidateBlockWithRoundState inside FinalizeBlock for validation.
 func TestApplyBlockValidatesBlock(t *testing.T) {
 	app := &testApp{}
 	logger := log.NewNopLogger()
@@ -1779,8 +1780,10 @@ func TestApplyBlockValidatesBlock(t *testing.T) {
 	require.NoError(t, err)
 	blockID := types.BlockID{Hash: block.Hash(), PartSetHeader: bps.Header()}
 
-	_, err = blockExec.ApplyBlock(ctx, state, blockID, block, new(types.Commit), types.VerifiedCommit{})
-	require.Error(t, err, "ApplyBlock must reject a block that fails validation")
+	_, err = blockExec.ApplyBlockWithWitnesses(
+		ctx, state, blockID, block, sm.BlockWitnesses{}, new(types.Commit), types.VerifiedCommit{},
+	)
+	require.Error(t, err, "ApplyBlockWithWitnesses must reject a block that fails validation")
 	require.ErrorAs(t, err, &sm.ErrInvalidBlock{})
 
 	// and it must be rejected before the state store is advanced
@@ -1872,7 +1875,7 @@ func (f verifiedCommitFixture) verify(commit *types.Commit) (types.VerifiedCommi
 	return f.blockExec.VerifyCommit(f.verifiedAgainst, f.blockID, 1, commit)
 }
 
-// blockWith builds the height 2 block carrying lastCommit, ready for ApplyBlock.
+// blockWith builds the height 2 block carrying lastCommit.
 func (f verifiedCommitFixture) blockWith(lastCommit *types.Commit) *types.Block {
 	proposer := f.state.GetProposerFromState(2, 0).ProTxHash
 	block := f.state.MakeBlock(2, factory.MakeNTxs(2, 10), lastCommit, nil, proposer, 0)
@@ -1880,9 +1883,8 @@ func (f verifiedCommitFixture) blockWith(lastCommit *types.Commit) *types.Block 
 	return block
 }
 
-// applyNext runs the height 2 block carrying lastCommit through ApplyBlock,
-// offering lastCommitVerified as the verification of that LastCommit, and
-// returns the resulting error.
+// applyNext applies the height 2 block carrying lastCommit and offers
+// lastCommitVerified as proof of its verification.
 func (f verifiedCommitFixture) applyNext(
 	t *testing.T,
 	lastCommit *types.Commit,
@@ -1892,7 +1894,9 @@ func (f verifiedCommitFixture) applyNext(
 	block := f.blockWith(lastCommit)
 	bps, err := block.MakePartSet(testPartSize)
 	require.NoError(t, err)
-	_, err = f.blockExec.ApplyBlock(f.ctx, f.state, block.BlockID(bps), block, new(types.Commit), lastCommitVerified)
+	_, err = f.blockExec.ApplyBlockWithWitnesses(
+		f.ctx, f.state, block.BlockID(bps), block, sm.BlockWitnesses{}, new(types.Commit), lastCommitVerified,
+	)
 	return err
 }
 
@@ -1984,12 +1988,9 @@ func TestVerifyCommitReturnsVerification(t *testing.T) {
 	})
 }
 
-// TestApplyBlockSkipsVerifiedLastCommit checks the ApplyBlock flow: with the
-// verification of the commit it just verified, ApplyBlock for the next block
-// does not threshold-verify that commit again, while a LastCommit the
-// verification does not cover is verified — and rejected when forged. Block
-// sync does not call ApplyBlock; TestBlockApplierSkipsTheLastCommitItVerified
-// pins its flow.
+// TestApplyBlockSkipsVerifiedLastCommit checks that ApplyBlockWithWitnesses
+// skips threshold verification only when the proof covers the block's LastCommit.
+// TestBlockApplierSkipsTheLastCommitItVerified covers block sync separately.
 func TestApplyBlockSkipsVerifiedLastCommit(t *testing.T) {
 	t.Run("verified commit is not re-verified", func(t *testing.T) {
 		f := newVerifiedCommitFixture(t)
@@ -1997,7 +1998,7 @@ func TestApplyBlockSkipsVerifiedLastCommit(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, f.applyNext(t, f.commit, verified))
 		// once in validateBlock and once in ValidateBlockWithRoundState: the two
-		// threshold verifications ApplyBlock would otherwise run on LastCommit
+		// threshold verifications otherwise performed on LastCommit
 		require.Equal(t, 2.0, f.skipped.Value(),
 			"a commit the verification covers must not be verified again")
 	})
