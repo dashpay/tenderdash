@@ -157,7 +157,7 @@ func ConsensusChannelDescriptors() map[ChannelID]*ChannelDescriptor {
 			SendQueueCapacity:   64,
 			RecvBufferCapacity:  512,
 			RecvMessageCapacity: maxMsgSize,
-			// Holds a full queue of maximum-size block parts.
+			// Covers the configured receive buffer of maximum-size block parts.
 			RecvQueueBytes: 100 << 20,
 			Name:           "data",
 		},
@@ -167,7 +167,7 @@ func ConsensusChannelDescriptors() map[ChannelID]*ChannelDescriptor {
 			SendQueueCapacity:   64,
 			RecvBufferCapacity:  4096,
 			RecvMessageCapacity: maxMsgSize,
-			// Holds a full queue of votes carrying the maximum number of
+			// Covers the configured receive buffer of votes with the maximum number of
 			// THRESHOLD_RECOVER_RAW (signature request) extensions, the type Dash
 			// Platform uses. Applications with larger extensions, such as
 			// THRESHOLD_RECOVER, should raise this cap.

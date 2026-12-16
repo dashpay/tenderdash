@@ -515,11 +515,9 @@ func TestPQSchedulerDropsReleaseRecvCharge(t *testing.T) {
 	require.Zero(t, b.used(), "shutdown must release every message still held")
 }
 
-// TestConsensusRecvQueueBytesAdmitCountBound checks that, under the blocking
-// queue types, the byte cap of each consensus channel admits as many honest
-// maximum-size messages as the queue holds, so the cap does not drop messages
-// the count bound would have queued.
-func TestConsensusRecvQueueBytesAdmitCountBound(t *testing.T) {
+// Each consensus cap must cover the configured buffers and any pending message.
+// The priority scheduler can also queue messages internally up to the byte cap.
+func TestConsensusRecvQueueBytesAdmitConfiguredBuffers(t *testing.T) {
 	hash := make([]byte, 32)
 	aunts := make([][]byte, 11) // proof depth for MaxBlockPartsCount parts
 	for i := range aunts {
@@ -558,15 +556,15 @@ func TestConsensusRecvQueueBytesAdmitCountBound(t *testing.T) {
 		VoteSetBitsChannel: {Message: &tmcons.VoteSetBits{Height: math.MaxInt64, Round: math.MaxInt32,
 			Type: tmproto.PrecommitType, BlockID: blockID, Votes: bitArray(types.MaxVotesCount)}},
 	}
-	// Messages each queue type holds for a channel of the given buffer size.
-	countBound := map[string]func(size int) int{
+	// Minimum number of messages each byte cap must admit.
+	bufferDepth := map[string]func(size int) int{
 		queueTypeFifo: func(size int) int { return size },
 		// Enqueue and dequeue buffers of half the even-rounded size, plus the
 		// message the scheduler holds while the dequeue buffer is full.
 		queueTypePriority: func(size int) int { return size + size%2 + 1 },
 	}
-	// assemblyCap is the capacity of a receive buffer that grew by doubling,
-	// from one default-size packet, to hold an n-byte message.
+	// Use an upper bound on the assembly buffer capacity. Growth on the final
+	// packet can allocate exactly the remaining space instead of doubling.
 	packet := conn.DefaultMConnConfig().MaxPacketMsgPayloadSize
 	assemblyCap := func(n, maxCap int) int {
 		if n <= packet {
@@ -597,7 +595,7 @@ func TestConsensusRecvQueueBytesAdmitCountBound(t *testing.T) {
 				require.NoError(t, err)
 				q := factory(desc.RecvBufferCapacity, overflowWait)
 				defer func() { q.close(); <-q.closed() }()
-				held := countBound[queueType](desc.RecvBufferCapacity)
+				held := bufferDepth[queueType](desc.RecvBufferCapacity)
 				for i := 0; i < held; i++ {
 					select {
 					case q.enqueue() <- envelope:
