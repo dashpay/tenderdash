@@ -35,6 +35,12 @@ func validateBlock(state State, block *types.Block, lastCommit types.VerifiedCom
 	if err := validateCoreChainLock(block, state); err != nil {
 		return err
 	}
+	// Before activation the field stays unchecked, as earlier releases leave it.
+	if state.ConsensusParams.Version.SegregatedWitnessEnabled() {
+		if err := block.ValidateWitnessCommitment(state.ConsensusParams); err != nil {
+			return err
+		}
+	}
 
 	// Validate app info
 	hashCP, err := state.ConsensusParams.Hash()

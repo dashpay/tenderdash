@@ -758,6 +758,81 @@ func (_c *BlockStore_SaveBlock_Call) RunAndReturn(run func(block *types.Block, b
 	return _c
 }
 
+// SaveBlockWithWitness provides a mock function for the type BlockStore
+func (_mock *BlockStore) SaveBlockWithWitness(block *types.Block, blockParts *types.PartSet, seenCommit *types.Commit, witnessParts *types.PartSet, status types.WitnessStatus) error {
+	ret := _mock.Called(block, blockParts, seenCommit, witnessParts, status)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SaveBlockWithWitness")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(*types.Block, *types.PartSet, *types.Commit, *types.PartSet, types.WitnessStatus) error); ok {
+		r0 = returnFunc(block, blockParts, seenCommit, witnessParts, status)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// BlockStore_SaveBlockWithWitness_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'SaveBlockWithWitness'
+type BlockStore_SaveBlockWithWitness_Call struct {
+	*mock.Call
+}
+
+// SaveBlockWithWitness is a helper method to define mock.On call
+//   - block *types.Block
+//   - blockParts *types.PartSet
+//   - seenCommit *types.Commit
+//   - witnessParts *types.PartSet
+//   - status types.WitnessStatus
+func (_e *BlockStore_Expecter) SaveBlockWithWitness(block any, blockParts any, seenCommit any, witnessParts any, status any) *BlockStore_SaveBlockWithWitness_Call {
+	return &BlockStore_SaveBlockWithWitness_Call{Call: _e.mock.On("SaveBlockWithWitness", block, blockParts, seenCommit, witnessParts, status)}
+}
+
+func (_c *BlockStore_SaveBlockWithWitness_Call) Run(run func(block *types.Block, blockParts *types.PartSet, seenCommit *types.Commit, witnessParts *types.PartSet, status types.WitnessStatus)) *BlockStore_SaveBlockWithWitness_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 *types.Block
+		if args[0] != nil {
+			arg0 = args[0].(*types.Block)
+		}
+		var arg1 *types.PartSet
+		if args[1] != nil {
+			arg1 = args[1].(*types.PartSet)
+		}
+		var arg2 *types.Commit
+		if args[2] != nil {
+			arg2 = args[2].(*types.Commit)
+		}
+		var arg3 *types.PartSet
+		if args[3] != nil {
+			arg3 = args[3].(*types.PartSet)
+		}
+		var arg4 types.WitnessStatus
+		if args[4] != nil {
+			arg4 = args[4].(types.WitnessStatus)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+			arg4,
+		)
+	})
+	return _c
+}
+
+func (_c *BlockStore_SaveBlockWithWitness_Call) Return(err error) *BlockStore_SaveBlockWithWitness_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *BlockStore_SaveBlockWithWitness_Call) RunAndReturn(run func(block *types.Block, blockParts *types.PartSet, seenCommit *types.Commit, witnessParts *types.PartSet, status types.WitnessStatus) error) *BlockStore_SaveBlockWithWitness_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Size provides a mock function for the type BlockStore
 func (_mock *BlockStore) Size() int64 {
 	ret := _mock.Called()
