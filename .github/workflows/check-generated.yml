@@ -28,7 +28,13 @@ concurrency:
 
 jobs:
   check-mocks:
-    runs-on: ubuntu-26.04
+    # Self-hosted when the repository variable RUNNER_SELFHOSTED is set, except
+    # for pull requests from forks and Dependabot; see tests.yml.
+    runs-on: >-
+      ${{ (github.event_name != 'pull_request'
+      || (github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login != 'dependabot[bot]'))
+      && vars.RUNNER_SELFHOSTED || 'ubuntu-26.04' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -41,6 +47,10 @@ jobs:
             **/*.go
             .mockery.yaml
             .github/workflows/check-generated.yml
+            .github/actions/runner-prepare/**
+
+      - uses: ./.github/actions/runner-prepare
+        if: env.GIT_DIFF
 
       - uses: actions/setup-go@v7.1.0
         if: env.GIT_DIFF
@@ -58,7 +68,16 @@ jobs:
 
 
           readonly MOCKERY=3.8.1  # N.B. no leading "v"
-          curl -sL "https://github.com/vektra/mockery/releases/download/v${MOCKERY}/mockery_${MOCKERY}_Linux_x86_64.tar.gz" | tar -C /usr/local/bin -xzf -
+          # The runner's architecture, and a directory the job owns: a
+          # self-hosted runner may be ARM64 and cannot write to /usr/local.
+          case "${RUNNER_ARCH}" in
+            X64) arch=x86_64 ;;
+            ARM64) arch=arm64 ;;
+            *) echo "no mockery build for ${RUNNER_ARCH}"; exit 1 ;;
+          esac
+          mkdir -p "${RUNNER_TEMP}/bin"
+          curl -sSfL "https://github.com/vektra/mockery/releases/download/v${MOCKERY}/mockery_${MOCKERY}_Linux_${arch}.tar.gz" | tar -C "${RUNNER_TEMP}/bin" -xzf - mockery
+          export PATH="${RUNNER_TEMP}/bin:${PATH}"
           make mockery 2>/dev/null
 
           if ! git diff --exit-code ; then
@@ -71,7 +90,13 @@ jobs:
           fi
 
   check-proto:
-    runs-on: ubuntu-26.04
+    # Self-hosted when the repository variable RUNNER_SELFHOSTED is set, except
+    # for pull requests from forks and Dependabot; see tests.yml.
+    runs-on: >-
+      ${{ (github.event_name != 'pull_request'
+      || (github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login != 'dependabot[bot]'))
+      && vars.RUNNER_SELFHOSTED || 'ubuntu-26.04' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -84,6 +109,10 @@ jobs:
             buf.gen.yaml
             buf.lock
             .github/workflows/check-generated.yml
+            .github/actions/runner-prepare/**
+
+      - uses: ./.github/actions/runner-prepare
+        if: env.GIT_DIFF
 
       - uses: actions/setup-go@v7.1.0
         if: env.GIT_DIFF

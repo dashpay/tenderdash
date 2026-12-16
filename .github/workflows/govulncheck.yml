@@ -20,10 +20,21 @@ concurrency:
 jobs:
   govulncheck:
     name: govulncheck
-    runs-on: ubuntu-26.04
+    # Self-hosted when the repository variable RUNNER_SELFHOSTED is set, except
+    # for pull requests from forks and Dependabot; see tests.yml.
+    runs-on: >-
+      ${{ (github.event_name != 'pull_request'
+      || (github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login != 'dependabot[bot]'))
+      && vars.RUNNER_SELFHOSTED || 'ubuntu-26.04' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/runner-prepare
+        name: Prepare runner and libpcap
+        with:
+          libpcap: true
 
       # Runs after checkout so the Go cache key files exist; listing this
       # workflow file keeps its cache separate from other workflows.
@@ -36,9 +47,6 @@ jobs:
 
       - name: Install BLS library
         uses: ./.github/actions/bls
-
-      - name: Install libpcap
-        run: sudo apt-get update && sudo apt-get install --yes libpcap-dev
 
       - name: Check the allowlist gate
         run: python3 -B -m unittest discover -s scripts/tests -p test_govulncheck_gate.py

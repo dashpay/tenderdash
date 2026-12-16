@@ -17,7 +17,17 @@ concurrency:
 
 jobs:
   tests:
-    runs-on: ubuntu-26.04
+    # The repository variable RUNNER_SELFHOSTED names a self-hosted runner
+    # label. Pushes and pull requests from this repository run there while it
+    # is set. Pull requests from forks and from Dependabot, and everything
+    # when the variable is unset, run on the GitHub-hosted runner. GitHub has
+    # no fallback between labels: if the self-hosted runners are down, delete
+    # the variable and re-run.
+    runs-on: >-
+      ${{ (github.event_name != 'pull_request'
+      || (github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.login != 'dependabot[bot]'))
+      && vars.RUNNER_SELFHOSTED || 'ubuntu-26.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -31,6 +41,7 @@ jobs:
           PATTERNS: |
             .github/workflows/tests.yml
             .github/actions/bls/**
+            .github/actions/runner-prepare/**
             third_party/bls-signatures/**
             **/**.go
             "!test/"
@@ -39,23 +50,23 @@ jobs:
             go.sum
             Makefile
 
+      - uses: ./.github/actions/runner-prepare
+        name: Prepare runner and libpcap
+        if: env.GIT_DIFF
+        with:
+          libpcap: true
+
       - uses: actions/setup-go@v7.1.0
         if: env.GIT_DIFF
         with:
           go-version: "1.27.5"
 
-      - name: Install libpcap
-        if: env.GIT_DIFF
-        run: sudo apt-get update && sudo apt-get install --yes libpcap-dev
-
+      # Exports the cgo flags for the BLS library to the following steps.
       - uses: ./.github/actions/bls
         name: Install BLS library
         if: env.GIT_DIFF
 
       - name: Run Go Tests
         if: env.GIT_DIFF
-        env:
-          CGO_LDFLAGS: "-L/usr/local/lib -ldashbls -lrelic_s -lmimalloc-secure -lgmp"
-          CGO_CXXFLAGS: "-I/usr/local/include"
         run: |
           make test-group-${{ matrix.part }} NUM_SPLIT=6
