@@ -3,6 +3,7 @@ package consensus
 import (
 	"context"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"path/filepath"
 	"sync"
@@ -36,15 +37,20 @@ const (
 
 // envelopeWireFieldTag wraps msg in a p2pproto.Envelope, marshals it, and
 // returns the top-level protobuf field number on the wire.
-func envelopeWireFieldTag(t *testing.T, msg proto.Message) uint64 {
-	t.Helper()
+func envelopeWireFieldTag(msg proto.Message) (uint64, error) {
 	var env p2pproto.Envelope
-	require.NoError(t, env.Wrap(msg))
+	if err := env.Wrap(msg); err != nil {
+		return 0, err
+	}
 	bz, err := env.Marshal()
-	require.NoError(t, err)
+	if err != nil {
+		return 0, err
+	}
 	tag, n := binary.Uvarint(bz)
-	require.Greater(t, n, 0, "envelope must start with a valid protobuf varint tag")
-	return tag >> 3
+	if n <= 0 {
+		return 0, errors.New("envelope must start with a valid protobuf varint tag")
+	}
+	return tag >> 3, nil
 }
 
 // mockActivatingConsensusParamsUpdate returns a complete CONSENSUS_VERSION_3
@@ -73,38 +79,50 @@ func mockActivatingConsensusParamsUpdate(t *testing.T, base types.ConsensusParam
 }
 
 type recordedWireTag struct {
-	nodeID types.NodeID
-	height int64
-	tag    uint64
+	nodeID       types.NodeID
+	senderHeight int64
+	partHeight   int64
+	tag          uint64
 }
 
 type wireTagRecorder struct {
 	mu      sync.Mutex
-	t       *testing.T
+	err     error
 	states  map[types.NodeID]*State
 	records []recordedWireTag
 }
 
 func (r *wireTagRecorder) record(nodeID types.NodeID, msg proto.Message) {
-	tag := envelopeWireFieldTag(r.t, msg)
+	tag, err := envelopeWireFieldTag(msg)
+	if err != nil {
+		r.mu.Lock()
+		if r.err == nil {
+			r.err = fmt.Errorf("recording %T from node %s: %w", msg, nodeID, err)
+		}
+		r.mu.Unlock()
+		return
+	}
 	if tag < envelopeTagWitnessPart || tag > envelopeTagNoWitnessResponse {
 		return
 	}
-	var h int64
+	rec := recordedWireTag{nodeID: nodeID, tag: tag}
 	if cs := r.states[nodeID]; cs != nil {
-		h = cs.GetStateData().Height
+		rec.senderHeight = cs.GetStateData().Height
+	}
+	if part, ok := msg.(*tmcons.WitnessPart); ok {
+		rec.partHeight = part.Height
 	}
 	r.mu.Lock()
-	r.records = append(r.records, recordedWireTag{nodeID: nodeID, height: h, tag: tag})
+	r.records = append(r.records, rec)
 	r.mu.Unlock()
 }
 
-func (r *wireTagRecorder) snapshot() []recordedWireTag {
+func (r *wireTagRecorder) snapshot() ([]recordedWireTag, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	out := make([]recordedWireTag, len(r.records))
 	copy(out, r.records)
-	return out
+	return out, r.err
 }
 
 type wireTagRecordingChannel struct {
@@ -121,10 +139,23 @@ func (ch *wireTagRecordingChannel) Send(ctx context.Context, envelope p2p.Envelo
 // TestEnvelopeWitnessWireTags verifies the exact protobuf field numbers
 // (34-37) for witness messages on the P2P Envelope wire format.
 func TestEnvelopeWitnessWireTags(t *testing.T) {
-	require.Equal(t, uint64(envelopeTagWitnessPart), envelopeWireFieldTag(t, &tmcons.WitnessPart{Height: 1}))
-	require.Equal(t, uint64(envelopeTagWitnessRequest), envelopeWireFieldTag(t, &bcproto.WitnessRequest{Height: 1}))
-	require.Equal(t, uint64(envelopeTagWitnessResponse), envelopeWireFieldTag(t, &bcproto.WitnessResponse{Height: 1}))
-	require.Equal(t, uint64(envelopeTagNoWitnessResponse), envelopeWireFieldTag(t, &bcproto.NoWitnessResponse{Height: 1}))
+	for want, msg := range map[uint64]proto.Message{
+		envelopeTagWitnessPart:       &tmcons.WitnessPart{Height: 1},
+		envelopeTagWitnessRequest:    &bcproto.WitnessRequest{Height: 1},
+		envelopeTagWitnessResponse:   &bcproto.WitnessResponse{Height: 1},
+		envelopeTagNoWitnessResponse: &bcproto.NoWitnessResponse{Height: 1},
+	} {
+		tag, err := envelopeWireFieldTag(msg)
+		require.NoError(t, err)
+		require.Equal(t, want, tag, "%T", msg)
+	}
+}
+
+func TestWireTagRecorderReportsErrors(t *testing.T) {
+	var recorder wireTagRecorder
+	recorder.record("peer", &tmproto.ConsensusParams{})
+	_, err := recorder.snapshot()
+	require.Error(t, err)
 }
 
 // TestNoWitnessEnvelopeTagsBeforeActivation runs a 4-node network starting at
@@ -193,7 +224,7 @@ func TestNoWitnessEnvelopeTagsBeforeActivation(t *testing.T) {
 		)
 	}
 
-	recorder := &wireTagRecorder{t: t, states: make(map[types.NodeID]*State, nodes)}
+	recorder := &wireTagRecorder{states: make(map[types.NodeID]*State, nodes)}
 	rts := setupWithChannels(ctx, t, nodes, states, 100,
 		func(nodeID types.NodeID, _ p2p.ChannelID, ch p2p.Channel) p2p.Channel {
 			return &wireTagRecordingChannel{Channel: ch, nodeID: nodeID, recorder: recorder}
@@ -220,13 +251,15 @@ func TestNoWitnessEnvelopeTagsBeforeActivation(t *testing.T) {
 		}
 	}
 
-	records := recorder.snapshot()
+	records, err := recorder.snapshot()
+	require.NoError(t, err)
 	require.NotEmpty(t, records, "Envelope tag 34 (WitnessPart) must be sent once version 3 sidecars activate")
 	for _, rec := range records {
-		require.GreaterOrEqual(t, rec.height, activationHeight,
+		require.GreaterOrEqual(t, rec.senderHeight, activationHeight,
 			"witness Envelope tag %d sent at height %d before activation height %d",
-			rec.tag, rec.height, activationHeight)
+			rec.tag, rec.senderHeight, activationHeight)
 		require.Equal(t, uint64(envelopeTagWitnessPart), rec.tag)
+		require.GreaterOrEqual(t, rec.partHeight, activationHeight, "node %s sent a pre-activation part", rec.nodeID)
 	}
 }
 
