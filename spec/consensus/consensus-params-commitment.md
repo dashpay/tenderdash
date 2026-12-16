@@ -1,13 +1,10 @@
 # Full Consensus Parameter Commitment
 
-**DRAFT.** This is a design proposal for the Tenderdash side of the change,
-not implemented consensus behavior. A separate implementation change adds the
-schema with its generated bindings, part of the application-version removal (see
-[application version](#application-version-is-not-a-consensus-parameter)) and
-the rule that a version 3 genesis sets the proposer liveness pair (see
-[activation](#activation-and-ordinary-updates)); runtime support and activation
-are deliberately deferred.
-MUST, MUST NOT and SHOULD describe the target implementation.
+**DRAFT.** This page describes the Tenderdash side of the full commitment.
+The main implementation is in [#1692](https://github.com/dashpay/tenderdash/pull/1692),
+[#1694](https://github.com/dashpay/tenderdash/pull/1694) and
+[#1695](https://github.com/dashpay/tenderdash/pull/1695).
+[#1715](https://github.com/dashpay/tenderdash/pull/1715) enables version 3.
 
 The protocol-level content of this change is specified in the DIP
 "Full Consensus Parameter Commitment for Platform"
@@ -32,11 +29,11 @@ implementation is accepted against.
 
 | Scenario | Required result |
 | --- | --- |
-| Change any effective parameter, including evidence limits, timeout or threshold presence | The full commitment changes; a substituted snapshot fails authentication. |
+| Change any effective parameter, including evidence limits, a timeout or the numeric voting-power threshold override | The full commitment changes; a substituted snapshot fails authentication. |
 | Equivalent complete state reached through different partial updates | Identical canonical bytes and hash; raw ABCI patches are never hashed. |
 | Omit the version group in a partial update | Retain the current consensus version. Any update lowering it is rejected. |
 | Raise the consensus version to 3 at height H | H-1 signs the full next-parameter hash; H uses the full current-parameter hash. |
-| Attempt activation with incomplete groups or duration fields | Reject before accepting a candidate; unauthenticated legacy values cannot fill gaps. |
+| Attempt activation with a missing group, duration or voting-power threshold | Reject before accepting a candidate; unauthenticated legacy values cannot fill gaps. |
 | Verify parameters of FULL history with a changed threshold (light client, RPC) | Authenticate each required height's parameters against that height's signed hash; the threshold is the one the authenticated parameters state. |
 | Replay or restart across activation | Hash each height's parameters by their own consensus version; produce the original block IDs and verify the original signatures. |
 | Receive unknown consensus versions, unsupported parameter fields or noncanonical snapshot bytes | Fail closed; never silently downgrade or omit a new parameter. |
@@ -200,17 +197,18 @@ on its own: an absent one is kept, a present value sets it and a present `0` is
 rejected. Below version 3 an update naming only one of the two clears the other,
 which is then derived from the named one rather than retained
 ([`types/params.go:542`](../../types/params.go)).
-The commitment DIP requires conformance vectors for snapshots whose pair is named in one field, in both and in neither; node tests cover how an update sets the pair.
+Every valid FULL conformance snapshot contains both positive durations. Node
+tests cover how partial updates merge them and how legacy parameters derive
+defaults.
 
 Tags 18 and 19 commit `BlockParams` fields 4 and 5, which segregated witness
 ([#1673](https://github.com/dashpay/tenderdash/pull/1673)) defines; its
-specification sets their validation rules, including that a non-zero value
-requires consensus version 3. Until segregated witness is implemented, both
-are zero, which forbids witnesses, and the snapshot omits them as zero scalars.
-`types.BlockParams` carries them and Tenderdash rejects a non-zero
-`max_witness_bytes` or `witness_retention` until segregated witness is
-implemented (see
-[Integration and implementation sequence](#integration-and-implementation-sequence)).
+specification sets their validation rules. Earlier binaries that omit both fields
+from `types.BlockParams` discard them in ABCI updates. Tenderdash now retains
+and rejects non-zero values until [#1715](https://github.com/dashpay/tenderdash/pull/1715)
+enables version 3. That change permits positive values only at version 3 or
+later. Canonical encoding omits either field when its effective value is zero.
+A zero `max_witness_bytes` forbids witnesses.
 
 ## Canonical bytes and domain
 
@@ -218,7 +216,7 @@ implemented (see
 commitment DIP, "Canonical bytes and hash". Stable-marshaler options in the
 source schema support the implementation but are not the cross-language
 definition. The shared
-[conformance vectors](https://github.com/dashpay/tenderdash/blob/feat/consensus-params-v3-hash/spec/consensus/consensus-params-commitment-vectors.json)
+[conformance vectors](consensus-params-commitment-vectors.json)
 (`spec/consensus/consensus-params-commitment-vectors.json`) are kept in this
 repository, next to the tests that read them; the commitment DIP embeds
 one vector, links the file and requires implementations to reproduce them.
@@ -226,8 +224,8 @@ one vector, links the file and requires implementations to reproduce them.
 ## Activation and ordinary updates
 
 The height table, the rule that the update raising the consensus version to 3
-supplies all seven groups and every duration, the merge rule of the voting-power
-threshold, the genesis requirements and the rule for
+supplies all seven groups, every duration and the voting-power threshold, the
+merge rule of the threshold, the genesis requirements and the rule for
 `ResponseInitChain.consensus_params` are specified by the commitment DIP,
 "Activation and ordinary updates". Tenderdash implements them as follows.
 
@@ -240,31 +238,38 @@ threshold, the genesis requirements and the rule for
   later that leaves `timeout.proposer_heartbeat` or `timeout.proposer_silence`
   unset or `0`, and Tenderdash fills in no values. Every other duration is either required or, when its whole group is omitted,
   filled with defaults when the genesis loads, so
-  `RequestInitChain.consensus_params` then carries every duration. A genesis
-  below version 3 may still leave the pair unset.
+  `RequestInitChain.consensus_params` then carries every duration. A FULL genesis
+  also explicitly sets `consensus_params.validator.threshold` to `0` for the
+  quorum-type default or a positive override. Below version 3, the genesis may
+  leave the pair and threshold unset.
 * **`ResponseInitChain.consensus_params`.** Tenderdash checks a response that
   raises the version from below 3 to 3 or later for completeness before merging
   (a proposer liveness duration counts as named only when positive),
-  because the merged result always holds the genesis values, then validates the
-  genesis parameters merged with the response before it stores them.
+  then validates the genesis parameters merged with the response before it stores
+  them. Every supplied response update resulting in FULL explicitly sets
+  `validator.voting_power_threshold`, even if genesis set it. Omitting
+  `consensus_params` retains the validated genesis parameters.
 * **Merge rule.** An update merges as follows, and a value that is illegal as a
   parameter is rejected after the merge.
-  * An absent group keeps its value, at every version.
-  * A present group whose fields carry no presence on the wire (`block`,
-    `evidence`, `validator.pub_key_types`, `version`, `abci`) replaces the whole
-    group: a field it leaves out is `0`, which sets `0` where that is valid and is
-    rejected otherwise.
-  * For a field that carries presence (the synchrony and timeout durations, the
-    voting-power threshold and, from version 3, the proposer liveness pair) an
-    absent field keeps its value and a present one sets it, `0` included.
-  * A field that must be positive is therefore rejected when an update sets it
-    to `0`. The exceptions are the versions below 3, where an
-    absent threshold in a present validator group clears the override and the
-    proposer liveness pair is set as a pair (see
-    [proposer liveness](./consensus-proposer-liveness.md#parameters)).
-* **Voting-power threshold.** `UpdateConsensusParams` merges the threshold by
-  presence only for a merged result at version 3 or later, as the commitment DIP
-  specifies, and keeps the whole-group replacement below it. At version 3 or
+    * An absent group keeps its value, at every version.
+    * A present group whose fields carry no presence on the wire (`block`,
+      `evidence`, `validator.pub_key_types`, `version`, `abci`) replaces the whole
+      group: a field it leaves out is `0`, which sets `0` where that is valid and is
+      rejected otherwise.
+    * For a field that carries presence (the synchrony and timeout durations, the
+      voting-power threshold and, from version 3, the proposer liveness pair) an
+      absent field keeps its value and a present one sets it, `0` included.
+    * A field that must be positive is therefore rejected when an update sets it
+      to `0`. The exceptions are the versions below 3, where an
+      absent threshold in a present validator group clears the override and the
+      proposer liveness pair is set as a pair (see
+      [proposer liveness](./consensus-proposer-liveness.md#parameters)).
+* **Voting-power threshold.** After FULL activation, ordinary block updates
+  retain the override if the validator group or threshold is absent. An explicit
+  `0` restores the quorum-type default and a positive value sets the override.
+  Below version 3 a supplied validator group replaces the whole group. The
+  FULL snapshot stores the resolved value as a plain `uint64` in tag 8.
+  The canonical encoding omits this tag for a zero override. At version 3 or
   later, `valsetUpdate` derives the candidate validator set's live voting
   threshold from the merged parameters, even when membership does not change.
 * **Persistence.** Persist the selected current and next states atomically with
@@ -334,23 +339,12 @@ initial protocol version itself before it upgrades to a Tenderdash without this
 field; the commitment DIP specifies how ("Application version" and "Initial
 protocol version").
 
-The following remain for the implementation:
-
-1. **Node state.** Remove `State.Version.Consensus.App`, its height-0 write from
-   `ResponseInfo` and its use in `State.MakeBlock`
-   ([`internal/state/state.go:296`](../../internal/state/state.go)). Then
-   `RequestPrepareProposal.version` carries only the block version and that field's
-   comment changes. The `ver > 0` guard at `execution.go:325` becomes an
-   unconditional assignment. The shared `tendermint.version.Consensus` message
-   keeps `app` because `Header.Version` uses it.
-2. **Node info.** Take `NodeInfo.ProtocolVersion.App` from
-   `ResponseInfo.app_version`, which the handshake already returns
-   ([`internal/consensus/replay.go:318`](../../internal/consensus/replay.go),
-   [`node/node.go:563`](../../node/node.go)), instead of from state
-   ([`node/node.go:582`](../../node/node.go),
-   [`node/setup.go:447`](../../node/setup.go) for seeds, which have no application
-   and report 0). Peer compatibility checks only the block version
-   ([`types/node_info.go:148`](../../types/node_info.go)).
+The node stores the last committed header's application version. It supplies
+that value in `RequestPrepareProposal.version.app`, or `0` before the first
+block. `NodeInfo.ProtocolVersion.App` reports `ResponseInfo.app_version`.
+`sync_info.latest_app_version` reports the latest committed header's application
+version. Seeds report `0` for the application version because they have no
+application. Peer compatibility checks the block protocol version.
 
 ## Integration and implementation sequence
 
@@ -375,9 +369,8 @@ The following remain for the implementation:
    keeping or raising it is accepted), conversions,
    defaults and equality in `types/params.go` and ABCI/state messages, and map
    version 3 in `NewProposerSelector`. Carry `BlockParams` fields 4 and 5 in
-   `types.BlockParams` and its conversions, rejecting non-zero values until
-   segregated witness is implemented. `Equals` currently omits voting-threshold
-   presence/value; include it to avoid incorrect empty/no-op shortcuts.
+   `types.BlockParams` and its conversions. Accept positive witness limits only
+   from consensus version 3. Include the threshold in parameter equality checks.
 3. Implement the canonical snapshot encoder and dispatch `HashConsensusParams` by
    consensus version; retain the existing legacy encoder. Wire current/next hashes
    through `internal/state/current_round_state.go`, `internal/state/validation.go` and
@@ -385,17 +378,10 @@ The following remain for the implementation:
    and proposal processing; for InitChain, validate the genesis parameters merged
    with `ResponseInitChain.consensus_params`. Recompute derived validator thresholds, including
    clearing a prior positive override when an update sets the threshold to `0`;
-   do not depend on a membership update to perform this reset. Known items:
-   `UpdateConsensusParams` replaces the whole validator group, so an absent
-   threshold clears the override instead of keeping it
-   ([`types/params.go:514`](../../types/params.go)); merge the threshold by
-   presence for updates whose merged result is at version 3 or later, and keep
-   the whole-group replacement below it. Test both: below version 3 an absent
-   threshold in a present validator group clears the override; from version 3
-   (the activating update included) it keeps it. `valsetUpdate` keeps the copied threshold when the merged value is
-   unset ([`internal/state/current_round_state.go:329`](../../internal/state/current_round_state.go),
-   `:346`); at version 3 or later derive it from the merged parameters, and keep
-   the copied value below it.
+   do not depend on a membership update to perform this reset. Test that an
+   absent threshold in a supplied validator group clears the override below
+   version 3 and retains it in a later ordinary FULL block update. Test that
+   activation requires an explicit threshold.
 4. Update persisted-state conversions, replay and startup handling. Audit RPC,
    light-client and SDK consumers for consensus-version transport and height
    binding. State sync providers are out of scope.
@@ -411,11 +397,11 @@ vectors file of this repository. The tests below concern node behavior.
 
 | Area | Required tests |
 | --- | --- |
-| Updates | Different patches reaching the same state hash equally; omitted groups and fields retain their values in every ordinary update (the activating update names every group and duration, the voting-power threshold apart); invalid values, unknown consensus versions, unsupported fields and any consensus-version decrease, including a present version group with 0, fail closed. |
-| Transition | Complete H-1 proposal accepted, incomplete transition rejected; current/next hashes at H-2/H-1/H agree across proposer, validators, stored state and RPC. With unchanged members, an update (activating or later) with an absent threshold keeps a positive override, `0` clears it and resets the derived threshold, and a positive value replaces it; an update without a validator group keeps it. Below version 3, a present validator group with an absent threshold still clears the override. Complete genesis at consensus version 3 works. An InitChain response raising the version from below 3 is checked for completeness on its own: complete accepted (an absent threshold keeps the genesis value), missing group or duration rejected; a response lowering the genesis consensus version rejected, whatever the genesis version. |
+| Updates | Different patches reaching the same state hash equally. Absent groups and absent presence-bearing fields retain their values under the merge rule and its version exceptions. A supplied block group omitting `max_gas` sets it to `0`. Invalid values, unknown versions, unsupported fields and version decreases fail closed. |
+| Transition | A complete H-1 update is accepted, and missing groups, durations or threshold are rejected. Current and next hashes at H-2, H-1 and H agree across proposer, validators, stored state and RPC. FULL genesis and every supplied InitChain update resulting in FULL explicitly set the threshold. An omitted InitChain update retains the validated genesis parameters. Explicit `0` selects the quorum-type default and a positive value overrides it. |
 | Authentication | Substitute each previously unhashed field in RPC responses that a light client verifies; correlate response height and signed header. State sync is not tested: it is unsupported. |
 | Application version | Proposal with zero `app_version` rejected; legacy hashes unchanged; field 1 from an old application and in genesis JSON ignored. |
-| Recovery | Replay and restart before/at/after H; historical signature/block-ID vectors unchanged; persisted consensus version and optional threshold survive round trips. |
+| Recovery | Replay and restart before/at/after H; historical signature/block-ID vectors unchanged; persisted consensus version and resolved FULL threshold survive round trips. |
 | Quorum and policy | Retain Core-backed membership/key binding and all legacy trust defenses; do not claim raised-threshold signer-count attestation. |
 
 ## Tracking

@@ -17,7 +17,7 @@ The genesis file is the starting point of a chain. An application will populate 
         - `max_bytes`: The max amount of bytes of all evidence included in a block.
     - `validator`
         - `pub_key_types`: Lists the validator consensus key types allowed by the chain. Recognized values are `ed25519`, `secp256k1`, and `bls12381`; the default allows only `bls12381` (BLS12-381).
-        - `threshold`: Optional. The minimum voting power required to commit a block; absent or `0` uses the quorum-type threshold. See [voting_power_threshold](data_structures.md#voting_power_threshold).
+        - `threshold`: The minimum voting power required to commit a block. Required from consensus version 3. Use `0` for the quorum-type threshold or a positive override. Below version 3 omission also uses the quorum-type threshold. See [voting_power_threshold](data_structures.md#voting_power_threshold).
     - `version`
         - `consensus`: The consensus protocol version (`CONSENSUS_VERSION_*`). It selects the [proposer strategy](../consensus/proposer-selection.md); from version 2 it also enables [proposer liveness and round skipping](../consensus/consensus-proposer-liveness.md). Consensus parameters carry no application version; a legacy `app_version` key still loads but is ignored.
     - `synchrony`

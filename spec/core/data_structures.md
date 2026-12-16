@@ -376,7 +376,10 @@ Address is a type alias of a slice of bytes, calculated by hashing the public ke
 #### voting_power_threshold
 
 A positive `voting_power_threshold` sets the vote-counting threshold `T` returned
-by `ValidatorSet.QuorumVotingThresholdPower`; zero uses the quorum-type threshold.
+by `ValidatorSet.QuorumVotingThresholdPower`. Zero uses the quorum-type
+threshold. Activation at consensus version 3 and supplied InitChain updates
+resulting in that version require the field. A later version 3 block update that
+omits the field retains the override.
 Every validator contributes power 100. An explicit value must not exceed total
 power, but a threshold below the strict BFT floor is only warned about.
 

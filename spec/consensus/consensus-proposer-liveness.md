@@ -322,6 +322,8 @@ the largest `int64` duration.
   them unset, so their hash is unchanged. From version 3,
   `HashedParamsV2.timeout_proposer_heartbeat_ns` (tag 16) and
   `timeout_proposer_silence_ns` (tag 17) carry them.
+  `NextConsensusHash` uses the consensus version of the next parameter set,
+  including in the block immediately before activation.
 
 ## Metrics
 

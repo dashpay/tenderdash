@@ -104,8 +104,10 @@ that happens on startup.
   its initial protocol version itself, for example per network, from its own
   configuration or from the genesis `app_state` in `app_state_bytes`.
 * (draft) A `ResponseInitChain.consensus_params` that raises the consensus version from
-  below 3 to 3 or later is an activation update and must name every group and
-  duration; see
+  below 3 to 3 or later is an activation update and must name every group,
+  duration and the voting-power threshold. A supplied update whose effective
+  version is 3 or later must explicitly set the threshold even if genesis set it. An omitted
+  update retains the validated genesis parameters. See
   [activation](../consensus/consensus-params-commitment.md#activation-and-ordinary-updates).
 * If `ResponseInitChain.validator_set_update.validator_updates` is empty,
   genesis validator membership is retained; quorum-key and quorum-hash updates
