@@ -55,7 +55,8 @@ func (c *EnterProposeAction) Execute(ctx context.Context, stateEvent StateEvent)
 	// A verified commit for a held block is applied right after this step.
 	// Proposing would replace the block's ProcessProposal result with a
 	// PrepareProposal one, and applying would have to process the round again.
-	applyingCommit := stateData.Commit != nil && stateData.holdsProposalBlock(stateData.Commit.BlockID)
+	applyingCommit := stateData.Commit != nil && stateData.holdsProposalBlock(stateData.Commit.BlockID) &&
+		sidecarReady(&stateData.RoundState)
 
 	// If this validator is the proposer of this round, and the previous block time is later than
 	// our local clock time, wait to propose until our local clock time has passed the block time.

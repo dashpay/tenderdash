@@ -1010,11 +1010,11 @@ func BlockResponseFromProto(resp *bcproto.BlockResponse, peerID types.NodeID) (*
 	}, nil
 }
 
-// decodeBlock decodes a serialized tendermint.types.Block.
+// decodeBlock decodes a serialized tendermint.types.Block received from a peer.
 func decodeBlock(blockBytes []byte) (*types.Block, error) {
 	pbb := new(tmproto.Block)
 	if err := proto.Unmarshal(blockBytes, pbb); err != nil {
 		return nil, fmt.Errorf("cannot decode block: %w", err)
 	}
-	return types.BlockFromProto(pbb)
+	return types.ReceivedBlockFromProto(pbb)
 }

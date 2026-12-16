@@ -54,6 +54,11 @@ type Block struct {
 	CoreChainLock *CoreChainLock `json:"core_chain_lock"`
 	Evidence      EvidenceList   `json:"evidence"`
 	LastCommit    *Commit        `json:"last_commit"`
+	// WitnessPartSetHeader commits to the block's witness sidecar; nil when no
+	// transaction is a witness envelope. BlockFromProto keeps it without
+	// validating it; ReceivedBlockFromProto skips it, as releases without
+	// segregated witness read the block.
+	WitnessPartSetHeader *PartSetHeader `json:"witness_part_set_header,omitempty"`
 }
 
 // SetTxs updates Data (in particular the transactions) and DataHash
@@ -279,6 +284,7 @@ func (b *Block) ToProto() (*tmproto.Block, error) {
 	pb.CoreChainLock = b.CoreChainLock.ToProto()
 	pb.LastCommit = b.LastCommit.ToProto()
 	pb.Data = b.Data.ToProto()
+	pb.WitnessPartSetHeader = witnessPartSetHeaderToProto(b.WitnessPartSetHeader)
 
 	protoEvidence, err := b.Evidence.ToProto()
 	if err != nil {
@@ -331,6 +337,7 @@ func BlockFromProto(bp *tmproto.Block) (*Block, error) {
 	}
 
 	b.CoreChainLock = coreChainLock
+	b.WitnessPartSetHeader = witnessPartSetHeaderFromProto(bp.WitnessPartSetHeader)
 
 	if bp.LastCommit != nil {
 		lc, err := CommitFromProto(bp.LastCommit)
@@ -346,8 +353,9 @@ func BlockFromProto(bp *tmproto.Block) (*Block, error) {
 //-----------------------------------------------------------------------------
 
 // MaxDataBytes returns the maximum size of block's data.
-// If `commit` is nil, it is assumed to use `MaxCommitOverheadBytes`
-func MaxDataBytes(maxBytes int64, commit *Commit, evidenceBytes int64) (int64, error) {
+// If `commit` is nil, it is assumed to use `MaxCommitOverheadBytes`.
+// A positive maxWitnessBytes reserves room for Block.WitnessPartSetHeader.
+func MaxDataBytes(maxBytes int64, commit *Commit, evidenceBytes int64, maxWitnessBytes int64) (int64, error) {
 	lastCommitSize := MaxCommitOverheadBytes
 	if commit != nil {
 		lastCommitSize = int64(commit.ToProto().Size())
@@ -358,6 +366,9 @@ func MaxDataBytes(maxBytes int64, commit *Commit, evidenceBytes int64) (int64, e
 		MaxCoreChainLockSize -
 		lastCommitSize -
 		evidenceBytes
+	if maxWitnessBytes > 0 {
+		maxDataBytes -= MaxWitnessPartSetHeaderBytes
+	}
 
 	if maxDataBytes < 0 {
 		return maxDataBytes, fmt.Errorf(
@@ -376,9 +387,9 @@ func MaxDataBytes(maxBytes int64, commit *Commit, evidenceBytes int64) (int64, e
 }
 
 // MaxDataBytesNoEvidence returns the maximum size of block's data when
-// no evidence is used.
+// no evidence is used and witnesses are forbidden.
 func MaxDataBytesNoEvidence(maxBytes int64) (int64, error) {
-	return MaxDataBytes(maxBytes, nil, 0)
+	return MaxDataBytes(maxBytes, nil, 0, 0)
 
 }
 

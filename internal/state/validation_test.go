@@ -29,6 +29,7 @@ import (
 	tmrand "github.com/dashpay/tenderdash/libs/rand"
 	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	"github.com/dashpay/tenderdash/types"
+	"github.com/dashpay/tenderdash/version"
 )
 
 const validationTestsStopHeight int64 = 10
@@ -62,6 +63,7 @@ func TestValidateBlockHeader(t *testing.T) {
 		mock.Anything,
 		mock.Anything,
 		mock.Anything,
+		mock.Anything,
 		mock.Anything).Return(nil)
 
 	blockStore := store.NewBlockStore(dbm.NewMemDB())
@@ -84,10 +86,7 @@ func TestValidateBlockHeader(t *testing.T) {
 
 	// some bad values
 	wrongHash := crypto.Checksum([]byte("this hash is wrong"))
-	wrongVersion1 := state.Version.Consensus
-	wrongVersion1.Block += 2
-	wrongVersion2 := state.Version.Consensus
-	wrongVersion2.App += 2
+	wrongVersion1 := version.Consensus{Block: state.Version.Consensus.Block + 2}
 
 	// Manipulation of any header field causes failure.
 	testCases := []struct {
@@ -188,6 +187,7 @@ func TestValidateBlockCommit(t *testing.T) {
 	mp.On("Unlock").Return()
 	mp.On("FlushAppConn", mock.Anything).Return(nil)
 	mp.On("Update",
+		mock.Anything,
 		mock.Anything,
 		mock.Anything,
 		mock.Anything,
@@ -379,6 +379,7 @@ func TestValidateBlockEvidence(t *testing.T) {
 		mock.Anything,
 		mock.Anything,
 		mock.Anything,
+		mock.Anything,
 		mock.Anything).Return(nil)
 
 	state.ConsensusParams.Evidence.MaxBytes = 1000
@@ -555,13 +556,13 @@ func TestValidateBlockConsensusHashesAcrossVersion3(t *testing.T) {
 	}
 
 	t.Run("activating block", func(t *testing.T) {
-		state, changes, block, blockExec := setup(t, 2, &tmproto.ConsensusParams{
-			Validator: &tmproto.ValidatorParams{
-				PubKeyTypes:           []string{types.ABCIPubKeyTypeBLS12381},
-				XVotingPowerThreshold: &tmproto.ValidatorParams_VotingPowerThreshold{VotingPowerThreshold: 0},
-			},
-			Version: &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_CONSENSUS_VERSION_3},
-		})
+		zero := uint64(0)
+		activation := *types.DefaultConsensusParams()
+		activation.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+		activation.Validator.VotingPowerThreshold = &zero
+		activation.Timeout.ProposerHeartbeat, activation.Timeout.ProposerSilence = time.Second, 5*time.Second
+		update := activation.ToProto()
+		state, changes, block, blockExec := setup(t, 2, &update)
 		next := changes.NextConsensusParams
 		require.EqualValues(t, 3, next.Version.ConsensusVersion)
 		assert.EqualValues(t, legacyConsensusHash(t, state.ConsensusParams), block.ConsensusHash)

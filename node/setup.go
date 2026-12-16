@@ -169,6 +169,7 @@ func createMempoolReactor(
 		mempool.WithMetrics(memplMetrics),
 		mempool.WithPreCheck(sm.TxPreCheckFromStore(store)),
 		mempool.WithPostCheck(sm.TxPostCheckFromStore(store)),
+		mempool.WithConsensusParamsSource(sm.ConsensusParamsFromStore(store)),
 	)
 
 	reactor := mempool.NewReactor(
@@ -444,7 +445,8 @@ func makeSeedNodeInfo(
 		ProtocolVersion: types.ProtocolVersion{
 			P2P:   version.P2PProtocol, // global
 			Block: state.Version.Consensus.Block,
-			App:   state.Version.Consensus.App,
+			// A seed runs no application.
+			App: 0,
 		},
 		NodeID:   nodeKey.ID,
 		Network:  genDoc.ChainID,

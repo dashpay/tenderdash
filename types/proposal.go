@@ -41,6 +41,11 @@ type Proposal struct {
 	// dash fields
 	CoreChainLockedHeight uint32 `json:"core_height"`
 	CoreChainLockUpdate   *CoreChainLock
+	// WitnessPartSetHeader equals Block.WitnessPartSetHeader of the proposed
+	// block and is signed with the proposal. Decoding keeps it without
+	// validating it; consensus ignores it on a proposal received for a height
+	// below CONSENSUS_VERSION_3.
+	WitnessPartSetHeader *PartSetHeader `json:"witness_part_set_header,omitempty"`
 }
 
 // NewProposal returns a new Proposal.
@@ -237,6 +242,7 @@ func (p *Proposal) ToProto() *tmproto.Proposal {
 	pb.PolRound = p.POLRound
 	pb.Timestamp = p.Timestamp
 	pb.Signature = p.Signature
+	pb.WitnessPartSetHeader = witnessPartSetHeaderToProto(p.WitnessPartSetHeader)
 
 	return pb
 }
@@ -263,6 +269,7 @@ func ProposalFromProto(pp *tmproto.Proposal) (*Proposal, error) {
 	p.POLRound = pp.PolRound
 	p.Timestamp = pp.Timestamp
 	p.Signature = pp.Signature
+	p.WitnessPartSetHeader = witnessPartSetHeaderFromProto(pp.WitnessPartSetHeader)
 
 	return p, p.ValidateBasic()
 }

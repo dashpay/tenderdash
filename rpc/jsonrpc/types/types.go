@@ -41,6 +41,8 @@ const (
 	CodeTooManyRequests                  ErrorCode = -32004
 	CodeBroadcastConfirmationNotReceived ErrorCode = -32005
 	CodeTxAlreadyCommitted               ErrorCode = -32006
+	CodeTxMalformed                      ErrorCode = -32007
+	CodeWitnessesForbidden               ErrorCode = -32008
 )
 
 var errorCodeString = map[ErrorCode]string{
@@ -56,6 +58,8 @@ var errorCodeString = map[ErrorCode]string{
 	CodeTooManyRequests:                  "Too many requests",
 	CodeBroadcastConfirmationNotReceived: "Broadcast confirmation not received",
 	CodeTxAlreadyCommitted:               "Tx already committed",
+	CodeTxMalformed:                      "Tx malformed",
+	CodeWitnessesForbidden:               "Witnesses forbidden",
 }
 
 //----------------------------------------
@@ -188,6 +192,10 @@ func rpcErrorCodeFor(err error) ErrorCode {
 		return CodeTxAlreadyCommitted
 	case errors.Is(err, types.ErrTxInCache):
 		return CodeTxAlreadyExists
+	case errors.Is(err, types.ErrMalformedWitnessPair):
+		return CodeTxMalformed
+	case errors.Is(err, types.ErrWitnessesForbidden):
+		return CodeWitnessesForbidden
 	case isErrTxTooLarge(err):
 		return CodeTxTooLarge
 	case isErrMempoolFull(err):
@@ -208,7 +216,8 @@ func isErrTxTooLarge(err error) bool {
 		return false
 	}
 	var txErr types.ErrTxTooLarge
-	return errors.As(err, &txErr)
+	var witnessErr types.ErrWitnessTooLarge
+	return errors.As(err, &txErr) || errors.As(err, &witnessErr)
 }
 
 func isErrMempoolFull(err error) bool {

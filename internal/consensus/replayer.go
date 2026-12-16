@@ -11,6 +11,7 @@ import (
 	"github.com/dashpay/tenderdash/crypto/merkle"
 	"github.com/dashpay/tenderdash/internal/eventbus"
 	sm "github.com/dashpay/tenderdash/internal/state"
+	tmbytes "github.com/dashpay/tenderdash/libs/bytes"
 	"github.com/dashpay/tenderdash/libs/log"
 	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	"github.com/dashpay/tenderdash/types"
@@ -290,7 +291,7 @@ func (r *BlockReplayer) replayBlock(
 	state.ConsensusParams = params
 	// Extra check to ensure the app was not changed in a way it shouldn't have.
 	// The replayer holds no proof for block.LastCommit.
-	ucState, err := r.blockExec.ProcessProposal(ctx, block, commit.Round, state, false,
+	ucState, err := r.blockExec.ProcessProposal(ctx, block, sm.BlockWitnesses{}, commit.Round, state, false,
 		types.VerifiedCommit{})
 	if err != nil {
 		return sm.CurrentRoundState{}, fmt.Errorf("blockReplayer process proposal: %w", err)
@@ -303,7 +304,7 @@ func (r *BlockReplayer) replayBlock(
 	// We emit events for the index services at the final block due to the sync issue when
 	// the node shutdown during the block committing status.
 	// For all other cases, we disable emitting events by providing blockExec=nil in ExecReplayedCommitBlock
-	_, err = sm.ExecReplayedCommitBlock(ctx, r.appClient, block, commit, r.logger)
+	_, err = sm.ExecReplayedCommitBlock(ctx, r.appClient, block, commit, state.ConsensusParams, r.logger)
 	if err != nil {
 		return sm.CurrentRoundState{}, err
 	}
@@ -364,7 +365,19 @@ func (r *BlockReplayer) execInitChain(ctx context.Context, rs *replayState, stat
 	if err != nil {
 		return fmt.Errorf("execInitChain error from abci: %v", err)
 	}
-	r.logger.Debug("Response from Init Chain", "res", res.String())
+	hasGenesisTime := false
+	if gt, ok := res.GetXGenesisTime().(*abci.ResponseInitChain_GenesisTime); ok && gt != nil {
+		hasGenesisTime = gt.GenesisTime != nil
+	}
+	r.logger.Debug("Response from Init Chain",
+		"appHash", tmbytes.HexBytes(res.AppHash),
+		"initialCoreHeight", res.InitialCoreHeight,
+		"validatorUpdates", len(res.ValidatorSetUpdate.ValidatorUpdates),
+		"quorumHash", tmbytes.HexBytes(res.ValidatorSetUpdate.QuorumHash),
+		"hasConsensusParams", res.ConsensusParams != nil,
+		"hasNextCoreChainLockUpdate", res.NextCoreChainLockUpdate != nil,
+		"hasGenesisTime", hasGenesisTime,
+	)
 	rs.appHash = res.AppHash
 
 	if stateBlockHeight != 0 {

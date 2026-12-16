@@ -284,20 +284,19 @@ func buildChain(t *testing.T, params *tmtypes.ConsensusParams, size int64, opts 
 	genDoc, privVals := factory.RandGenesisDoc(1, params)
 	genesis, err := sm.MakeGenesisState(genDoc)
 	require.NoError(t, err)
-	genesis.Version.Consensus.App = kvstore.ProtocolVersion
 	proposer, validator := newChainNode(t, genesis, opts...), newChainNode(t, genesis, opts...)
 
 	states := make([]sm.State, 0, size)
 	lastCommit := tmtypes.NewCommit(0, 0, tmtypes.BlockID{}, nil, nil)
 	for height := int64(1); height <= size; height++ {
 		proTxHash := proposer.state.GetProposerFromState(height, 0).ProTxHash
-		block, proposed, err := proposer.exec.CreateProposalBlock(ctx, height, 0, proposer.state, lastCommit,
+		block, _, proposed, err := proposer.exec.CreateProposalBlock(ctx, height, 0, proposer.state, lastCommit,
 			proTxHash, kvstore.ProtocolVersion)
 		require.NoError(t, err)
 		parts, err := block.MakePartSet(tmtypes.BlockPartSizeBytes)
 		require.NoError(t, err)
 		blockID := block.BlockID(parts)
-		processed, err := validator.exec.ProcessProposal(ctx, block, 0, validator.state, true, tmtypes.VerifiedCommit{})
+		processed, err := validator.exec.ProcessProposal(ctx, block, sm.BlockWitnesses{}, 0, validator.state, true, tmtypes.VerifiedCommit{})
 		require.NoError(t, err, "height %d", height)
 		require.Equal(t, proposed.NextConsensusParams, processed.NextConsensusParams, "height %d", height)
 
@@ -413,7 +412,6 @@ func TestBlockReplayerReplayAcrossSameQuorumValsetShrink(t *testing.T) {
 	genDoc, privVals := factory.RandGenesisDoc(nVals, params)
 	genesis, err := sm.MakeGenesisState(genDoc)
 	require.NoError(t, err)
-	genesis.Version.Consensus.App = kvstore.ProtocolVersion
 
 	removed := genesis.Validators.Validators[nVals-1]
 	tpkProto := tmtypes.TM2PB.ValidatorUpdates(genesis.Validators).ThresholdPublicKey
@@ -452,13 +450,13 @@ func TestBlockReplayerReplayAcrossSameQuorumValsetShrink(t *testing.T) {
 	lastCommit := tmtypes.NewCommit(0, 0, tmtypes.BlockID{}, nil, nil)
 	for height := int64(1); height <= chainSize; height++ {
 		proTxHash := proposer.state.GetProposerFromState(height, 0).ProTxHash
-		block, proposed, err := proposer.exec.CreateProposalBlock(ctx, height, 0, proposer.state, lastCommit,
+		block, _, proposed, err := proposer.exec.CreateProposalBlock(ctx, height, 0, proposer.state, lastCommit,
 			proTxHash, kvstore.ProtocolVersion)
 		require.NoError(t, err, "height %d", height)
 		parts, err := block.MakePartSet(tmtypes.BlockPartSizeBytes)
 		require.NoError(t, err)
 		blockID := block.BlockID(parts)
-		processed, err := validator.exec.ProcessProposal(ctx, block, 0, validator.state, true, tmtypes.VerifiedCommit{})
+		processed, err := validator.exec.ProcessProposal(ctx, block, sm.BlockWitnesses{}, 0, validator.state, true, tmtypes.VerifiedCommit{})
 		require.NoError(t, err, "height %d", height)
 		require.Equal(t, proposed.NextConsensusParams, processed.NextConsensusParams, "height %d", height)
 
@@ -519,8 +517,15 @@ func TestBlockReplayerInitChainVersion3ValidatorThreshold(t *testing.T) {
 	pbThreshold := func(v uint64) *tmproto.ValidatorParams_VotingPowerThreshold {
 		return &tmproto.ValidatorParams_VotingPowerThreshold{VotingPowerThreshold: v}
 	}
-	pbV3 := &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_CONSENSUS_VERSION_3}
 	keys := []string{tmtypes.ABCIPubKeyTypeBLS12381}
+	activateV3 := func(validator *tmproto.ValidatorParams) *tmproto.ConsensusParams {
+		p := *tmtypes.DefaultConsensusParams()
+		p.Version.ConsensusVersion = v3
+		p.Timeout.ProposerHeartbeat, p.Timeout.ProposerSilence = time.Second, 5*time.Second
+		u := p.ToProto()
+		u.Validator = validator
+		return &u
+	}
 
 	for _, tc := range []struct {
 		name             string
@@ -535,30 +540,24 @@ func TestBlockReplayerInitChainVersion3ValidatorThreshold(t *testing.T) {
 			name:             "v2 genesis activating v3 without validator group cannot inherit",
 			genesisVersion:   v2,
 			genesisThreshold: ptr(200),
-			initChainParams:  &tmproto.ConsensusParams{Version: pbV3},
-			wantErr:          "validator.threshold",
+			initChainParams:  activateV3(nil),
+			wantErr:          "missing: validator",
 		},
 		{
 			name:             "v2 genesis activating v3 without threshold field cannot inherit",
 			genesisVersion:   v2,
 			genesisThreshold: ptr(200),
-			initChainParams: &tmproto.ConsensusParams{
-				Version:   pbV3,
-				Validator: &tmproto.ValidatorParams{PubKeyTypes: keys},
-			},
-			wantErr: "validator.threshold",
+			initChainParams:  activateV3(&tmproto.ValidatorParams{PubKeyTypes: keys}),
+			wantErr:          "missing: validator.voting_power_threshold",
 		},
 		{
 			name:             "v2 genesis activating v3 with explicit 0 resets override to quorum default",
 			genesisVersion:   v2,
 			genesisThreshold: ptr(200),
-			initChainParams: &tmproto.ConsensusParams{
-				Version: pbV3,
-				Validator: &tmproto.ValidatorParams{
-					PubKeyTypes:           keys,
-					XVotingPowerThreshold: pbThreshold(0),
-				},
-			},
+			initChainParams: activateV3(&tmproto.ValidatorParams{
+				PubKeyTypes:           keys,
+				XVotingPowerThreshold: pbThreshold(0),
+			}),
 			wantParam: ptr(0),
 			wantVals:  0,
 		},
@@ -566,13 +565,10 @@ func TestBlockReplayerInitChainVersion3ValidatorThreshold(t *testing.T) {
 			name:             "v2 genesis activating v3 with explicit positive override",
 			genesisVersion:   v2,
 			genesisThreshold: nil,
-			initChainParams: &tmproto.ConsensusParams{
-				Version: pbV3,
-				Validator: &tmproto.ValidatorParams{
-					PubKeyTypes:           keys,
-					XVotingPowerThreshold: pbThreshold(150),
-				},
-			},
+			initChainParams: activateV3(&tmproto.ValidatorParams{
+				PubKeyTypes:           keys,
+				XVotingPowerThreshold: pbThreshold(150),
+			}),
 			wantParam: ptr(150),
 			wantVals:  150,
 		},
@@ -695,5 +691,337 @@ func TestBlockReplayerInitChainVersion3ValidatorThreshold(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.wantParam, storedParams.Validator.VotingPowerThreshold)
 		})
+	}
+}
+
+// initChainState runs InitChain through the block replayer for a genesis of
+// factory.MockValidatorSet with params, the application answering with update,
+// and returns the stored state and the error of the replay.
+func initChainState(t *testing.T, params tmtypes.ConsensusParams, update *tmproto.ConsensusParams) (sm.State, error) {
+	t.Helper()
+	ctx := t.Context()
+	logger := log.NewNopLogger()
+	eventBus := eventbus.NewDefault(logger)
+	require.NoError(t, eventBus.Start(ctx))
+
+	app := mocks.NewApplication(t)
+	app.On("InitChain", mock.Anything, mock.Anything).Return(&abci.ResponseInitChain{
+		AppHash:         make([]byte, crypto.DefaultAppHashSize),
+		ConsensusParams: update,
+	}, nil)
+	proxyApp := proxy.New(abciclient.NewLocalClient(logger, app), logger, proxy.NopMetrics())
+
+	vset, _ := factory.MockValidatorSet()
+	genDoc := tmtypes.GenesisDoc{
+		ChainID:            "init-chain-params",
+		QuorumType:         vset.QuorumType,
+		QuorumHash:         vset.QuorumHash,
+		ThresholdPublicKey: vset.ThresholdPublicKey,
+		Validators:         tmtypes.MakeGenesisValsFromValidatorSet(vset),
+		ConsensusParams:    &params,
+	}
+	require.NoError(t, genDoc.ValidateAndComplete())
+	genesisState, err := sm.MakeGenesisState(&genDoc)
+	require.NoError(t, err)
+
+	stateStore := sm.NewStore(dbm.NewMemDB())
+	replayer := newBlockReplayer(stateStore, store.NewBlockStore(dbm.NewMemDB()), &genDoc, eventBus, proxyApp,
+		vset.GetByIndex(0).ProTxHash)
+	_, replayErr := replayer.Replay(ctx, genesisState, make([]byte, crypto.DefaultAppHashSize), 0)
+	stored, err := stateStore.Load()
+	require.NoError(t, err)
+	return stored, replayErr
+}
+
+// The InitChain response is merged into the genesis params like any update: it
+// never lowers the genesis consensus version, whatever that version is, a
+// response raising it from below 3 to 3 or later names every group, duration
+// and validator.voting_power_threshold itself, and any non-nil InitChain
+// consensus_params resulting in version 3 must set validator.threshold
+// explicitly (0 for quorum default, positive for an override). A complete
+// genesis at version 3 starts a chain committed by the full hash; a response to
+// it with an explicit threshold may still be partial.
+func TestInitChainConsensusParams(t *testing.T) {
+	tmtypes.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
+	const (
+		decrease   = "consensus version must not decrease"
+		incomplete = "must name every parameter group, duration and validator.voting_power_threshold"
+	)
+	version := func(v int32) *tmproto.ConsensusParams {
+		return &tmproto.ConsensusParams{Version: &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_ConsensusVersion(v)}}
+	}
+	withThreshold := func(v uint64) *tmproto.ValidatorParams {
+		return &tmproto.ValidatorParams{
+			PubKeyTypes:           tmtypes.DefaultValidatorParams().PubKeyTypes,
+			XVotingPowerThreshold: &tmproto.ValidatorParams_VotingPowerThreshold{VotingPowerThreshold: v},
+		}
+	}
+	vset, _ := factory.MockValidatorSet()
+	threshold := vset.VotingPowerThreshold
+	complete := func(mutate func(*tmproto.ConsensusParams)) *tmproto.ConsensusParams {
+		params := *tmtypes.DefaultConsensusParams()
+		params.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+		params.Block.MaxBytes++
+		params.Validator.VotingPowerThreshold = &threshold
+		params.Timeout.ProposerHeartbeat, params.Timeout.ProposerSilence = 2*time.Second, 7*time.Second
+		update := params.ToProto()
+		mutate(&update)
+		return &update
+	}
+	keep := func(*tmproto.ConsensusParams) {}
+
+	for _, tc := range []struct {
+		name          string
+		genesis       int32
+		update        *tmproto.ConsensusParams
+		wantThreshold uint64
+		wantErr       string
+	}{
+		{"1, present version group with 0", 1, version(0), 0, decrease},
+		{"2 to 1", 2, version(1), 0, decrease},
+		{"3 to 2", 3, version(2), 0, decrease},
+		{"3, present version group with 0", 3, version(0), 0, decrease},
+		{"3 to 0 in a complete update", 3, complete(func(u *tmproto.ConsensusParams) { u.Version.ConsensusVersion = 0 }), 0, decrease},
+		{"0 keeps 0", 0, version(0), threshold, ""},
+		{"2 keeps 2", 2, version(2), threshold, ""},
+		{"1 to 2", 1, version(2), threshold, ""},
+		{"2 to 3, complete", 2, complete(keep), threshold, ""},
+		{"2 to 3, complete with zero threshold", 2, complete(func(u *tmproto.ConsensusParams) {
+			u.Validator.XVotingPowerThreshold = &tmproto.ValidatorParams_VotingPowerThreshold{VotingPowerThreshold: 0}
+		}), 0, ""},
+		{"0 to 3, complete", 0, complete(keep), threshold, ""},
+		{"2 to 3, version group only", 2, version(3), 0, incomplete},
+		{"2 to 3, version and validator only", 2, &tmproto.ConsensusParams{
+			Version:   version(3).Version,
+			Validator: withThreshold(threshold),
+		}, 0, incomplete},
+		{"2 to 3, missing group", 2, complete(func(u *tmproto.ConsensusParams) { u.Abci = nil }), 0, "missing: abci"},
+		{"2 to 3, missing duration", 2, complete(func(u *tmproto.ConsensusParams) { u.Timeout.ProposerHeartbeat = nil }),
+			0, "missing: timeout.proposer_heartbeat"},
+		{"2 to 3, missing threshold", 2, complete(func(u *tmproto.ConsensusParams) { u.Validator.XVotingPowerThreshold = nil }),
+			0, "missing: validator.voting_power_threshold"},
+		{"3, no update", 3, nil, threshold, ""},
+		{"3 keeps 3", 3, &tmproto.ConsensusParams{
+			Version:   version(3).Version,
+			Validator: withThreshold(threshold),
+		}, threshold, ""},
+		{"3 keeps 3 without threshold", 3, version(3), 0, "validator.threshold"},
+		{"3, partial update", 3, &tmproto.ConsensusParams{
+			Block:     &tmproto.BlockParams{MaxBytes: 4 << 20, MaxGas: -1},
+			Validator: withThreshold(threshold),
+		}, threshold, ""},
+		{"3, partial update without threshold", 3, &tmproto.ConsensusParams{
+			Block: &tmproto.BlockParams{MaxBytes: 4 << 20, MaxGas: -1},
+		}, 0, "validator.threshold"},
+		{"3, partial validator update without threshold", 3, &tmproto.ConsensusParams{
+			Validator: &tmproto.ValidatorParams{PubKeyTypes: tmtypes.DefaultValidatorParams().PubKeyTypes},
+		}, 0, "validator.threshold"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			genesis := *tmtypes.DefaultConsensusParams()
+			genesis.Version.ConsensusVersion = tc.genesis
+			genesis.Timeout.ProposerHeartbeat, genesis.Timeout.ProposerSilence = time.Second, 5*time.Second
+			genesis.Validator.VotingPowerThreshold = &threshold
+
+			state, err := initChainState(t, genesis, tc.update)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				assert.True(t, state.IsEmpty(), "a refused InitChain response stores no state")
+				return
+			}
+			require.NoError(t, err)
+
+			want := genesis.UpdateConsensusParams(tc.update)
+			assert.Equal(t, want, state.ConsensusParams)
+			require.NotNil(t, state.ConsensusParams.Validator.VotingPowerThreshold)
+			assert.Equal(t, tc.wantThreshold, *state.ConsensusParams.Validator.VotingPowerThreshold)
+			wantHash, err := want.Hash()
+			require.NoError(t, err)
+			block := state.MakeBlock(state.InitialHeight, nil, nil, nil, state.Validators.GetByIndex(0).ProTxHash, 1)
+			assert.Equal(t, wantHash, block.ConsensusHash)
+		})
+	}
+}
+
+// A chain raising its consensus version to 3 at height H commits each height's
+// params by their own version. The proposer and a validator derive the same
+// next params at every height (see buildChain); block H-1 carries the legacy current hash and the
+// full next hash, and the stored per-height params reproduce every header hash.
+// Replay into a fresh application, starting before, at or after H, reproduces
+// the original state, though blocks before H returned version groups below 3.
+func TestBlockReplayerReplayAcrossVersion3Activation(t *testing.T) {
+	tmtypes.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
+	ctx := t.Context()
+	const (
+		chainSize   = 6
+		raiseHeight = 2 // returns version 2, used from height 3
+		activation  = 5 // H: the update returned at H-1 raises the version to 3
+	)
+
+	zeroThreshold := uint64(0)
+	params := factory.ConsensusParams()
+	full := *params
+	full.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+	full.Validator.VotingPowerThreshold = &zeroThreshold
+	full.Timeout.ProposerHeartbeat, full.Timeout.ProposerSilence = 2*time.Second, 9*time.Second
+	updates := map[int64]tmproto.ConsensusParams{
+		raiseHeight:    {Version: &tmproto.VersionParams{ConsensusVersion: tmproto.VersionParams_CONSENSUS_VERSION_2}},
+		activation - 1: full.ToProto(),
+		activation:     {Block: &tmproto.BlockParams{MaxBytes: params.Block.MaxBytes - 1, MaxGas: -1}},
+	}
+	withUpdates := func(app *kvstore.Application) error {
+		for height, update := range updates {
+			app.AddConsensusParamsUpdate(update, height)
+		}
+		return nil
+	}
+
+	genDoc, genesis, validator, states := buildChain(t, params, chainSize, withUpdates)
+
+	for height := int64(1); height <= chainSize; height++ {
+		block := validator.blockStore.LoadBlock(height)
+		require.NotNil(t, block)
+		current, err := validator.stateStore.LoadConsensusParams(height)
+		require.NoError(t, err)
+		next, err := validator.stateStore.LoadConsensusParams(height + 1)
+		require.NoError(t, err)
+		assert.Equal(t, current.HashConsensusParams(), block.ConsensusHash, "height %d", height)
+		assert.Equal(t, next.HashConsensusParams(), block.NextConsensusHash, "height %d", height)
+
+		wantVersion := int32(0)
+		switch {
+		case height >= activation:
+			wantVersion = 3
+		case height > raiseHeight:
+			wantVersion = 2
+		}
+		assert.Equal(t, wantVersion, current.Version.ConsensusVersion, "height %d", height)
+	}
+	// The legacy rule, computed here rather than through the hash dispatch.
+	legacyRule := func(params tmtypes.ConsensusParams) tmbytes.HexBytes {
+		timeouts := params.Timeout.TimeoutParamsOrDefaults()
+		bz, err := (&tmproto.HashedParams{
+			BlockMaxBytes:       params.Block.MaxBytes,
+			BlockMaxGas:         params.Block.MaxGas,
+			ConsensusVersion:    params.Version.ConsensusVersion,
+			ProposerHeartbeatNs: timeouts.ProposerHeartbeat.Nanoseconds(),
+			ProposerSilenceNs:   timeouts.ProposerSilence.Nanoseconds(),
+		}).Marshal()
+		require.NoError(t, err)
+		return crypto.Checksum(bz)
+	}
+	beforeH, err := validator.stateStore.LoadConsensusParams(activation - 1)
+	require.NoError(t, err)
+	atH, err := validator.stateStore.LoadConsensusParams(activation)
+	require.NoError(t, err)
+	blockBeforeH := validator.blockStore.LoadBlock(activation - 1)
+	assert.Equal(t, legacyRule(beforeH), blockBeforeH.ConsensusHash, "block H-1 commits its params by the legacy rule")
+	assert.NotEqual(t, legacyRule(atH), blockBeforeH.NextConsensusHash, "block H-1 commits the next params by the full hash")
+
+	final := states[chainSize-1]
+	stored, err := validator.stateStore.Load()
+	require.NoError(t, err)
+	assert.Equal(t, final.ConsensusParams, stored.ConsensusParams, "the stored state round-trips")
+	assert.EqualValues(t, 3, stored.ConsensusParams.Version.ConsensusVersion)
+
+	replay := func(t *testing.T, state sm.State, appHeight int64, wantBlocks int) {
+		t.Helper()
+		opts := []kvstore.OptFunc{withUpdates}
+		if appHeight > 0 {
+			opts = append(opts,
+				kvstore.WithState(appHeight, states[appHeight-1].LastAppHash),
+				kvstore.WithValidatorSetUpdates(map[int64]abci.ValidatorSetUpdate{
+					0: tmtypes.TM2PB.ValidatorUpdates(genesis.Validators),
+				}))
+		}
+		app, err := kvstore.NewMemoryApp(opts...)
+		require.NoError(t, err)
+		proxyApp := proxy.New(abciclient.NewLocalClient(log.NewNopLogger(), app), log.NewNopLogger(), proxy.NopMetrics())
+		eventBus := eventbus.NewDefault(log.NewNopLogger())
+		require.NoError(t, eventBus.Start(ctx))
+		replayer := newBlockReplayer(validator.stateStore, validator.blockStore, genDoc, eventBus, proxyApp,
+			genesis.Validators.GetByIndex(0).ProTxHash)
+		appHash := make([]byte, crypto.DefaultAppHashSize)
+		if appHeight > 0 {
+			appHash = states[appHeight-1].LastAppHash
+		}
+		got, err := replayer.Replay(ctx, state, appHash, appHeight)
+		require.NoError(t, err)
+		assert.Equal(t, final.LastAppHash, tmbytes.HexBytes(got))
+		assert.Equal(t, wantBlocks, replayer.nBlocks)
+	}
+
+	t.Run("state after H, application from genesis", func(t *testing.T) {
+		replay(t, final, 0, chainSize)
+	})
+	t.Run("state after H, application at H-1", func(t *testing.T) {
+		replay(t, final, activation-1, chainSize-activation+1)
+	})
+	t.Run("state one block behind, application before H-1", func(t *testing.T) {
+		const appHeight = activation - 2
+		updateStateStoreWithState(states[chainSize-2], validator.stateStore)
+		replay(t, states[chainSize-2], appHeight, chainSize-appHeight)
+		restarted, err := validator.stateStore.Load()
+		require.NoError(t, err)
+		assert.Equal(t, final.ConsensusParams, restarted.ConsensusParams)
+		assert.Equal(t, final.LastBlockID, restarted.LastBlockID)
+		assert.Equal(t, final.LastAppHash, restarted.LastAppHash)
+	})
+
+	// A node stopped with its state at height k and block k+1 already stored
+	// applies block k+1 on restart, verifying its hashes against the params of
+	// k+1: the activating block H-1, block H and the block after it.
+	for _, k := range []int64{activation - 2, activation - 1, activation} {
+		for _, appHeight := range []int64{0, k} {
+			name := fmt.Sprintf("restart with state at %d, block %d stored, application at %d", k, k+1, appHeight)
+			t.Run(name, func(t *testing.T) {
+				stateStore := sm.NewStore(dbm.NewMemDB())
+				require.NoError(t, stateStore.Save(genesis))
+				for _, s := range states[:k] {
+					require.NoError(t, stateStore.Save(s))
+				}
+				blockStore := store.NewBlockStore(dbm.NewMemDB())
+				for h := int64(1); h <= k+1; h++ {
+					block := validator.blockStore.LoadBlock(h)
+					parts, err := block.MakePartSet(tmtypes.BlockPartSizeBytes)
+					require.NoError(t, err)
+					blockStore.SaveBlock(block, parts, validator.blockStore.LoadSeenCommitAt(h))
+				}
+
+				opts := []kvstore.OptFunc{withUpdates}
+				appHash := make([]byte, crypto.DefaultAppHashSize)
+				if appHeight > 0 {
+					appHash = states[appHeight-1].LastAppHash
+					opts = append(opts,
+						kvstore.WithState(appHeight, appHash),
+						kvstore.WithValidatorSetUpdates(map[int64]abci.ValidatorSetUpdate{
+							0: tmtypes.TM2PB.ValidatorUpdates(genesis.Validators),
+						}))
+				}
+				app, err := kvstore.NewMemoryApp(opts...)
+				require.NoError(t, err)
+				proxyApp := proxy.New(abciclient.NewLocalClient(log.NewNopLogger(), app), log.NewNopLogger(), proxy.NopMetrics())
+				eventBus := eventbus.NewDefault(log.NewNopLogger())
+				require.NoError(t, eventBus.Start(ctx))
+				replayer := newBlockReplayer(stateStore, blockStore, genDoc, eventBus, proxyApp,
+					genesis.Validators.GetByIndex(0).ProTxHash)
+
+				got, err := replayer.Replay(ctx, states[k-1], appHash, appHeight)
+				require.NoError(t, err)
+				want := states[k]
+				assert.Equal(t, want.LastAppHash, tmbytes.HexBytes(got))
+				assert.Equal(t, int(k+1-appHeight), replayer.nBlocks)
+
+				restarted, err := stateStore.Load()
+				require.NoError(t, err)
+				assert.Equal(t, k+1, restarted.LastBlockHeight)
+				assert.Equal(t, want.ConsensusParams, restarted.ConsensusParams)
+				assert.Equal(t, want.LastBlockID, restarted.LastBlockID)
+				assert.Equal(t, want.LastAppHash, restarted.LastAppHash)
+				next, err := stateStore.LoadConsensusParams(k + 2)
+				require.NoError(t, err)
+				assert.Equal(t, want.ConsensusParams, next)
+			})
+		}
 	}
 }

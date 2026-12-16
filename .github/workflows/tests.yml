@@ -1,28 +1,69 @@
 ---
 name: Test
+# The review gate identifies the PR and base even when GitHub omits pull_requests.
+run-name: >-
+  ${{ github.event_name == 'pull_request' &&
+      format('{0} PR #{1} into {2} {3} {4}', github.event.action == 'edited' && !github.event.changes.base.ref && 'Edit' || 'Test',
+             github.event.pull_request.number, github.base_ref, github.event.action, github.event.pull_request.updated_at) || '' }}
 on:
   pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, edited]
   push:
     branches:
       - master
       - dev
 
-# Branch creation/rename events can refer to the deleted old branch.
+# get-diff-action does not support edited events. Run all tests on retargets
+# and branch creation/renames, which may refer to a deleted branch.
 env:
-  GIT_DIFF: ${{ github.event_name == 'push' && github.event.created && 'all' || '' }}
+  GIT_DIFF: ${{ (github.event.action == 'edited' || (github.event_name == 'push' && github.event.created)) && 'all' || '' }}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  # Title and body edits must not cancel an active test run.
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name }}-${{
+      github.event.action == 'ready_for_review' &&
+      (github.base_ref == 'dev' || github.base_ref == 'master' ||
+       (startsWith(github.base_ref, 'v') && endsWith(github.base_ref, '-dev'))) &&
+      format('ready-{0}', github.event.pull_request.number) ||
+      (github.event.action != 'edited' || github.event.changes.base.ref) && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # Picks the test part that runs on the self-hosted runner, or 'none'.
+  # Expressions ignore case and lack regex. Check only plausible draft bases
+  # on a runner so ordinary stacked drafts consume no runner time.
+  draft-base:
+    name: ${{ github.workflow }} draft base
+    if: >-
+      (github.event.pull_request.draft || github.event.action == 'ready_for_review') &&
+      (github.event.action != 'edited' || github.event.changes.base.ref) &&
+      (github.base_ref == 'dev' || github.base_ref == 'master' ||
+       (startsWith(github.base_ref, 'v') && endsWith(github.base_ref, '-dev')))
+    runs-on: ubuntu-slim
+    permissions: {}
+    outputs:
+      protected: ${{ steps.check.outputs.protected }}
+    steps:
+      - id: check
+        shell: bash
+        run: |
+          if [[ $GITHUB_BASE_REF =~ ^(dev|master|v[0-9]+\.[0-9]+-dev)$ ]]; then
+            echo 'protected=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  # Picks a runner label for each test slot.
   # No checkout, no PR code. The inventory token is an environment secret, so
   # only jobs that declare this environment receive it. Without the token (fork
   # PRs) or on any API error the action falls back and every part stays hosted.
   # The environment must have no reviewers, wait timer, custom protection rules
   # or branch policy that excludes refs/pull/*/merge; those stall or fail it.
   lklimek-select-runner:
+    needs: draft-base
+    if: &run-tests >-
+      !cancelled() && (github.event.action != 'edited' || github.event.changes.base.ref) &&
+      (needs.draft-base.result == 'failure' ||
+       (github.event.action == 'ready_for_review' && needs.draft-base.outputs.protected != 'true') ||
+       (github.event.action != 'ready_for_review' && (!github.event.pull_request.draft || needs.draft-base.outputs.protected == 'true')))
     runs-on: ubuntu-slim
     timeout-minutes: 5
     permissions: {}
@@ -53,10 +94,11 @@ jobs:
           fallback-on-error: true
 
   tests:
-    name: tests (${{ matrix.part }})
-    needs: lklimek-select-runner
-    # Run even if the selector failed: every part then uses the hosted runner.
-    if: ${{ !cancelled() }}
+    # Preserve the job names used by branch protection and the review workflow.
+    name: ${{ matrix.part && format('tests ({0})', matrix.part) || 'tests' }}
+    needs: [draft-base, lklimek-select-runner]
+    # Run eligible tests even if the selector failed, using hosted runners.
+    if: *run-tests
     runs-on: >-
       ${{ needs.lklimek-select-runner.result == 'success'
       && needs.lklimek-select-runner.outputs.attempt == github.run_attempt
@@ -93,7 +135,7 @@ jobs:
           persist-credentials: false
 
       - uses: technote-space/get-diff-action@v6
-        if: github.event_name != 'push' || !github.event.created
+        if: env.GIT_DIFF == ''
         with:
           PATTERNS: |
             .github/workflows/tests.yml

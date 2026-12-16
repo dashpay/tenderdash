@@ -21,7 +21,7 @@ func commitTx(ctx context.Context, t *testing.T, txmp *TxMempool, height int64, 
 	t.Helper()
 	txmp.Lock()
 	defer txmp.Unlock()
-	require.NoError(t, txmp.Update(ctx, height, types.Txs{tx}, []*abci.ExecTxResult{{Code: code}}, nil, nil, false))
+	require.NoError(t, txmp.Update(ctx, height, types.Txs{tx}, []*abci.ExecTxResult{{Code: code}}, nil, nil, nil, false))
 }
 
 func requireCommitted(t *testing.T, err error, height int64) {
@@ -143,7 +143,8 @@ func TestTxMempool_CommittedTxSurvivesCacheReset(t *testing.T) {
 }
 
 // The block containing the transaction is committed while the application
-// checks it; the accepted copy is not installed afterwards.
+// checks it; the accepted copy is not installed afterwards, and a local caller
+// learns that it is committed.
 func TestTxMempool_CommittedWhileAcceptingCheckTxInFlight(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -151,9 +152,10 @@ func TestTxMempool_CommittedWhileAcceptingCheckTxInFlight(t *testing.T) {
 	txmp, _ := setupScripted(ctx, t, false, accepted())
 	tx := types.Tx("sender=key=1")
 
-	require.NoError(t, txmp.CheckTx(ctx, tx, func(*abci.ResponseCheckTx) {
+	err := txmp.CheckTx(ctx, tx, func(*abci.ResponseCheckTx) {
 		commitTx(ctx, t, txmp, 1, tx, abci.CodeTypeOK)
-	}, TxInfo{}))
+	}, TxInfo{})
+	requireCommitted(t, err, 1)
 
 	assert.Zero(t, txmp.Size())
 	assert.Nil(t, txmp.GetTxByHash(tx.Key()))
@@ -175,7 +177,7 @@ func TestTxMempool_CommittedCacheConcurrentAccess(t *testing.T) {
 		defer wg.Done()
 		for h := int64(1); h <= heights; h++ {
 			txmp.Lock()
-			err := txmp.Update(ctx, h, types.Txs{txAt(h)}, []*abci.ExecTxResult{{Code: abci.CodeTypeOK}}, nil, nil, false)
+			err := txmp.Update(ctx, h, types.Txs{txAt(h)}, []*abci.ExecTxResult{{Code: abci.CodeTypeOK}}, nil, nil, nil, false)
 			txmp.Unlock()
 			assert.NoError(t, err)
 		}

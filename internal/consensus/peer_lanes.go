@@ -943,7 +943,7 @@ func roundedPayloadBytes(marshaled int) int {
 // retain beyond their wire bytes — the fixed per-element cost proto.Size does not
 // see, since it measures the wire form and not the deserialized objects the lane
 // holds. Only the schedulable types carry such fields: a vote or commit its vote
-// extensions, a block part its Merkle-proof aunts. Types with none, and the nil
+// extensions, a block or witness part its Merkle-proof aunts. Types with none, and the nil
 // message a test may route, are charged nothing extra.
 func retainedElementOverhead(msg Message) int {
 	switch m := msg.(type) {
@@ -958,6 +958,11 @@ func retainedElementOverhead(msg Message) int {
 		}
 		return laneVoteExtensionOverhead * len(m.Commit.ThresholdVoteExtensions)
 	case *BlockPartMessage:
+		if m.Part == nil {
+			return 0
+		}
+		return laneProofAuntOverhead * len(m.Part.Proof.Aunts)
+	case *WitnessPartMessage:
 		if m.Part == nil {
 			return 0
 		}

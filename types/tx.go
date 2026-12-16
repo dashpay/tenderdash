@@ -147,6 +147,8 @@ type TxRecordSet struct {
 	// included maintains the original order that the transactions were present
 	// in the list of TxRecords.
 	included Txs
+	// includedWitnesses holds the witness of each included transaction.
+	includedWitnesses WitnessData
 
 	// added, unmodified, delayed, removed, and unknown are indexes for each of the actions
 	// that may be supplied with a transaction.
@@ -180,9 +182,11 @@ func NewTxRecordSet(trs []*abci.TxRecord) TxRecordSet {
 		case abci.TxRecord_UNMODIFIED:
 			txrSet.unmodified = append(txrSet.unmodified, txrSet.all[i])
 			txrSet.included = append(txrSet.included, txrSet.all[i])
+			txrSet.includedWitnesses = append(txrSet.includedWitnesses, tr.Witness)
 		case abci.TxRecord_ADDED:
 			txrSet.added = append(txrSet.added, txrSet.all[i])
 			txrSet.included = append(txrSet.included, txrSet.all[i])
+			txrSet.includedWitnesses = append(txrSet.includedWitnesses, tr.Witness)
 		case abci.TxRecord_REMOVED:
 			txrSet.removed = append(txrSet.removed, txrSet.all[i])
 		case abci.TxRecord_DELAYED:
@@ -197,6 +201,12 @@ func NewTxRecordSet(trs []*abci.TxRecord) TxRecordSet {
 // TxRecords that were used to construct the TxRecordSet.
 func (t TxRecordSet) IncludedTxs() []Tx {
 	return t.included
+}
+
+// IncludedWitnesses returns the witness of each transaction of IncludedTxs, at
+// its position.
+func (t TxRecordSet) IncludedWitnesses() WitnessData {
+	return t.includedWitnesses
 }
 
 // RemovedTxs returns the transactions marked for removal by the application.

@@ -48,6 +48,10 @@ type CurrentRoundState struct {
 	LastHeightValidatorsChanged int64
 
 	Params RoundParams
+
+	// WitnessesOmitted is set when ProcessProposal processed the block with
+	// witnesses_omitted: such a result never stands in for one with witnesses.
+	WitnessesOmitted bool
 }
 
 // NewCurrentRoundState returns a new instance of CurrentRoundState
@@ -184,7 +188,13 @@ func (candidate *CurrentRoundState) populateConsensusParams() error {
 
 	// NOTE: must not mutate state.ConsensusParams
 	nextParams := current.UpdateConsensusParams(updates)
-	err := nextParams.ValidateConsensusParams()
+	var err error
+	if nextParams.Version.ValidateSupported() == nil {
+		err = current.ValidateActivation(updates)
+	}
+	if err == nil {
+		err = nextParams.ValidateConsensusParams()
+	}
 	if err == nil {
 		err = current.ValidateUpdate(nextParams)
 	}

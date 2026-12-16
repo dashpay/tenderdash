@@ -16,6 +16,8 @@ runs:
     - uses: actions/setup-go@v7.0.0
       with:
         go-version: "1.27.5"
+        # The calling workflow already restores its Go cache.
+        cache: false
     - uses: actions/checkout@v6
       with:
         submodules: true

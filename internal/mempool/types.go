@@ -43,13 +43,22 @@ type Mempool interface {
 	// GetTxByHash returns a transaction from the mempool, if it exists, or nil.
 	GetTxByHash(txHash types.TxKey) types.Tx
 
+	// CheckWitness returns why the consensus parameters in force refuse the
+	// pair (tx, witness), or nil. CheckTx refuses a malformed pair before
+	// anything else, and a witness that does not fit unless tx was committed
+	// recently.
+	CheckWitness(tx types.Tx, witness []byte) error
+
 	// ReapMaxBytesMaxGas reaps transactions from the mempool up to maxBytes
 	// bytes total with the condition that the total gasWanted must be less than
-	// maxGas.
+	// maxGas, together with their witnesses, whose sidecar must fit in
+	// maxWitnessBytes; a transaction whose witness does not fit is skipped. The
+	// witnesses are nil when no reaped transaction has one, and otherwise one
+	// entry per transaction.
 	//
-	// If both maxes are negative, there is no cap on the size of all returned
+	// If all maxes are negative, there is no cap on the size of all returned
 	// transactions (~ all available transactions).
-	ReapMaxBytesMaxGas(maxBytes, maxGas int64) types.Txs
+	ReapMaxBytesMaxGas(maxBytes, maxGas, maxWitnessBytes int64) (types.Txs, types.WitnessData)
 
 	// ReapMaxTxs reaps up to max transactions from the mempool. If max is
 	// negative, there is no cap on the size of all returned transactions
@@ -64,7 +73,8 @@ type Mempool interface {
 	Unlock()
 
 	// Update informs the mempool that the given txs were committed and can be
-	// discarded.
+	// discarded. A non-nil newParams are the consensus parameters in force for
+	// the next height.
 	//
 	// NOTE:
 	// 1. This should be called *after* block is committed by consensus.
@@ -76,6 +86,7 @@ type Mempool interface {
 		txResults []*abci.ExecTxResult,
 		newPreFn PreCheckFunc,
 		newPostFn PostCheckFunc,
+		newParams *types.ConsensusParams,
 		recheck bool,
 	) error
 

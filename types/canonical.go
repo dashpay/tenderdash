@@ -26,7 +26,18 @@ func CanonicalizeProposal(chainID string, proposal *tmproto.Proposal) tmproto.Ca
 		BlockID:   proposal.BlockID.ToCanonicalBlockID(),
 		Timestamp: proposal.Timestamp,
 		ChainID:   chainID,
+
+		WitnessPartSetHeader: canonicalWitnessPartSetHeader(proposal.WitnessPartSetHeader),
 	}
+}
+
+// canonicalWitnessPartSetHeader keeps a present header, a zero one included, so
+// that the proposer signs exactly what the proposal carries.
+func canonicalWitnessPartSetHeader(psh *tmproto.PartSetHeader) *tmproto.CanonicalPartSetHeader {
+	if psh == nil {
+		return nil
+	}
+	return &tmproto.CanonicalPartSetHeader{Total: psh.Total, Hash: psh.Hash}
 }
 
 // CanonicalizeVoteExtension extracts the vote extension from the given vote

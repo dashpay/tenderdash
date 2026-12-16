@@ -150,7 +150,7 @@ func (suite *SynchronizerTestSuite) assertHandoverWaitsForConsumer(beforeApply b
 		Return(nil).Once()
 	suite.blockExec.On("VerifyCommit", mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 		Return(types.VerifiedCommit{}, nil).Once()
-	suite.blockExec.On("ProcessProposal", mock.Anything, mock.Anything, mock.Anything, mock.Anything, true, mock.Anything).
+	suite.blockExec.On("ProcessProposal", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, true, mock.Anything).
 		Return(sm.CurrentRoundState{}, nil).Once()
 	finalState := suite.initialState.Copy()
 	finalState.LastBlockHeight = 1
@@ -364,7 +364,7 @@ func (suite *SynchronizerTestSuite) TestConsumeJobResult() {
 					Maybe().
 					Return(types.VerifiedCommit{}, nil)
 				suite.blockExec.
-					On("ProcessProposal", mock.Anything, sameBlock(suite.T(), respH1), mock.Anything, mock.Anything, true, mock.Anything).
+					On("ProcessProposal", mock.Anything, sameBlock(suite.T(), respH1), mock.Anything, mock.Anything, mock.Anything, true, mock.Anything).
 					Once().
 					Return(sm.CurrentRoundState{}, nil)
 				suite.blockExec.
@@ -1429,9 +1429,7 @@ func generateBlockResponses(t *testing.T, blocks []*types.Block) []*blocksync.Bl
 func fakeInitialState(valSet *types.ValidatorSet) sm.State {
 	return sm.State{
 		Version: sm.Version{
-			Consensus: version.Consensus{
-				Block: version.BlockProtocol,
-			},
+			Consensus: sm.ConsensusVersion{Block: version.BlockProtocol},
 		},
 		ChainID:        "test-chain",
 		InitialHeight:  1,
@@ -3134,7 +3132,7 @@ func (suite *SynchronizerTestSuite) TestConsumeJobResultKeepsPeerOnTransientFail
 // unchanged. expect applies the same cardinality to both.
 func expectApply(exec *mocks.Executor, expect func(*mock.Call)) {
 	expect(exec.
-		On("ProcessProposal", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
+		On("ProcessProposal", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).
 		Return(sm.CurrentRoundState{}, nil))
 	expect(exec.
 		On("FinalizeBlock", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).

@@ -87,6 +87,12 @@ type RoundState struct {
 	LockedBlockParts    *types.PartSet  `json:"locked_block_parts"`
 	Commit              *types.Commit   `json:"commit"`
 
+	// The sidecars of ProposalBlock, LockedBlock and ValidBlock. Each follows
+	// the block parts of its slot and is nil while the block has none known.
+	ProposalWitness *BlockWitness `json:"proposal_witness,omitempty"`
+	LockedWitness   *BlockWitness `json:"locked_witness,omitempty"`
+	ValidWitness    *BlockWitness `json:"valid_witness,omitempty"`
+
 	// The variables below starting with "Valid..." derive their name from
 	// the algorithm presented in this paper:
 	// [The latest gossip on BFT consensus](https://arxiv.org/abs/1807.04938).
