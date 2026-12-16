@@ -362,7 +362,7 @@ func TestBlockWitnessPartSetHeaderEncoding(t *testing.T) {
 }
 
 // BlockFromProto keeps the witness part set header, a zero one included, so
-// stored blocks round-trip. ReceivedBlockFromProto skips it to reproduce the
+// stored blocks round-trip. UnmarshalLegacy skips the field to reproduce the
 // legacy block encoding and hash.
 func TestBlockWitnessPartSetHeaderDecoding(t *testing.T) {
 	legacyPB, err := legacyVectorBlock().ToProto()
@@ -386,7 +386,9 @@ func TestBlockWitnessPartSetHeaderDecoding(t *testing.T) {
 		require.Equal(t, header.Total, full.WitnessPartSetHeader.Total)
 		require.Equal(t, []byte(header.Hash), []byte(full.WitnessPartSetHeader.Hash))
 
-		received, err := ReceivedBlockFromProto(&decodedPB)
+		var legacy tmproto.Block
+		require.NoError(t, legacy.UnmarshalLegacy(bz))
+		received, err := BlockFromProto(&legacy)
 		require.NoError(t, err)
 		require.Nil(t, received.WitnessPartSetHeader)
 		reencoded, err := received.ToProto()
@@ -395,12 +397,7 @@ func TestBlockWitnessPartSetHeaderDecoding(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, legacyBz, reencodedBz)
 		require.Equal(t, legacyVectorBlock().Hash(), received.Hash())
-		// The decoded proto is left as it was.
-		require.NotNil(t, decodedPB.WitnessPartSetHeader)
 	}
-
-	_, err = ReceivedBlockFromProto(nil)
-	require.Error(t, err)
 }
 
 func TestMaxWitnessPartSetHeaderBytes(t *testing.T) {

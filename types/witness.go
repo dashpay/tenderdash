@@ -269,18 +269,6 @@ func (b *Block) ValidateWitnessCommitment(params ConsensusParams) error {
 	return nil
 }
 
-// ReceivedBlockFromProto returns the legacy view of a decoded protobuf block.
-// It discards WitnessPartSetHeader regardless of consensus version and leaves
-// the input unchanged. Use BlockFromProto to preserve the commitment.
-func ReceivedBlockFromProto(bp *tmproto.Block) (*Block, error) {
-	if bp == nil {
-		return nil, errors.New("nil block")
-	}
-	legacy := *bp
-	legacy.WitnessPartSetHeader = nil
-	return BlockFromProto(&legacy)
-}
-
 // witnessPartSetHeaderFromProto copies a witness part set header without
 // validating it, keeping presence: a zero header is present.
 func witnessPartSetHeaderFromProto(pb *tmproto.PartSetHeader) *PartSetHeader {
