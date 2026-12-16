@@ -399,9 +399,10 @@ send-rate = {{ .P2P.SendRate }}
 # TODO: Remove once MConnConnection is removed.
 recv-rate = {{ .P2P.RecvRate }}
 
-# Memory bound, in bytes, shared by receive-path message assembly buffers across
-# all connections; each connection may also use 2 MiB of its own for channels
-# whose messages are at most 1 MiB. 0 disables the bound.
+# Shared memory limit in bytes for assembling incoming messages. 0 disables it.
+# Each connection also has 2 MiB for channels with a message limit of 1 MiB or less.
+# During growth both buffers count. Allow twice the channel's maximum message
+# size per concurrent sync response to cover peak capacity during copying.
 recv-budget-bytes = {{ .P2P.RecvBudgetBytes }}
 
 

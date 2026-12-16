@@ -72,9 +72,13 @@ that grows counts both its old and new size while it is copied. Each
 connection may also use 2 MiB of its own for channels whose messages are at
 most 1 MiB (such as consensus, evidence and peer exchange), so those messages
 are still accepted while large ones hold the shared budget, as long as the
-connection's own 2 MiB has room for them (including while a buffer grows). A peer whose
-traffic would push the shared budget over this limit is disconnected. Set
-`recv-budget-bytes = 0` to disable the bound.
+connection's own 2 MiB has room for them (including while a buffer grows).
+
+If you lower the shared limit, allow twice the sync channel's maximum message
+size per concurrent response, plus room for other traffic. This covers both
+buffers during growth, even if the response itself is smaller. A node that
+cannot reserve the next buffer disconnects the peer, which can interrupt
+sync. Set `recv-budget-bytes = 0` to disable the bound.
 
 ## v2.0.0
 
