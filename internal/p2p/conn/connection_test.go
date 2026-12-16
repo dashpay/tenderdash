@@ -1052,6 +1052,23 @@ func (c *stopAfterReadConn) Read(p []byte) (int, error) {
 	return n, err
 }
 
+func TestRecvAssemblyRejectsLateEOF(t *testing.T) {
+	server, client := net.Pipe()
+	defer client.Close()
+	errCh := make(chan any, 1)
+	mc := createMConnectionWithCallbacks(log.NewNopLogger(), server,
+		func(context.Context, ChannelID, []byte) { t.Error("delivered a message after its deadline") },
+		func(_ context.Context, err any) { errCh <- err })
+	// The EOF is ready before the send loop observes the expired timer.
+	mc.assemblyDeadline = time.Now().Add(-time.Second)
+	require.NoError(t, mc.Start(t.Context()))
+	defer mc.Wait()
+	defer mc.Stop()
+
+	writePacketMsg(t, client, nil, true)
+	require.ErrorIs(t, awaitRecvError(t, errCh), errRecvAssemblyTimeout)
+}
+
 func TestRecvAssemblyTimeoutDuringStop(t *testing.T) {
 	server, client := net.Pipe()
 	defer client.Close()
