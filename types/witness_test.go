@@ -171,7 +171,7 @@ func TestValidateWitnesses(t *testing.T) {
 		{"negative budget", txs, wd, segwitParams(-1), false, ErrWitnessesForbidden},
 		{"bad pair before budget", Txs{plain}, WitnessData{witness}, segwitParams(0), false, ErrMalformedWitnessPair},
 		{"exact fit", txs, wd, segwitParams(size), true, nil},
-		{"one byte over", txs, wd, segwitParams(size - 1), false, ErrWitnessTooLarge{Max: size - 1, Actual: size}},
+		{"one byte over", txs, wd, segwitParams(size - 1), false, ErrSidecarTooLarge{Max: size - 1, Actual: size}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hasWitness, err := ValidateWitnesses(tc.txs, tc.witnesses, tc.params)
