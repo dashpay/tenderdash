@@ -51,7 +51,10 @@ const (
 	defaultRecvConnAllowance   = int64(2 << 20) // 2 MiB
 )
 
-var errRecvAssemblyTimeout = errors.New("receive assembly timeout")
+var (
+	errRecvAssemblyTimeout = errors.New("receive assembly timeout")
+	errRecvBudgetExceeded  = errors.New("received message exceeds shared receive budget")
+)
 
 type receiveCbFunc func(ctx context.Context, chID ChannelID, msgBytes []byte)
 type errorCbFunc func(context.Context, interface{})
@@ -547,7 +550,10 @@ FOR_LOOP:
 		now := time.Now()
 		// A buffered EOF must not cancel an expired timer before sendRoutine sees it.
 		if !c.assemblyDeadline.IsZero() && !now.Before(c.assemblyDeadline) {
-			c.stopForError(ctx, errRecvAssemblyTimeout)
+			if ctx.Err() == nil {
+				c.logger.Debug("Connection failed @ recvRoutine", "conn", c, "err", errRecvAssemblyTimeout)
+				c.stopForError(ctx, errRecvAssemblyTimeout)
+			}
 			break FOR_LOOP
 		}
 		c.setRecvLastMsgAt(now)
@@ -823,7 +829,7 @@ func (ch *channel) recvPacketMsg(packet tmp2p.PacketMsg) ([]byte, error) {
 		// release the old one afterwards.
 		res, ok := ch.reserveRecv(int64(newCap))
 		if !ok {
-			return nil, fmt.Errorf("received message exceeds shared receive budget")
+			return nil, errRecvBudgetExceeded
 		}
 		grown := make([]byte, len(ch.recving), newCap)
 		copy(grown, ch.recving)
@@ -903,8 +909,8 @@ func (cfg MConnConfig) assemblyTimeout(capacity int) time.Duration {
 	return cfg.PongTimeout + time.Duration(seconds)*time.Second
 }
 
-// The first shared reservation starts the clock. Further fragments never
-// extend it. Only starting or finishing a timed assembly can change the timer.
+// The first shared reservation starts a fixed deadline through EOF, even if
+// a later buffer fits entirely in the connection allowance.
 func (c *MConnection) updateAssemblyDeadline(ch *channel, eof bool, now time.Time) {
 	if eof {
 		if ch.assemblyDeadline.IsZero() {

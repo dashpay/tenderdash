@@ -168,3 +168,19 @@ func TestGeneratedConfigOmitsRemoteSigner(t *testing.T) {
 	require.True(t, v.IsSet("priv-validator.key-file"))
 	require.True(t, v.IsSet("priv-validator.state-file"))
 }
+
+func TestRecvBudgetConfigRoundTrip(t *testing.T) {
+	for _, limit := range []int64{0, 256 << 20} {
+		cfg := DefaultConfig()
+		cfg.P2P.RecvBudgetBytes = limit
+		var buf bytes.Buffer
+		require.NoError(t, configTemplate.Execute(&buf, cfg))
+		v := viper.New()
+		v.SetConfigType("toml")
+		require.NoError(t, v.ReadConfig(&buf))
+		got := DefaultP2PConfig()
+		require.NoError(t, v.UnmarshalKey("p2p", got))
+		require.Equal(t, limit, got.RecvBudgetBytes)
+		require.NoError(t, got.ValidateBasic())
+	}
+}

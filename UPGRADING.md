@@ -77,8 +77,8 @@ connection's own 2 MiB has room for them (including while a buffer grows).
 If you lower the shared limit, allow twice the sync channel's maximum message
 size per concurrent response, plus room for other traffic. This covers both
 buffers during growth, even if the response itself is smaller. A node that
-cannot reserve the next buffer disconnects the peer, which can interrupt
-sync.
+cannot reserve the next buffer closes the whole connection. This releases
+the peer's reservations but also interrupts traffic on its other channels.
 
 Once an unfinished message first reserves shared memory, it has one pong
 timeout (90 seconds by default) plus the time to receive the channel's
