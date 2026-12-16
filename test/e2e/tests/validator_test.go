@@ -3,6 +3,7 @@ package e2e_test
 import (
 	"bytes"
 	"context"
+	"path/filepath"
 	"testing"
 
 	"github.com/dashpay/dashd-go/btcjson"
@@ -178,6 +179,29 @@ func TestValidator_Propose(t *testing.T) {
 	})
 }
 
+func TestValidatorScheduleAcrossActivation(t *testing.T) {
+	manifest := e2e.Manifest{
+		InitialHeight: 1, InitialConsensusVersion: 2,
+		ConsensusVersionUpdates: map[string]int32{"2": 3},
+		MaxWitnessBytes:         1 << 20, WitnessRetention: 5,
+		Nodes: map[string]*e2e.ManifestNode{"a": {}, "b": {}, "c": {}, "d": {}},
+	}
+	path := filepath.Join(t.TempDir(), "upgrade.toml")
+	require.NoError(t, manifest.Save(path))
+	tn, err := e2e.LoadTestnet(path)
+	require.NoError(t, err)
+	s := newValidatorSchedule(*tn)
+	// A round-one commit consumes two proposer turns, including across activation.
+	for i, version := range []int32{2, 2, 3} {
+		h := int64(i + 1)
+		proposer := s.ValidatorProposer.MustGetProposer(h, 1)
+		assert.Equal(t, version, s.ConsensusParams().Version.ConsensusVersion)
+		require.NoError(t, s.Increment(1))
+		next := s.ValidatorProposer.MustGetProposer(h+1, 0)
+		assert.NotEqual(t, proposer.ProTxHash, next.ProTxHash)
+	}
+}
+
 // validatorSchedule is a validator set iterator, which takes into account
 // validator set updates.
 type validatorSchedule struct {
@@ -212,7 +236,9 @@ func newValidatorSchedule(testnet e2e.Testnet) *validatorSchedule {
 	}
 
 	vs := types.NewValidatorSet(makeVals(valMap), thresholdPublicKey, quorumType, quorumHash, true, nil)
-	ps, err := selectproposer.NewProposerSelector(*types.DefaultConsensusParams(), vs, testnet.InitialHeight, 0, nil, nil)
+	cp := types.DefaultConsensusParams()
+	cp.Version.ConsensusVersion = testnet.InitialConsensusVersion
+	ps, err := selectproposer.NewProposerSelector(*cp, vs, testnet.InitialHeight, 0, nil, nil)
 	if err != nil {
 		panic(err)
 	}
@@ -223,7 +249,7 @@ func newValidatorSchedule(testnet e2e.Testnet) *validatorSchedule {
 		updates:                   testnet.ValidatorUpdates,
 		thresholdPublicKeyUpdates: testnet.ThresholdPublicKeyUpdates,
 		quorumHashUpdates:         testnet.QuorumHashUpdates,
-		consensusVersions:         make(map[int64]int32),
+		consensusVersions:         map[int64]int32{testnet.InitialHeight: testnet.InitialConsensusVersion},
 		consensusVersionUpdates:   testnet.ConsensusVersionUpdates,
 	}
 }
@@ -236,7 +262,8 @@ func (s *validatorSchedule) consensusVersionUpdate() int32 {
 	for h := s.height; h > 0 && !ok; h-- {
 		if version, ok = s.consensusVersions[h]; !ok {
 			var updatedVersion int32
-			if updatedVersion, ok = s.consensusVersionUpdates[h]; ok {
+			// A version update returned at height H takes effect at H+1.
+			if updatedVersion, ok = s.consensusVersionUpdates[h-1]; ok {
 				version = updatedVersion
 				s.consensusVersions[h] = version
 			}

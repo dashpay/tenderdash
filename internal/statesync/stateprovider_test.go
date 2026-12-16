@@ -146,7 +146,6 @@ func TestVerifyConsensusParamsProposerLivenessTimeouts(t *testing.T) {
 
 func TestVerifyConsensusParamsVersion3RequiresVotingPowerThreshold(t *testing.T) {
 	const v3 = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
-	types.SetMaxConsensusVersionForTesting(t, v3)
 
 	missing := *types.DefaultConsensusParams()
 	missing.Version.ConsensusVersion = v3
@@ -175,8 +174,6 @@ func TestVerifyConsensusParamsVersion3RequiresVotingPowerThreshold(t *testing.T)
 // threshold differs from local genesis is accepted with a matching
 // authenticated hash and rejected when the hash is stale or mismatched.
 func TestVerifyConsensusParamsFullCommitmentVotingPowerThreshold(t *testing.T) {
-	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
-
 	const height = int64(10)
 	localThreshold := uint64(100)
 	peerThreshold := uint64(200)

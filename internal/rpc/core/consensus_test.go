@@ -21,7 +21,6 @@ import (
 // The proposer liveness pair is left unset before activation and reported
 // filled in, and explicitly set at version 3 and reported as configured.
 func TestConsensusParamsHashAcrossVersion3(t *testing.T) {
-	tmtypes.SetMaxConsensusVersionForTesting(t, int32(types.VersionParams_CONSENSUS_VERSION_3))
 	const (
 		activation    = 10
 		fullHeartbeat = 2 * time.Second

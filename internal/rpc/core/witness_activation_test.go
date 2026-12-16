@@ -97,8 +97,6 @@ func saveSingleTxBlock(
 // after), and repeats every /tx, /block, and /status read after closing and
 // reopening the on-disk databases.
 func TestTxRealPruningAcrossActivationAndReopen(t *testing.T) {
-	types.SetMaxConsensusVersionForTesting(t, consensusVersion3)
-
 	dir := t.TempDir()
 	stateStore, blockStore, sink, closeAll := newDiskRPCStores(t, dir)
 
@@ -209,8 +207,6 @@ func TestTxRealPruningAcrossActivationAndReopen(t *testing.T) {
 // backdating to older heights), and a pre-v3 bootstrap records exact activation
 // once v3 activates.
 func TestTxStateSyncedNodeWitnessApplicability(t *testing.T) {
-	types.SetMaxConsensusVersionForTesting(t, consensusVersion3)
-
 	t.Run("bootstrapped already on v3", func(t *testing.T) {
 		dir := t.TempDir()
 		stateStore, blockStore, sink, closeAll := newDiskRPCStores(t, dir)
@@ -370,8 +366,6 @@ func TestTxStateSyncedNodeWitnessApplicability(t *testing.T) {
 // legacy right before activation even after the preceding block has persisted
 // the next height's v3 activation, and flip on at the activation block itself.
 func TestBlockAndStatusAtActivationBoundary(t *testing.T) {
-	types.SetMaxConsensusVersionForTesting(t, consensusVersion3)
-
 	stateStore := sm.NewStore(dbm.NewMemDB())
 	blockStore := store.NewBlockStore(dbm.NewMemDB())
 	sink := kv.NewEventSink(dbm.NewMemDB())
@@ -456,8 +450,6 @@ func (s activationErrStore) LoadConsensusVersionKnownFromHeight(version int32) (
 // read error instead of silently publishing legacy fields, and best-effort
 // witnessesInForce hides witnesses and logs the error.
 func TestWitnessesVisibleOnActivationReadErrorWithExactV3Params(t *testing.T) {
-	types.SetMaxConsensusVersionForTesting(t, consensusVersion3)
-
 	stateStore := sm.NewStore(dbm.NewMemDB())
 	blockStore := store.NewBlockStore(dbm.NewMemDB())
 	sink := kv.NewEventSink(dbm.NewMemDB())
@@ -564,8 +556,6 @@ func TestWitnessesVisibleOnActivationReadErrorWithExactV3Params(t *testing.T) {
 // lower bound still serves known post-bootstrap heights while never establishing
 // legacy for heights below the bound when activation history failed to load.
 func TestTxPrunedActivationReadErrorVsMissingKeys(t *testing.T) {
-	types.SetMaxConsensusVersionForTesting(t, consensusVersion3)
-
 	t.Run("genuine missing keys on pre-v3 index", func(t *testing.T) {
 		stateStore := sm.NewStore(dbm.NewMemDB())
 		blockStore := store.NewBlockStore(dbm.NewMemDB())
