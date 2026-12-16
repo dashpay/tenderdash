@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -8,6 +9,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +17,7 @@ import (
 	"github.com/dashpay/dashd-go/btcjson"
 	"github.com/hashicorp/go-multierror"
 
+	"github.com/dashpay/tenderdash/crypto"
 	"github.com/dashpay/tenderdash/internal/test/factory"
 	"github.com/dashpay/tenderdash/libs/log"
 	tmos "github.com/dashpay/tenderdash/libs/os"
@@ -72,29 +75,31 @@ type Config struct {
 	Abci *AbciConfig `mapstructure:"abci"`
 
 	// Options for services
-	RPC             *RPCConfig             `mapstructure:"rpc"`
-	P2P             *P2PConfig             `mapstructure:"p2p"`
-	Mempool         *MempoolConfig         `mapstructure:"mempool"`
-	StateSync       *StateSyncConfig       `mapstructure:"statesync"`
-	Consensus       *ConsensusConfig       `mapstructure:"consensus"`
-	TxIndex         *TxIndexConfig         `mapstructure:"tx-index"`
-	Instrumentation *InstrumentationConfig `mapstructure:"instrumentation"`
-	PrivValidator   *PrivValidatorConfig   `mapstructure:"priv-validator"`
+	RPC                *RPCConfig                `mapstructure:"rpc"`
+	P2P                *P2PConfig                `mapstructure:"p2p"`
+	Mempool            *MempoolConfig            `mapstructure:"mempool"`
+	StateSync          *StateSyncConfig          `mapstructure:"statesync"`
+	Consensus          *ConsensusConfig          `mapstructure:"consensus"`
+	TxIndex            *TxIndexConfig            `mapstructure:"tx-index"`
+	Instrumentation    *InstrumentationConfig    `mapstructure:"instrumentation"`
+	PrivValidator      *PrivValidatorConfig      `mapstructure:"priv-validator"`
+	WitnessTrustAnchor *WitnessTrustAnchorConfig `mapstructure:"witness-trust-anchor"`
 }
 
 // DefaultConfig returns a default configuration for a Tendermint node
 func DefaultConfig() *Config {
 	return &Config{
-		Abci:            DefaultAbciConfig(),
-		BaseConfig:      DefaultBaseConfig(),
-		RPC:             DefaultRPCConfig(),
-		P2P:             DefaultP2PConfig(),
-		Mempool:         DefaultMempoolConfig(),
-		StateSync:       DefaultStateSyncConfig(),
-		Consensus:       DefaultConsensusConfig(),
-		TxIndex:         DefaultTxIndexConfig(),
-		Instrumentation: DefaultInstrumentationConfig(),
-		PrivValidator:   DefaultPrivValidatorConfig(),
+		Abci:               DefaultAbciConfig(),
+		BaseConfig:         DefaultBaseConfig(),
+		RPC:                DefaultRPCConfig(),
+		P2P:                DefaultP2PConfig(),
+		Mempool:            DefaultMempoolConfig(),
+		StateSync:          DefaultStateSyncConfig(),
+		Consensus:          DefaultConsensusConfig(),
+		TxIndex:            DefaultTxIndexConfig(),
+		Instrumentation:    DefaultInstrumentationConfig(),
+		PrivValidator:      DefaultPrivValidatorConfig(),
+		WitnessTrustAnchor: DefaultWitnessTrustAnchorConfig(),
 	}
 }
 
@@ -108,16 +113,17 @@ func DefaultValidatorConfig() *Config {
 // TestConfig returns a configuration that can be used for testing
 func TestConfig() *Config {
 	return &Config{
-		Abci:            TestAbciConfig(),
-		BaseConfig:      TestBaseConfig(),
-		RPC:             TestRPCConfig(),
-		P2P:             TestP2PConfig(),
-		Mempool:         TestMempoolConfig(),
-		StateSync:       TestStateSyncConfig(),
-		Consensus:       TestConsensusConfig(),
-		TxIndex:         TestTxIndexConfig(),
-		Instrumentation: TestInstrumentationConfig(),
-		PrivValidator:   DefaultPrivValidatorConfig(),
+		Abci:               TestAbciConfig(),
+		BaseConfig:         TestBaseConfig(),
+		RPC:                TestRPCConfig(),
+		P2P:                TestP2PConfig(),
+		Mempool:            TestMempoolConfig(),
+		StateSync:          TestStateSyncConfig(),
+		Consensus:          TestConsensusConfig(),
+		TxIndex:            TestTxIndexConfig(),
+		Instrumentation:    TestInstrumentationConfig(),
+		PrivValidator:      DefaultPrivValidatorConfig(),
+		WitnessTrustAnchor: DefaultWitnessTrustAnchorConfig(),
 	}
 }
 
@@ -171,6 +177,9 @@ func (cfg *Config) ValidateBasic() error {
 	}
 	if err := cfg.Instrumentation.ValidateBasic(); err != nil {
 		errs = multierror.Append(errs, fmt.Errorf("error in [instrumentation] section: %w", err))
+	}
+	if err := cfg.WitnessTrustAnchor.ValidateBasic(); err != nil {
+		errs = multierror.Append(errs, fmt.Errorf("error in [witness-trust-anchor] section: %w", err))
 	}
 
 	return errs
@@ -1134,6 +1143,251 @@ func (cfg *StateSyncConfig) ValidateBasic() error {
 		return errors.New("fetchers is required")
 	}
 	return nil
+}
+
+//-----------------------------------------------------------------------------
+// WitnessTrustAnchorConfig
+
+// WitnessTrustAnchorConfig identifies a block whose witnesses, and those of its
+// proven ancestors, block sync may omit. All fields are empty/zero by default
+// (no anchor). While the anchor height is above the synced height, block sync
+// does not hand over to consensus. The section and key names are working names.
+type WitnessTrustAnchorConfig struct {
+	Height     int64  `mapstructure:"height"`
+	Hash       string `mapstructure:"hash"`
+	PartsTotal uint32 `mapstructure:"parts-total"`
+	PartsHash  string `mapstructure:"parts-hash"`
+	StateID    string `mapstructure:"state-id"`
+}
+
+// DefaultWitnessTrustAnchorConfig returns an unset witness trust anchor config.
+func DefaultWitnessTrustAnchorConfig() *WitnessTrustAnchorConfig {
+	return &WitnessTrustAnchorConfig{}
+}
+
+// UnmarshalMapstructure decodes the [witness-trust-anchor] table without
+// mapstructure's lossy weak conversions (such as narrowing uint32, truncating
+// floats, or coercing booleans), while preserving integral string environment
+// overrides.
+func (cfg *WitnessTrustAnchorConfig) UnmarshalMapstructure(input any) error {
+	switch raw := input.(type) {
+	case WitnessTrustAnchorConfig:
+		*cfg = raw
+		return nil
+	case *WitnessTrustAnchorConfig:
+		if raw != nil {
+			*cfg = *raw
+		}
+		return nil
+	case map[string]any:
+		norm := make(map[string]any, len(raw))
+		for k, v := range raw {
+			norm[strings.ToLower(k)] = v
+		}
+		decoded := *cfg
+		if val, ok := norm["height"]; ok {
+			v, err := decodeAnchorInt64("height", val)
+			if err != nil {
+				return err
+			}
+			decoded.Height = v
+		}
+		if val, ok := norm["hash"]; ok {
+			v, err := decodeAnchorString("hash", val)
+			if err != nil {
+				return err
+			}
+			decoded.Hash = v
+		}
+		if val, ok := norm["parts-total"]; ok {
+			v, err := decodeAnchorUint32("parts-total", val)
+			if err != nil {
+				return err
+			}
+			decoded.PartsTotal = v
+		}
+		if val, ok := norm["parts-hash"]; ok {
+			v, err := decodeAnchorString("parts-hash", val)
+			if err != nil {
+				return err
+			}
+			decoded.PartsHash = v
+		}
+		if val, ok := norm["state-id"]; ok {
+			v, err := decodeAnchorString("state-id", val)
+			if err != nil {
+				return err
+			}
+			decoded.StateID = v
+		}
+		*cfg = decoded
+		return nil
+	default:
+		return fmt.Errorf("witness-trust-anchor must be a table, got %T", input)
+	}
+}
+
+func decodeAnchorUint32(field string, raw any) (uint32, error) {
+	switch v := raw.(type) {
+	case int:
+		if v < 0 || uint64(v) > math.MaxUint32 {
+			return 0, fmt.Errorf("%s out of uint32 range: %d", field, v)
+		}
+		return uint32(v), nil
+	case int8:
+		if v < 0 {
+			return 0, fmt.Errorf("%s out of uint32 range: %d", field, v)
+		}
+		return uint32(v), nil
+	case int16:
+		if v < 0 {
+			return 0, fmt.Errorf("%s out of uint32 range: %d", field, v)
+		}
+		return uint32(v), nil
+	case int32:
+		if v < 0 {
+			return 0, fmt.Errorf("%s out of uint32 range: %d", field, v)
+		}
+		return uint32(v), nil
+	case int64:
+		if v < 0 || v > math.MaxUint32 {
+			return 0, fmt.Errorf("%s out of uint32 range: %d", field, v)
+		}
+		return uint32(v), nil
+	case uint:
+		if uint64(v) > math.MaxUint32 {
+			return 0, fmt.Errorf("%s out of uint32 range: %d", field, v)
+		}
+		return uint32(v), nil
+	case uint8:
+		return uint32(v), nil
+	case uint16:
+		return uint32(v), nil
+	case uint32:
+		return v, nil
+	case uint64:
+		if v > math.MaxUint32 {
+			return 0, fmt.Errorf("%s out of uint32 range: %d", field, v)
+		}
+		return uint32(v), nil
+	case string:
+		parsed, err := strconv.ParseUint(v, 10, 32)
+		if err != nil {
+			return 0, fmt.Errorf("%s must be a non-negative 32-bit integer, got %q: %w", field, v, err)
+		}
+		return uint32(parsed), nil
+	default:
+		return 0, fmt.Errorf("%s must be an integer, got %T", field, raw)
+	}
+}
+
+func decodeAnchorInt64(field string, raw any) (int64, error) {
+	switch v := raw.(type) {
+	case int:
+		return int64(v), nil
+	case int8:
+		return int64(v), nil
+	case int16:
+		return int64(v), nil
+	case int32:
+		return int64(v), nil
+	case int64:
+		return v, nil
+	case uint:
+		if uint64(v) > math.MaxInt64 {
+			return 0, fmt.Errorf("%s out of int64 range: %d", field, v)
+		}
+		return int64(v), nil
+	case uint8:
+		return int64(v), nil
+	case uint16:
+		return int64(v), nil
+	case uint32:
+		return int64(v), nil
+	case uint64:
+		if v > math.MaxInt64 {
+			return 0, fmt.Errorf("%s out of int64 range: %d", field, v)
+		}
+		return int64(v), nil
+	case string:
+		parsed, err := strconv.ParseInt(v, 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("%s must be a 64-bit integer, got %q: %w", field, v, err)
+		}
+		return parsed, nil
+	default:
+		return 0, fmt.Errorf("%s must be an integer, got %T", field, raw)
+	}
+}
+
+func decodeAnchorString(field string, raw any) (string, error) {
+	v, ok := raw.(string)
+	if !ok {
+		return "", fmt.Errorf("%s must be a string, got %T", field, raw)
+	}
+	return v, nil
+}
+
+// ValidateBasic checks that the anchor is either completely unset or a valid
+// height and complete BlockID.
+func (cfg *WitnessTrustAnchorConfig) ValidateBasic() error {
+	_, _, _, err := cfg.Parse()
+	return err
+}
+
+// Parse decodes the anchor into a height and complete BlockID. It reports
+// ok == false when no anchor is configured.
+func (cfg *WitnessTrustAnchorConfig) Parse() (int64, types.BlockID, bool, error) {
+	if cfg == nil || (cfg.Height == 0 && cfg.Hash == "" && cfg.PartsTotal == 0 && cfg.PartsHash == "" && cfg.StateID == "") {
+		return 0, types.BlockID{}, false, nil
+	}
+	if cfg.Height <= 0 {
+		return 0, types.BlockID{}, false, errors.New("height must be positive")
+	}
+	hash, err := decodeAnchorHash("hash", cfg.Hash)
+	if err != nil {
+		return 0, types.BlockID{}, false, err
+	}
+	if cfg.PartsTotal == 0 {
+		return 0, types.BlockID{}, false, errors.New("parts-total must be positive")
+	}
+	partsHash, err := decodeAnchorHash("parts-hash", cfg.PartsHash)
+	if err != nil {
+		return 0, types.BlockID{}, false, err
+	}
+	stateID, err := decodeAnchorHash("state-id", cfg.StateID)
+	if err != nil {
+		return 0, types.BlockID{}, false, err
+	}
+	blockID := types.BlockID{
+		Hash: hash,
+		PartSetHeader: types.PartSetHeader{
+			Total: cfg.PartsTotal,
+			Hash:  partsHash,
+		},
+		StateID: stateID,
+	}
+	if err := blockID.ValidateBasic(); err != nil {
+		return 0, types.BlockID{}, false, fmt.Errorf("invalid block ID: %w", err)
+	}
+	if !blockID.IsComplete() {
+		return 0, types.BlockID{}, false, errors.New("block ID must be complete")
+	}
+	return cfg.Height, blockID, true, nil
+}
+
+func decodeAnchorHash(field, raw string) ([]byte, error) {
+	if raw == "" {
+		return nil, fmt.Errorf("%s is required when witness-trust-anchor is set", field)
+	}
+	bz, err := hex.DecodeString(raw)
+	if err != nil {
+		return nil, fmt.Errorf("invalid hex in %s: %w", field, err)
+	}
+	if len(bz) != crypto.HashSize {
+		return nil, fmt.Errorf("%s must be %d bytes, got %d", field, crypto.HashSize, len(bz))
+	}
+	return bz, nil
 }
 
 //-----------------------------------------------------------------------------

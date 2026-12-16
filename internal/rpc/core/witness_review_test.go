@@ -155,7 +155,7 @@ func TestReviewStatusWitnessBasesAfterPruneSidecars(t *testing.T) {
 		{version: consensusVersion3, held: omittedNotHeld},
 		{version: consensusVersion3, held: validatedHeld},
 		{version: consensusVersion3, held: validatedHeld},
-		{version: consensusVersion3, held: omittedHeld},
+		{version: consensusVersion3, held: validatedHeld},
 	})
 	proxyApp := clientmocks.NewClient(t)
 	proxyApp.On("Info", mock.Anything, mock.Anything).Return(nil, errors.New("no app"))
@@ -164,7 +164,7 @@ func TestReviewStatusWitnessBasesAfterPruneSidecars(t *testing.T) {
 	before, err := c.env.Status(t.Context())
 	require.NoError(t, err)
 	assert.Equal(t, int64(4), before.SyncInfo.WitnessBase)
-	assert.Equal(t, int64(7), before.SyncInfo.ValidatedBase)
+	assert.Equal(t, int64(4), before.SyncInfo.ValidatedBase)
 
 	pruned, err := c.store.PruneSidecars(5)
 	require.NoError(t, err)
@@ -174,10 +174,10 @@ func TestReviewStatusWitnessBasesAfterPruneSidecars(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, int64(6), after.SyncInfo.LatestBlockHeight)
 	assert.Equal(t, int64(5), after.SyncInfo.WitnessBase)
-	assert.Equal(t, int64(7), after.SyncInfo.ValidatedBase)
+	assert.Equal(t, int64(4), after.SyncInfo.ValidatedBase)
 	keys := jsonKeys(t, after.SyncInfo)
 	assert.JSONEq(t, `"5"`, string(keys["witness_base"]))
-	assert.JSONEq(t, `"7"`, string(keys["validated_base"]))
+	assert.JSONEq(t, `"4"`, string(keys["validated_base"]))
 }
 
 // TestReviewTxProveOfPrunedBlock verifies that /tx with prove=true fails

@@ -41,10 +41,9 @@ var gapMarker = []byte{1}
 //
 // A block without Block.WitnessPartSetHeader takes no witnessParts and
 // WitnessStatusNone; it is stored exactly as SaveBlock stores it. A block with
-// one takes WitnessStatusValidated or WitnessStatusOmitted, and witnessParts
-// when the node holds the sidecar: a complete part set whose header equals the
-// commitment. A validated block requires its sidecar. Nothing is written when
-// an error is returned.
+// one takes WitnessStatusValidated with its sidecar — a complete part set whose
+// header equals the commitment — or WitnessStatusOmitted with nil witnessParts.
+// Nothing is written when an error is returned.
 func (bs *BlockStore) SaveBlockWithWitness(
 	block *types.Block,
 	blockParts *types.PartSet,
@@ -72,10 +71,12 @@ func checkWitnessToSave(block *types.Block, witnessParts *types.PartSet, status 
 	case status != WitnessStatusValidated && status != WitnessStatusOmitted:
 		return fmt.Errorf("block %d has a witness commitment and needs the witness status validated or omitted, got %v",
 			block.Height, status)
-	case witnessParts == nil:
-		if status == WitnessStatusValidated {
-			return fmt.Errorf("block %d cannot be saved as validated without its sidecar", block.Height)
+	case status == WitnessStatusOmitted:
+		if witnessParts != nil {
+			return fmt.Errorf("block %d cannot be saved as omitted with a sidecar", block.Height)
 		}
+	case witnessParts == nil:
+		return fmt.Errorf("block %d cannot be saved as validated without its sidecar", block.Height)
 	case !witnessParts.IsComplete():
 		return fmt.Errorf("sidecar of block %d is incomplete", block.Height)
 	case !witnessParts.Header().Equals(*commitment):
