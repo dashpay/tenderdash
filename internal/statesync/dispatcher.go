@@ -170,24 +170,23 @@ func (d *Dispatcher) Respond(lb *tmproto.LightBlock, peer types.NodeID, connID u
 		return errUnsolicitedResponse
 	}
 
-	// A nil lb means the peer does not have the requested light block; the caller
-	// gets a nil block.
 	result := lightBlockResult{connID: connID}
-	var err error
-	if lb != nil {
-		// LightBlockFromProto runs the ValidateBasic of every part it decodes, so this
-		// covers the whole of the header, commit and validator set - including the
-		// quorum type, whose sign-hash conversion panics on a value outside a uint8.
+	switch {
+	case lb == nil:
+		// The peer does not have the requested light block.
+	case lb.SignedHeader.GetHeader() == nil:
+		result.err = fmt.Errorf("%w: missing header", errMalformedLightBlock)
+	default:
+		var err error
 		if result.block, err = types.LightBlockFromProto(lb); err != nil {
-			err = fmt.Errorf("%w: %w", errMalformedLightBlock, err)
-			result.err = err
+			result.err = fmt.Errorf("%w: %w", errMalformedLightBlock, err)
 		}
 	}
 
 	// The channel has room for exactly this one answer, so the send never waits.
 	call.answered = true
 	call.ch <- result
-	return err
+	return result.err
 }
 
 // Close drops every registered call, so later responses are refused as unsolicited.
