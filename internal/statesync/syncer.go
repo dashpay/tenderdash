@@ -424,6 +424,20 @@ func (s *syncer) Sync(ctx context.Context, snapshot *snapshot, queue *chunkQueue
 		return sm.State{}, nil, errRejectSnapshot
 	}
 
+	appVersion, err := s.getStateProvider().AppVersion(pctx, snapshot.Height)
+	if err != nil {
+		if ctx.Err() != nil {
+			return sm.State{}, nil, ctx.Err()
+		}
+		if errors.Is(err, light.ErrNoWitnesses) {
+			return sm.State{}, nil,
+				fmt.Errorf("failed to get app version at height %d. No witnesses remaining", snapshot.Height+1)
+		}
+		s.logger.Error("failed to get and verify the app version. Dropping snapshot and trying again",
+			"err", err, "height", snapshot.Height+1)
+		return sm.State{}, nil, errRejectSnapshot
+	}
+
 	// Restore snapshot
 	err = s.applyChunks(ctx, queue, fetchStartTime)
 	if err != nil {
@@ -431,7 +445,7 @@ func (s *syncer) Sync(ctx context.Context, snapshot *snapshot, queue *chunkQueue
 	}
 
 	// Verify app and app version
-	if err := s.verifyApp(ctx, snapshot, state.Version.Consensus.App); err != nil {
+	if err := s.verifyApp(ctx, snapshot, appVersion); err != nil {
 		return sm.State{}, nil, err
 	}
 

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"testing"
+	"time"
 
 	"github.com/dashpay/dashd-go/btcjson"
 	"github.com/stretchr/testify/assert"
@@ -22,6 +23,7 @@ import (
 	sm "github.com/dashpay/tenderdash/internal/state"
 	"github.com/dashpay/tenderdash/libs/log"
 	tmstate "github.com/dashpay/tenderdash/proto/tendermint/state"
+	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	"github.com/dashpay/tenderdash/types"
 )
 
@@ -339,6 +341,34 @@ func TestStoreLoadConsensusParams(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, res, params)
 	require.NotEqual(t, res, differentParams)
+}
+
+// Version 3 params survive the state store with their consensus version and
+// explicit voting threshold (0 quorum default or positive override), so a
+// restarted node reproduces the full hash its blocks committed.
+func TestStoreConsensusParamsVersion3RoundTrip(t *testing.T) {
+	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
+	const height = 5
+	zero, positive := uint64(0), uint64(7)
+	for name, threshold := range map[string]*uint64{"zero": &zero, "positive": &positive} {
+		t.Run(name, func(t *testing.T) {
+			params := *types.DefaultConsensusParams()
+			params.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+			params.Validator.VotingPowerThreshold = threshold
+			params.Timeout.ProposerHeartbeat, params.Timeout.ProposerSilence = time.Second, 5*time.Second
+			stateStore := sm.NewStore(dbm.NewMemDB())
+			require.NoError(t, stateStore.Save(makeRandomStateFromConsensusParams(t.Context(), t, &params, height, height)))
+
+			state, err := stateStore.Load()
+			require.NoError(t, err)
+			atHeight, err := stateStore.LoadConsensusParams(height)
+			require.NoError(t, err)
+			for _, got := range []types.ConsensusParams{state.ConsensusParams, atHeight} {
+				assert.Equal(t, params, got)
+				assert.Equal(t, params.HashConsensusParams(), got.HashConsensusParams())
+			}
+		})
+	}
 }
 
 func TestPruneStates(t *testing.T) {

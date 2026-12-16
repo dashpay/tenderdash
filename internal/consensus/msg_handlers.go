@@ -39,6 +39,8 @@ func isPeerFloodableError(err error) bool {
 		errors.Is(err, types.ErrPartSetInvalidProof) ||
 		errors.Is(err, types.ErrPartSetUnexpectedIndex) ||
 		errors.Is(err, types.ErrPartSetIndexMismatch) ||
+		errors.Is(err, types.ErrInvalidWitnessPart) ||
+		errors.Is(err, ErrInvalidProposalWitnessHeader) ||
 		errors.Is(err, ErrInvalidProposalSignature) ||
 		errors.Is(err, ErrInvalidProposalPOLRound) ||
 		errors.Is(err, ErrInvalidProposalCoreHeight) ||
@@ -86,6 +88,7 @@ func isPeerFloodableError(err error) bool {
 type msgInfoDispatcher struct {
 	proposalHandler  msgHandlerFunc
 	blockPartHandler msgHandlerFunc
+	witnessHandler   msgHandlerFunc
 	voteHandler      msgHandlerFunc
 	commitHandler    msgHandlerFunc
 	roundSkipHandler msgHandlerFunc
@@ -101,6 +104,8 @@ func (c *msgInfoDispatcher) match(m Message) (msgHandlerFunc, error) {
 		return c.proposalHandler, nil
 	case *BlockPartMessage:
 		return c.blockPartHandler, nil
+	case *WitnessPartMessage:
+		return c.witnessHandler, nil
 	case *VoteMessage:
 		return c.voteHandler, nil
 	case *CommitMessage:
@@ -153,11 +158,13 @@ func newMsgInfoDispatcher(
 		forgedLivenessMiddleware(peerErrors),
 		loggingMiddleware(logger),
 		walMiddleware(wal, logger),
+		witnessFieldsMiddleware(),
 	}
 	mws = append(mws, middleware...)
 
 	proposalHandler := withMiddleware(proposalMessageHandler(ctrl, proposaler, budget), mws...)
 	blockPartHandler := withMiddleware(blockPartMessageHandler(ctrl), mws...)
+	witnessHandler := withMiddleware(witnessPartMessageHandler(ctrl), mws...)
 	voteHandler := withMiddleware(voteMessageHandler(ctrl), mws...)
 	commitHandler := withMiddleware(commitMessageHandler(ctrl), mws...)
 	roundSkipHandler := withMiddleware(roundSkipCertificateMessageHandler(ctrl, budget), mws...)
@@ -165,6 +172,7 @@ func newMsgInfoDispatcher(
 	return &msgInfoDispatcher{
 		proposalHandler:  proposalHandler,
 		blockPartHandler: blockPartHandler,
+		witnessHandler:   witnessHandler,
 		voteHandler:      voteHandler,
 		commitHandler:    commitHandler,
 		roundSkipHandler: roundSkipHandler,
@@ -238,6 +246,24 @@ func blockPartMessageHandler(ctrl *Controller) msgHandlerFunc {
 		}, stateData)
 		if err != nil && msg.Round != stateData.Round {
 			logger.Trace("received block part from wrong round")
+			return nil
+		}
+		return err
+	}
+}
+
+// witnessPartMessageHandler adds a sidecar part. As for block parts, its round
+// is not checked, and a refusal of a part for another round is not reported.
+func witnessPartMessageHandler(ctrl *Controller) msgHandlerFunc {
+	return func(ctx context.Context, stateData *StateData, envelope msgEnvelope) error {
+		msg := envelope.Msg.(*WitnessPartMessage)
+		err := ctrl.Dispatch(ctx, &AddWitnessPartEvent{
+			Msg:        msg,
+			PeerID:     envelope.PeerID,
+			FromReplay: envelope.fromReplay,
+		}, stateData)
+		if err != nil && msg.Round != stateData.Round {
+			log.FromCtxOrNop(ctx).Trace("received witness part from wrong round")
 			return nil
 		}
 		return err
@@ -332,6 +358,22 @@ func verificationBudgetMiddleware(
 				logger.Debug("dropping peer message the verification budget cannot cover",
 					"peer", envelope.PeerID, "cost", cost)
 				return nil
+			}
+			return hd(ctx, stateData, envelope)
+		}
+	}
+}
+
+// witnessFieldsMiddleware hands on a proposal as the rules in force at its
+// height read it (see receivedProposal). It wraps the WAL middleware, so the
+// log holds the proposal this node acted on.
+func witnessFieldsMiddleware() msgMiddlewareFunc {
+	return func(hd msgHandlerFunc) msgHandlerFunc {
+		return func(ctx context.Context, stateData *StateData, envelope msgEnvelope) error {
+			if msg, ok := envelope.Msg.(*ProposalMessage); ok {
+				if proposal := receivedProposal(stateData, msg.Proposal); proposal != msg.Proposal {
+					envelope.Msg = &ProposalMessage{Proposal: proposal}
+				}
 			}
 			return hd(ctx, stateData, envelope)
 		}
@@ -489,6 +531,12 @@ func makeLogArgsFromMessage(msg Message) []any {
 		return []any{
 			"block_height", m.Height,
 			"block_round", m.Round,
+			"part_index", m.Part.Index,
+		}
+	case *WitnessPartMessage:
+		return []any{
+			"witness_height", m.Height,
+			"witness_round", m.Round,
 			"part_index", m.Part.Index,
 		}
 	case *VoteMessage:

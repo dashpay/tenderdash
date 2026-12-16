@@ -29,6 +29,7 @@ import (
 	tmrand "github.com/dashpay/tenderdash/libs/rand"
 	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	"github.com/dashpay/tenderdash/types"
+	"github.com/dashpay/tenderdash/version"
 )
 
 const validationTestsStopHeight int64 = 10
@@ -62,6 +63,7 @@ func TestValidateBlockHeader(t *testing.T) {
 		mock.Anything,
 		mock.Anything,
 		mock.Anything,
+		mock.Anything,
 		mock.Anything).Return(nil)
 
 	blockStore := store.NewBlockStore(dbm.NewMemDB())
@@ -84,10 +86,7 @@ func TestValidateBlockHeader(t *testing.T) {
 
 	// some bad values
 	wrongHash := crypto.Checksum([]byte("this hash is wrong"))
-	wrongVersion1 := state.Version.Consensus
-	wrongVersion1.Block += 2
-	wrongVersion2 := state.Version.Consensus
-	wrongVersion2.App += 2
+	wrongVersion1 := version.Consensus{Block: state.Version.Consensus.Block + 2}
 
 	// Manipulation of any header field causes failure.
 	testCases := []struct {
@@ -188,6 +187,7 @@ func TestValidateBlockCommit(t *testing.T) {
 	mp.On("Unlock").Return()
 	mp.On("FlushAppConn", mock.Anything).Return(nil)
 	mp.On("Update",
+		mock.Anything,
 		mock.Anything,
 		mock.Anything,
 		mock.Anything,
@@ -379,6 +379,7 @@ func TestValidateBlockEvidence(t *testing.T) {
 		mock.Anything,
 		mock.Anything,
 		mock.Anything,
+		mock.Anything,
 		mock.Anything).Return(nil)
 
 	state.ConsensusParams.Evidence.MaxBytes = 1000
@@ -504,4 +505,107 @@ func TestValidateBlockEvidenceDisabled(t *testing.T) {
 	require.ErrorAs(t, err, &overflow)
 	require.Zero(t, overflow.Max)
 	require.Positive(t, overflow.Got)
+}
+
+// legacyConsensusHash applies the legacy HashedParams rule to params, whatever
+// their consensus version.
+func legacyConsensusHash(t *testing.T, params types.ConsensusParams) []byte {
+	t.Helper()
+	timeouts := params.Timeout.TimeoutParamsOrDefaults()
+	bz, err := (&tmproto.HashedParams{
+		BlockMaxBytes:       params.Block.MaxBytes,
+		BlockMaxGas:         params.Block.MaxGas,
+		ConsensusVersion:    params.Version.ConsensusVersion,
+		ProposerHeartbeatNs: timeouts.ProposerHeartbeat.Nanoseconds(),
+		ProposerSilenceNs:   timeouts.ProposerSilence.Nanoseconds(),
+	}).Marshal()
+	require.NoError(t, err)
+	return crypto.Checksum(bz)
+}
+
+// Each consensus params hash in a block follows the consensus version of the
+// params it commits: the block whose update activates version 3 carries the
+// legacy current hash and the full next hash, and blocks from then on carry
+// full hashes. A version without a hash rule fails validation.
+func TestValidateBlockConsensusHashesAcrossVersion3(t *testing.T) {
+	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
+	ctx := context.Background()
+	wrongHash := crypto.Checksum([]byte("this hash is wrong"))
+	lastCommit := types.NewCommit(0, 0, types.BlockID{}, nil, nil)
+
+	setup := func(t *testing.T, version int32, update *tmproto.ConsensusParams) (sm.State, sm.CurrentRoundState, *types.Block, *sm.BlockExecutor) {
+		state, stateDB, _ := makeState(t, 3, 1)
+		state.ConsensusParams.Version.ConsensusVersion = version
+		if state.ConsensusParams.Version.FullCommitmentEnabled() {
+			zero := uint64(0)
+			state.ConsensusParams.Validator.VotingPowerThreshold = &zero
+			state.ConsensusParams.Timeout.ProposerHeartbeat = time.Second
+			state.ConsensusParams.Timeout.ProposerSilence = 5 * time.Second
+		}
+		blockExec := sm.NewBlockExecutor(sm.NewStore(stateDB), nil, nil, sm.EmptyEvidencePool{}, nil, nil)
+		changes, err := state.NewStateChangeset(ctx, sm.RoundParams{
+			AppHash:               tmrand.Bytes(crypto.DefaultAppHashSize),
+			Source:                sm.PrepareProposalSource,
+			ConsensusParamUpdates: update,
+		})
+		require.NoError(t, err)
+		block, err := statefactory.MakeBlock(state, 1, lastCommit, 1)
+		require.NoError(t, err)
+		require.NoError(t, changes.UpdateBlock(block))
+		return state, changes, block, blockExec
+	}
+
+	t.Run("activating block", func(t *testing.T) {
+		zero := uint64(0)
+		activation := *types.DefaultConsensusParams()
+		activation.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+		activation.Validator.VotingPowerThreshold = &zero
+		activation.Timeout.ProposerHeartbeat, activation.Timeout.ProposerSilence = time.Second, 5*time.Second
+		update := activation.ToProto()
+		state, changes, block, blockExec := setup(t, 2, &update)
+		next := changes.NextConsensusParams
+		require.EqualValues(t, 3, next.Version.ConsensusVersion)
+		assert.EqualValues(t, legacyConsensusHash(t, state.ConsensusParams), block.ConsensusHash)
+		assert.NotEqualValues(t, legacyConsensusHash(t, next), block.NextConsensusHash)
+		assert.Equal(t, next.HashConsensusParams(), block.NextConsensusHash)
+		require.NoError(t, blockExec.ValidateBlockWithRoundState(ctx, state, changes, block, types.VerifiedCommit{}))
+
+		block.NextConsensusHash = legacyConsensusHash(t, next)
+		assert.ErrorContains(t,
+			blockExec.ValidateBlockWithRoundState(ctx, state, changes, block, types.VerifiedCommit{}),
+			"wrong Block.Header.NextConsensusHash")
+	})
+
+	t.Run("block after activation", func(t *testing.T) {
+		state, changes, block, blockExec := setup(t, 3, nil)
+		full := state.ConsensusParams.HashConsensusParams()
+		assert.NotEqualValues(t, legacyConsensusHash(t, state.ConsensusParams), full)
+		assert.Equal(t, full, block.ConsensusHash)
+		assert.Equal(t, full, block.NextConsensusHash)
+		require.NoError(t, blockExec.ValidateBlockWithRoundState(ctx, state, changes, block, types.VerifiedCommit{}))
+
+		block.ConsensusHash = legacyConsensusHash(t, state.ConsensusParams)
+		assert.ErrorContains(t, blockExec.ValidateBlock(ctx, state, block, types.VerifiedCommit{}),
+			"wrong Block.Header.ConsensusHash")
+	})
+
+	t.Run("no hash rule", func(t *testing.T) {
+		state, changes, block, blockExec := setup(t, 3, nil)
+		block.ConsensusHash, block.NextConsensusHash = wrongHash, wrongHash
+
+		unknown := state
+		unknown.ConsensusParams.Version.ConsensusVersion = 4
+		assert.ErrorContains(t, blockExec.ValidateBlock(ctx, unknown, block, types.VerifiedCommit{}),
+			"no consensus params hash rule")
+
+		block.ConsensusHash = state.ConsensusParams.HashConsensusParams()
+		changes.NextConsensusParams.Version.ConsensusVersion = 4
+		assert.ErrorContains(t,
+			blockExec.ValidateBlockWithRoundState(ctx, state, changes, block, types.VerifiedCommit{}),
+			"no consensus params hash rule")
+		block.AppHash = wrongHash
+		before := block.Header
+		assert.ErrorContains(t, changes.UpdateBlock(block), "no consensus params hash rule")
+		assert.Equal(t, before, block.Header, "a failed update leaves the block unchanged")
+	})
 }

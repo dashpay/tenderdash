@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/dashpay/tenderdash/proto/tendermint/blocksync"
 	"github.com/dashpay/tenderdash/proto/tendermint/consensus"
 )
 
@@ -36,6 +37,32 @@ func TestEnvelopeCarriesEveryConsensusMessage(t *testing.T) {
 			unwrapped, err := decoded.Unwrap()
 			require.NoError(t, err)
 			assert.IsType(t, msg, unwrapped)
+		})
+	}
+}
+
+// Block sync witness messages are not routed yet: a received one is refused as
+// unrecognized, as earlier releases refuse it, and none can be wrapped to send.
+func TestEnvelopeRefusesBlockSyncWitnessMessages(t *testing.T) {
+	testCases := []struct {
+		msg proto.Message
+		sum isEnvelope_Sum
+	}{
+		{&blocksync.WitnessRequest{Height: 1}, &Envelope_WitnessRequest{WitnessRequest: &blocksync.WitnessRequest{Height: 1}}},
+		{&blocksync.WitnessResponse{Height: 1, Witness: []byte{1}},
+			&Envelope_WitnessResponse{WitnessResponse: &blocksync.WitnessResponse{Height: 1, Witness: []byte{1}}}},
+		{&blocksync.NoWitnessResponse{Height: 1}, &Envelope_NoWitnessResponse{NoWitnessResponse: &blocksync.NoWitnessResponse{Height: 1}}},
+	}
+	for _, tc := range testCases {
+		t.Run(reflect.TypeOf(tc.msg).Elem().Name(), func(t *testing.T) {
+			require.Error(t, (&Envelope{}).Wrap(tc.msg))
+
+			bz, err := proto.Marshal(&Envelope{Sum: tc.sum})
+			require.NoError(t, err)
+			var decoded Envelope
+			require.NoError(t, proto.Unmarshal(bz, &decoded))
+			_, err = decoded.Unwrap()
+			require.Error(t, err)
 		})
 	}
 }

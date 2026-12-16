@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"net/http"
 	"os"
 	"runtime"
 	"strconv"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/fortytw2/leaktest"
+	"github.com/google/orderedcode"
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -47,8 +49,11 @@ import (
 	tmrand "github.com/dashpay/tenderdash/libs/rand"
 	"github.com/dashpay/tenderdash/libs/service"
 	tmtime "github.com/dashpay/tenderdash/libs/time"
+	tmstate "github.com/dashpay/tenderdash/proto/tendermint/state"
+	rpchttp "github.com/dashpay/tenderdash/rpc/client/http"
 	"github.com/dashpay/tenderdash/rpc/coretypes"
 	"github.com/dashpay/tenderdash/types"
+	"github.com/dashpay/tenderdash/version"
 )
 
 func TestNodeStartStop(t *testing.T) {
@@ -126,6 +131,7 @@ func TestNodeAsyncBroadcastLifecycleWithoutListener(t *testing.T) {
 			close(finished)
 			return ctx.Err()
 		}).Once()
+	mp.EXPECT().CheckWitness(mock.Anything, mock.Anything).Return(nil).Maybe()
 	n.rpcEnv.Mempool = mp
 	t.Cleanup(func() {
 		cancel()
@@ -387,30 +393,320 @@ func TestGetRouterConfigFilterPeerByIP(t *testing.T) {
 }
 
 func TestNodeSetAppVersion(t *testing.T) {
-	cfg, err := config.ResetTestRoot(t.TempDir(), t.Name())
-	require.NoError(t, err)
-	defer os.RemoveAll(cfg.RootDir)
+	t.Run("default_app", func(t *testing.T) {
+		cfg, err := config.ResetTestRoot(t.TempDir(), strings.ReplaceAll(t.Name(), "/", "_"))
+		require.NoError(t, err)
+		cfg.P2P.ListenAddress = "tcp://127.0.0.1:0"
+		cfg.RPC.ListenAddress = ""
 
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		logger := log.NewNopLogger()
+
+		// create node
+		n := getTestNode(ctx, t, cfg, logger)
+
+		require.NoError(t, n.Start(ctx))
+
+		// default config uses the kvstore app
+		appVersion := kvstore.ProtocolVersion
+
+		// node info reports the version returned by the handshake
+		assert.Equal(t, appVersion, n.nodeInfo.ProtocolVersion.App)
+
+		cancel()
+		n.Wait()
+	})
+
+	t.Run("restart_with_updated_app_version", func(t *testing.T) {
+		// GoLevelDB may wait a full second to drain its memory pool after close.
+		t.Cleanup(leaktest.CheckTimeout(t, 5*time.Second))
+
+		const (
+			appVersionA uint64 = 7
+			appVersionB uint64 = 11
+		)
+
+		cfg, err := config.ResetTestRoot(t.TempDir(), strings.ReplaceAll(t.Name(), "/", "_"))
+		require.NoError(t, err)
+		cfg.DBBackend = "goleveldb"
+		cfg.Consensus.CreateEmptyBlocks = false
+		cfg.Consensus.CreateEmptyBlocksInterval = 0
+		cfg.P2P.ListenAddress = "tcp://127.0.0.1:0"
+		cfg.RPC.ListenAddress = ""
+
+		logger := log.NewNopLogger()
+		kvCfg := kvstore.DefaultConfig(cfg.DBDir())
+		require.Equal(t, uint64(1), kvCfg.PersistInterval)
+
+		var storedMeta *types.BlockMeta
+
+		// Start with application version A and commit one block to persistent storage.
+		func() {
+			app, err := kvstore.NewPersistentApp(
+				kvCfg,
+				kvstore.WithLogger(logger.With("module", "kvstore")),
+				kvstore.WithAppVersion(appVersionA),
+			)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, app.Close()) }()
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			ns, err := New(ctx, cfg, logger, abciclient.NewLocalClient(logger, app), nil)
+			require.NoError(t, err)
+			n := ns.(*nodeImpl)
+			defer func() { cancel(); n.Wait(); n.OnDrain() }()
+
+			require.NoError(t, n.Start(ctx))
+			assert.Equal(t, appVersionA, n.nodeInfo.ProtocolVersion.App)
+
+			require.Eventually(t, func() bool {
+				st, err := n.stateStore.Load()
+				return err == nil && st.LastBlockHeight >= 1
+			}, 10*time.Second, 10*time.Millisecond)
+
+			storedHeight := n.blockStore.Height()
+			require.Equal(t, int64(1), storedHeight)
+			storedMeta = n.blockStore.LoadBlockMeta(storedHeight)
+			require.NotNil(t, storedMeta)
+			require.Equal(t, appVersionA, storedMeta.Header.Version.App)
+			require.NotEmpty(t, storedMeta.BlockID.Hash)
+		}()
+
+		// Restart against the same persisted store with an application
+		// advertising version B in ABCI Info.
+		rpcPort, err := tmnet.GetFreePort()
+		require.NoError(t, err)
+		cfg.RPC.ListenAddress = fmt.Sprintf("tcp://127.0.0.1:%d", rpcPort)
+
+		func() {
+			app, err := kvstore.NewPersistentApp(
+				kvCfg,
+				kvstore.WithLogger(logger.With("module", "kvstore")),
+				kvstore.WithAppVersion(appVersionB),
+			)
+			require.NoError(t, err)
+			defer func() { require.NoError(t, app.Close()) }()
+
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			ns, err := New(ctx, cfg, logger, abciclient.NewLocalClient(logger, app), nil)
+			require.NoError(t, err)
+			n := ns.(*nodeImpl)
+			defer func() { cancel(); n.Wait(); n.OnDrain() }()
+
+			require.Equal(t, storedMeta.Header.Height, n.initialState.LastBlockHeight, "restart must load persisted state")
+			require.NoError(t, n.Start(ctx))
+
+			httpClient := &http.Client{
+				Transport: &http.Transport{DisableKeepAlives: true},
+			}
+			defer httpClient.CloseIdleConnections()
+
+			rpcClient, err := rpchttp.NewWithClient(cfg.RPC.ListenAddress, httpClient)
+			require.NoError(t, err)
+
+			reqCtx, reqCancel := context.WithTimeout(ctx, 5*time.Second)
+			defer reqCancel()
+
+			status, err := rpcClient.Status(reqCtx)
+			require.NoError(t, err)
+
+			require.Equal(t, storedMeta.Header.Height, status.SyncInfo.LatestBlockHeight)
+			require.Equal(t, storedMeta.BlockID.Hash, status.SyncInfo.LatestBlockHash)
+			assert.Equal(t, appVersionB, status.NodeInfo.ProtocolVersion.App)
+			assert.Equal(t, appVersionA, status.SyncInfo.LatestAppVersion)
+		}()
+	})
+}
+
+type recordingPrepareProposalApp struct {
+	abci.Application
+	mu   sync.Mutex
+	reqs []*abci.RequestPrepareProposal
+}
+
+func (a *recordingPrepareProposalApp) PrepareProposal(
+	ctx context.Context,
+	req *abci.RequestPrepareProposal,
+) (*abci.ResponsePrepareProposal, error) {
+	reqCopy := *req
+	if req.Version != nil {
+		v := *req.Version
+		reqCopy.Version = &v
+	}
+	a.mu.Lock()
+	a.reqs = append(a.reqs, &reqCopy)
+	a.mu.Unlock()
+	return a.Application.PrepareProposal(ctx, req)
+}
+
+func (a *recordingPrepareProposalApp) requestAtHeight(height int64) (*abci.RequestPrepareProposal, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, req := range a.reqs {
+		if req.Height == height {
+			return req, true
+		}
+	}
+	return nil, false
+}
+
+// TestNodePrepareProposalVersionAppAcrossRestart verifies end-to-end that:
+//   - a stale nonzero app version persisted in a legacy height-0 store and a
+//     nonzero handshake ResponseInfo.AppVersion do not leak into height 1's
+//     RequestPrepareProposal.Version.App (must be 0), and
+//   - after committing block 1 with version A and restarting with an app
+//     advertising version B, height 2's RequestPrepareProposal.Version.App
+//     conveys block 1's committed Header.Version.App (A) while NodeInfo and
+//     ProposedAppVersion reflect handshake Info (B).
+func TestNodePrepareProposalVersionAppAcrossRestart(t *testing.T) {
+	t.Cleanup(leaktest.CheckTimeout(t, 5*time.Second))
+
+	const (
+		staleLegacyAppVersion uint64 = 99
+		appVersionA           uint64 = 7
+		appVersionB           uint64 = 11
+	)
+
+	cfg, err := config.ResetTestRoot(t.TempDir(), strings.ReplaceAll(t.Name(), "/", "_"))
+	require.NoError(t, err)
+	cfg.DBBackend = "goleveldb"
+	cfg.Consensus.CreateEmptyBlocks = false
+	cfg.Consensus.CreateEmptyBlocksInterval = 0
+	cfg.P2P.ListenAddress = "tcp://127.0.0.1:0"
+	cfg.RPC.ListenAddress = ""
 
 	logger := log.NewNopLogger()
+	kvCfg := kvstore.DefaultConfig(cfg.DBDir())
+	require.Equal(t, uint64(1), kvCfg.PersistInterval)
 
-	// create node
-	n := getTestNode(ctx, t, cfg, logger)
+	// Seed state.db with a legacy height-0 state carrying a stale nonzero
+	// Version.Consensus.App (as older releases saved after Handshake/InitChain).
+	func() {
+		genState, err := sm.MakeGenesisStateFromFile(cfg.GenesisFile())
+		require.NoError(t, err)
+		stateDB, err := dbm.NewDB("state", dbm.BackendType(cfg.DBBackend), cfg.DBDir())
+		require.NoError(t, err)
+		defer func() { require.NoError(t, stateDB.Close()) }()
 
-	require.NoError(t, n.Start(ctx))
+		stateStore := sm.NewStore(stateDB)
+		require.NoError(t, stateStore.Save(genState))
 
-	// default config uses the kvstore app
-	appVersion := kvstore.ProtocolVersion
+		key, err := orderedcode.Append(nil, int64(8)) // prefixState in internal/state/store.go
+		require.NoError(t, err)
+		raw, err := stateDB.Get(key)
+		require.NoError(t, err)
+		require.NotEmpty(t, raw)
 
-	// check version is set in state
-	state, err := n.stateStore.Load()
+		var pb tmstate.State
+		require.NoError(t, pb.Unmarshal(raw))
+		require.Equal(t, genState.ChainID, pb.ChainID)
+		require.Zero(t, pb.LastBlockHeight)
+
+		pb.Version.Consensus.App = staleLegacyAppVersion
+		patched, err := pb.Marshal()
+		require.NoError(t, err)
+		require.NoError(t, stateDB.SetSync(key, patched))
+	}()
+
+	// Run 1: start with app version A, commit block 1, inspect height-1 RequestPrepareProposal.
+	func() {
+		baseApp, err := kvstore.NewPersistentApp(
+			kvCfg,
+			kvstore.WithLogger(logger.With("module", "kvstore")),
+			kvstore.WithAppVersion(appVersionA),
+		)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, baseApp.Close()) }()
+
+		recApp := &recordingPrepareProposalApp{Application: baseApp}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		ns, err := New(ctx, cfg, logger, abciclient.NewLocalClient(logger, recApp), nil)
+		require.NoError(t, err)
+		n := ns.(*nodeImpl)
+		defer func() { cancel(); n.Wait(); n.OnDrain() }()
+
+		require.NoError(t, n.Start(ctx))
+		assert.Equal(t, appVersionA, n.nodeInfo.ProtocolVersion.App)
+
+		require.Eventually(t, func() bool {
+			st, err := n.stateStore.Load()
+			return err == nil && st.LastBlockHeight >= 1
+		}, 10*time.Second, 10*time.Millisecond)
+
+		req1, ok := recApp.requestAtHeight(1)
+		require.True(t, ok, "height 1 PrepareProposal request must be captured")
+		require.NotNil(t, req1.Version)
+		assert.Equal(t, version.BlockProtocol, req1.Version.Block)
+		assert.Zero(t, req1.Version.App, "initial height must convey 0 despite stale height-0 state and handshake Info")
+		assert.Equal(t, appVersionA, req1.ProposedAppVersion)
+
+		meta1 := n.blockStore.LoadBlockMeta(1)
+		require.NotNil(t, meta1)
+		require.Equal(t, appVersionA, meta1.Header.Version.App)
+	}()
+
+	// Run 2: restart against the same persisted store with an app advertising
+	// version B, allow height 2 to be proposed, and inspect height-2 RequestPrepareProposal.
+	cfg.Consensus.CreateEmptyBlocks = true
+
+	func() {
+		baseApp, err := kvstore.NewPersistentApp(
+			kvCfg,
+			kvstore.WithLogger(logger.With("module", "kvstore")),
+			kvstore.WithAppVersion(appVersionB),
+		)
+		require.NoError(t, err)
+		defer func() { require.NoError(t, baseApp.Close()) }()
+
+		recApp := &recordingPrepareProposalApp{Application: baseApp}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+
+		ns, err := New(ctx, cfg, logger, abciclient.NewLocalClient(logger, recApp), nil)
+		require.NoError(t, err)
+		n := ns.(*nodeImpl)
+		defer func() { cancel(); n.Wait(); n.OnDrain() }()
+
+		require.Equal(t, int64(1), n.initialState.LastBlockHeight, "restart must load persisted state")
+		require.NoError(t, n.Start(ctx))
+		assert.Equal(t, appVersionB, n.nodeInfo.ProtocolVersion.App)
+
+		require.Eventually(t, func() bool {
+			st, err := n.stateStore.Load()
+			return err == nil && st.LastBlockHeight >= 2
+		}, 10*time.Second, 10*time.Millisecond)
+
+		req2, ok := recApp.requestAtHeight(2)
+		require.True(t, ok, "height 2 PrepareProposal request must be captured after restart")
+		require.NotNil(t, req2.Version)
+		assert.Equal(t, version.BlockProtocol, req2.Version.Block)
+		assert.Equal(t, appVersionA, req2.Version.App, "height 2 after restart must convey block 1 committed Header.Version.App")
+		assert.Equal(t, appVersionB, req2.ProposedAppVersion)
+	}()
+}
+
+// A seed runs no application, so it reports application version 0.
+func TestSeedNodeInfoReportsNoAppVersion(t *testing.T) {
+	cfg, err := config.ResetTestRoot(t.TempDir(), "seed_node_info_app_version")
 	require.NoError(t, err)
-	assert.Equal(t, state.Version.Consensus.App, appVersion)
+	cfg.Mode = config.ModeSeed
+	genDoc := &types.GenesisDoc{ChainID: "seed-node-info-app-version"}
+	state := sm.State{Version: sm.InitStateVersion}
 
-	// check version is set in node info
-	assert.Equal(t, n.nodeInfo.ProtocolVersion.App, appVersion)
+	nodeInfo, err := makeSeedNodeInfo(cfg, types.GenNodeKey(), genDoc, state)
+	require.NoError(t, err)
+	assert.Equal(t, version.BlockProtocol, nodeInfo.ProtocolVersion.Block)
+	assert.Zero(t, nodeInfo.ProtocolVersion.App)
 }
 
 // create a proposal block using real and full
@@ -499,7 +795,7 @@ func TestCreateProposalBlock(t *testing.T) {
 
 	proposedAppVersion := uint64(1)
 	commit := types.NewCommit(height-1, 0, types.BlockID{}, nil, nil)
-	block, _, err := blockExec.CreateProposalBlock(
+	block, _, _, err := blockExec.CreateProposalBlock(
 		ctx,
 		height,
 		0,
@@ -587,7 +883,7 @@ func TestMaxTxsProposalBlockSize(t *testing.T) {
 	)
 
 	commit := types.NewCommit(height-1, 0, types.BlockID{}, nil, nil)
-	block, _, err := blockExec.CreateProposalBlock(
+	block, _, _, err := blockExec.CreateProposalBlock(
 		ctx,
 		height,
 		0,
@@ -697,7 +993,6 @@ func TestMaxProposalBlockSize(t *testing.T) {
 	state.LastResultsHash = crypto.Checksum([]byte("last_results_hash"))
 	state.LastAppHash = crypto.Checksum([]byte("app_hash"))
 	state.Version.Consensus.Block = math.MaxInt64
-	state.Version.Consensus.App = math.MaxInt64
 	maxChainID := ""
 	for i := 0; i < types.MaxChainIDLen; i++ {
 		maxChainID += "𠜎"
@@ -712,7 +1007,7 @@ func TestMaxProposalBlockSize(t *testing.T) {
 		ThresholdBlockSignature: crypto.CRandBytes(bls12381.SignatureSize),
 	}
 
-	block, _, err := blockExec.CreateProposalBlock(
+	block, _, _, err := blockExec.CreateProposalBlock(
 		ctx,
 		math.MaxInt64,
 		0,

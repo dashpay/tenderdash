@@ -301,6 +301,9 @@ there; below it, a stored `0` means unset:
 | `b` | unset | `b` | `max(5 s, 5·b)` |
 | `b` | `s` | `b` | `s` |
 
+The division `s / 5` is integer division of nanoseconds and rounds down; `5·b` saturates at
+the largest `int64` duration.
+
 - **Validation** (`ConsensusParams.ValidateConsensusParams`): neither negative;
   the derived heartbeat is positive and shorter than the derived silence. From
   version 3, `ConsensusParams.ValidateUpdate` and genesis validation also require
@@ -313,10 +316,12 @@ there; below it, a stored `0` means unset:
   that names either field, or that raises `ConsensusVersion` from below 2 to 2 or
   more, clears both and sets only those it names; the other is derived again.
 - **Encoding** (`ConsensusParams.ToProto`): unset fields are omitted.
-- **Hashing** (`ConsensusParams.HashConsensusParams`): from version 2,
+- **Hashing** (`ConsensusParams.Hash`): at version 2,
   `HashedParams.proposer_heartbeat_ns` (field 4) and `proposer_silence_ns`
   (field 5) carry the values in effect, in nanoseconds; earlier versions leave
-  them unset, so their hash is unchanged.
+  them unset, so their hash is unchanged. From version 3,
+  `HashedParamsV2.timeout_proposer_heartbeat_ns` (tag 16) and
+  `timeout_proposer_silence_ns` (tag 17) carry them.
 
 ## Metrics
 
