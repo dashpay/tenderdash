@@ -56,7 +56,9 @@ func TestApplyBlockPassesNextParamsToMempool(t *testing.T) {
 	require.NoError(t, err)
 	blockID := types.BlockID{Hash: block.Hash(), PartSetHeader: bps.Header()}
 
-	next, err := blockExec.ApplyBlock(ctx, state, blockID, block, new(types.Commit), types.VerifiedCommit{})
+	next, err := blockExec.ApplyBlockWithWitnesses(
+		ctx, state, blockID, block, sm.BlockWitnesses{}, new(types.Commit), types.VerifiedCommit{},
+	)
 	require.NoError(t, err)
 
 	require.NotNil(t, got, "the mempool update carries no consensus parameters")

@@ -94,10 +94,10 @@ func TestUnconfirmedTxsShrinkingMempool(t *testing.T) {
 	testCases := []struct {
 		name      string
 		size      int
-		reaped    int // number of txs ReapMaxTxs returns
+		reaped    int // number of txs ReapMaxTxsWithWitnesses returns
 		wantCount int
 	}{
-		// Size reports 50 but the mempool shrinks so ReapMaxTxs returns fewer
+		// Size reports 50 but the mempool shrinks so ReapMaxTxsWithWitnesses returns fewer
 		// than skipCount (=20) entries: the page is empty and must not fault.
 		{name: "shrunk below skip count", size: 50, reaped: 5, wantCount: 0},
 		// Normal pagination: a full reap yields the expected page slice.

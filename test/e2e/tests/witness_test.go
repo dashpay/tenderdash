@@ -11,6 +11,7 @@ import (
 	"github.com/dashpay/tenderdash/rpc/coretypes"
 	jsonrpcclient "github.com/dashpay/tenderdash/rpc/jsonrpc/client"
 	e2e "github.com/dashpay/tenderdash/test/e2e/pkg"
+	"github.com/dashpay/tenderdash/types"
 )
 
 // TestConsensusV3_ActivationAndSidecars checks CONSENSUS_VERSION_3 properties
@@ -91,7 +92,7 @@ func TestConsensusV3_ActivationAndSidecars(t *testing.T) {
 			witness := []byte("e2e-reject-" + node.Name)
 			var res coretypes.ResultBroadcastTx
 			err := rpcClient.Call(ctx, "broadcast_tx_sync", &coretypes.RequestBroadcastTx{
-				Tx: e2e.WitnessEnvelope(witness, []byte("reject-"+node.Name+"=1")), Witness: witness,
+				Tx: types.NewWitnessEnvelope(witness, []byte("reject-"+node.Name+"=1")), Witness: witness,
 			}, &res)
 			require.NoError(t, err)
 			require.NotZero(t, res.Code, "node %s must refuse a witness transaction in reject mode", node.Name)

@@ -199,20 +199,6 @@ func (s *Synchronizer) canRequestWitnessLocked(height int64) bool {
 	return s.segwit && reservation > 0 && maxPendingApplyBytes-s.pendingBytesLocked() >= reservation
 }
 
-// reserveWitnessRequest marks the sidecar of height requested from peerID and
-// returns its assignment ID and the longest sidecar the request may bring: any
-// sidecar for the block to apply, otherwise the reservation it holds in the
-// backlog.
-func (s *Synchronizer) reserveWitnessRequest(
-	height int64,
-	peerID types.NodeID,
-	cancel context.CancelFunc,
-) (uint64, int) {
-	s.mtx.Lock()
-	defer s.mtx.Unlock()
-	return s.reserveWitnessRequestLocked(height, peerID, cancel)
-}
-
 func (s *Synchronizer) reserveWitnessRequestLocked(
 	height int64,
 	peerID types.NodeID,

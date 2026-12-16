@@ -20,11 +20,6 @@ import (
 	"github.com/dashpay/tenderdash/types"
 )
 
-//-----------------------------------------------------------------------------
-// BlockExecutor handles block execution and state updates.
-// It exposes ApplyBlock(), which validates & executes the block, updates state w/ ABCI responses,
-// then commits and updates the mempool atomically, then saves state.
-
 type VoteExtender interface {
 	ExtendVote(ctx context.Context, vote *types.Vote)
 }
@@ -53,7 +48,7 @@ type Executor interface {
 		lastCommit types.VerifiedCommit,
 	) (CurrentRoundState, error)
 
-	// ValidateBlock, ValidateBlockWithRoundState, FinalizeBlock, ApplyBlock and
+	// ValidateBlock, ValidateBlockWithRoundState, FinalizeBlock and
 	// ProcessProposal (used only when verify is set) take lastCommit,
 	// block.LastCommit with the proof of its verification if
 	// the caller holds one. The proof spares the threshold verification only
@@ -95,15 +90,6 @@ type Executor interface {
 		commit *types.Commit,
 		lastCommit types.VerifiedCommit,
 	) (State, *abci.ResponseFinalizeBlock, error)
-
-	ApplyBlock(
-		ctx context.Context,
-		state State,
-		blockID types.BlockID,
-		block *types.Block,
-		commit *types.Commit,
-		lastCommit types.VerifiedCommit,
-	) (State, error)
 
 	// VerifyVoteExtension asks the application to verify vote extensions: those
 	// of one validator's precommit when vote.ValidatorProTxHash is set, or a
@@ -674,8 +660,7 @@ func validateNextHashes(uncommittedState CurrentRoundState, block *types.Block) 
 // CONTRACT: The block was already delivered to the ABCI app using either PrepareProposal or ProcessProposal,
 // and uncommittedState is the result of the latest such call, for commit.Round. The application must have
 // accepted commit's extension vector through VerifyCommitExtensions; FinalizeBlock does not check it.
-// See also ApplyBlock() to deliver proposal and finalize it in one step.
-
+// See ApplyBlockWithWitnesses to process and finalize a block in one step.
 func (blockExec *BlockExecutor) FinalizeBlock(
 	ctx context.Context,
 	state State,
@@ -685,9 +670,9 @@ func (blockExec *BlockExecutor) FinalizeBlock(
 	commit *types.Commit,
 	lastCommit types.VerifiedCommit,
 ) (State, *abci.ResponseFinalizeBlock, error) {
-	// This is the only ValidateBlockWithRoundState on the ApplyBlock path, so it
-	// must not be removed: ApplyBlock deliberately calls ProcessProposal with
-	// verify=false and relies on this call instead. The consensus path validates
+	// This is the only ValidateBlockWithRoundState on the replay path.
+	// ApplyBlockWithWitnesses deliberately calls ProcessProposal with
+	// verify=false and relies on this call. The consensus path validates
 	// separately before calling in, via blockExecutor.mustValidate.
 	//
 	// It is not a gate on the block reaching the application or the stores. By
@@ -758,27 +743,14 @@ func (blockExec *BlockExecutor) FinalizeBlock(
 	return state, fbResp, nil
 }
 
-// ApplyBlock validates the block against the state, executes it against the app using ProcessProposal ABCI request,
-// asks the app to accept the commit's extension vector (VerifyCommitExtensions), fires the relevant events,
-// finalizes with FinalizeBlock, and saves the new state and responses.
-// It returns the new state. A rejected vector returns an error wrapping ErrCommitExtensionsRejected before
-// FinalizeBlock, with nothing finalized or saved.
-// It's the only function that needs to be called
-// from outside this package to process and commit an entire block.
-// It takes a blockID to avoid recomputing the parts hash.
-func (blockExec *BlockExecutor) ApplyBlock(
-	ctx context.Context,
-	state State,
-	blockID types.BlockID,
-	block *types.Block,
-	commit *types.Commit,
-	lastCommit types.VerifiedCommit,
-) (State, error) {
-	return blockExec.ApplyBlockWithWitnesses(ctx, state, blockID, block, BlockWitnesses{}, commit, lastCommit)
-}
-
-// ApplyBlockWithWitnesses is ApplyBlock for a block whose ProcessProposal
-// takes witnesses, the block's sidecar (see BlockWitnesses).
+// ApplyBlockWithWitnesses processes the proposal, verifies commit extensions,
+// then validates and finalizes the block and returns the new state.
+// Pass BlockWitnesses{} for a block without a witness sidecar. The blockID
+// avoids recomputing the parts hash. As in FinalizeBlock, lastCommit can
+// supply proof that block.LastCommit has already been verified.
+//
+// If VerifyCommitExtensions rejects the commit's extension vector, the error
+// wraps ErrCommitExtensionsRejected and nothing is finalized or saved.
 func (blockExec *BlockExecutor) ApplyBlockWithWitnesses(
 	ctx context.Context,
 	state State,

@@ -18,6 +18,47 @@ import (
 	"github.com/dashpay/tenderdash/types"
 )
 
+func TestCanReuseProcessProposal(t *testing.T) {
+	header := types.Header{Height: 7, AppHash: []byte{1}, ResultsHash: []byte{2}}
+	id := factory.MakeBlockID()
+	processed := CurrentRoundState{
+		Base:        State{LastBlockHeight: 6},
+		Params:      RoundParams{Source: ProcessProposalSource},
+		Round:       3,
+		AppHash:     header.AppHash,
+		ResultsHash: header.ResultsHash,
+	}
+	require.True(t, processed.CanReuseProcessProposal(header, 3, id, id.Equals))
+
+	for _, tc := range []struct {
+		name   string
+		change func(*CurrentRoundState)
+	}{
+		{"prepared only", func(s *CurrentRoundState) { s.Params.Source = PrepareProposalSource }},
+		{"witnesses omitted", func(s *CurrentRoundState) { s.WitnessesOmitted = true }},
+		{"different height", func(s *CurrentRoundState) { s.Base.LastBlockHeight++ }},
+		{"different round", func(s *CurrentRoundState) { s.Round++ }},
+		{"different app hash", func(s *CurrentRoundState) { s.AppHash = nil }},
+		{"different results hash", func(s *CurrentRoundState) { s.ResultsHash = nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			other := processed
+			tc.change(&other)
+			assert.False(t, other.CanReuseProcessProposal(header, 3, id, func(types.BlockID) bool {
+				t.Fatal("consensus should not need to hash the block")
+				return true
+			}))
+		})
+	}
+
+	other := id.Copy()
+	other.PartSetHeader.Total++
+	assert.False(t, processed.CanReuseProcessProposal(header, 3, other, id.Equals))
+	other = id.Copy()
+	other.StateID[0] ^= 1
+	assert.False(t, processed.CanReuseProcessProposal(header, 3, other, id.Equals))
+}
+
 // TestValsetUpdateOverlaysVotingPowerThreshold guards against a stale voting
 // power threshold leaking into the live commit gate.
 //

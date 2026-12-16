@@ -641,6 +641,23 @@ func TestDecodeBlockKeepsWitnessPartSetHeader(t *testing.T) {
 	require.Equal(t, block.Hash(), decoded.Hash())
 }
 
+// A legacy decode can skip the witness field yet still yield an invalid
+// block. Report the original decoding error in either failure case.
+func TestDecodeBlockPreservesStrictError(t *testing.T) {
+	for name, blockBytes := range map[string][]byte{
+		"invalid legacy block": {0x30, 0x01},
+		"truncated field":      {0x30},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, strictErr := decodeBlockAt(blockBytes, true)
+			require.ErrorContains(t, strictErr, "cannot decode block")
+			block, err := decodeBlock(blockBytes)
+			require.Nil(t, block)
+			require.EqualError(t, err, strictErr.Error())
+		})
+	}
+}
+
 // appendBytesField appends a length-delimited field to serialized protobuf.
 func appendBytesField(bz []byte, number byte, value []byte) []byte {
 	bz = append(bz, number<<3|2)

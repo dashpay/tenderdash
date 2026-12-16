@@ -582,6 +582,42 @@ func TestReadyToApplyCommitWithRetargetedProposalBlockParts(t *testing.T) {
 	}
 }
 
+func TestUpdateValidBlockWitnessPreference(t *testing.T) {
+	h := newWitnessHarness(t.Context(), t)
+	p := h.propose(nil, nil)
+	header := *p.block.WitnessPartSetHeader
+	collecting := &cstypes.BlockWitness{
+		Header: header, Parts: types.NewPartSetFromHeader(header), Verdict: cstypes.WitnessCollecting, FromBlock: true,
+	}
+	verified := &cstypes.BlockWitness{
+		Header: header, Parts: p.witnessParts, Verdict: cstypes.WitnessValid, FromBlock: true,
+	}
+	locked := *verified
+
+	for _, tc := range []struct {
+		name                   string
+		proposal, locked, want *cstypes.BlockWitness
+	}{
+		{"neither slot has a witness", nil, nil, nil},
+		{"no candidate keeps incomplete proposal", collecting, nil, collecting},
+		{"incomplete locked copy is ignored", nil, collecting, nil},
+		{"verified proposal wins over locked copy", verified, &locked, verified},
+		{"locked copy replaces incomplete proposal", collecting, &locked, &locked},
+		{"locked copy fills missing proposal witness", nil, &locked, &locked},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := h.sd
+			s.ProposalBlock, s.ProposalBlockParts, s.ProposalWitness = p.block, p.parts, tc.proposal
+			s.LockedBlock, s.LockedBlockParts, s.LockedWitness = p.block, p.parts, tc.locked
+
+			require.True(t, s.updateValidBlock())
+			require.Same(t, tc.want, s.ValidWitness)
+			require.Same(t, tc.proposal, s.ProposalWitness)
+			require.Same(t, tc.locked, s.LockedWitness)
+		})
+	}
+}
+
 // TestValidBlockRecvTimeIsNeverZero pins the one field updateValidBlock copies
 // out of the proposal state rather than deriving. ProposalReceiveTime is cleared
 // whenever a proposal stops describing the block the round is collecting, so it

@@ -733,7 +733,7 @@ func testHandshakeReplay(
 	store.commits = commits
 
 	state := genesisState.Copy()
-	// run the chain through state.ApplyBlock to build up the tendermint state
+	// Replay the chain to build up the Tenderdash state.
 	state = buildTMStateFromChain(
 		ctx,
 		t,
@@ -841,7 +841,9 @@ func applyBlock(
 	bps, err := blk.MakePartSet(testPartSize)
 	require.NoError(t, err)
 	blkID := blk.BlockID(bps)
-	newState, err := blockExec.ApplyBlock(ctx, st, blkID, blk, commit, types.VerifiedCommit{})
+	newState, err := blockExec.ApplyBlockWithWitnesses(
+		ctx, st, blkID, blk, sm.BlockWitnesses{}, commit, types.VerifiedCommit{},
+	)
 	require.NoError(t, err)
 	return newState
 }
@@ -1540,7 +1542,7 @@ func testWALRoundsSkipper(t *testing.T, slowProposer bool) {
 
 	app := newKVStoreFunc(t)(logger, "")
 
-	// run the chain through state.ApplyBlock to build up the tendermint state
+	// Replay the chain to build up the Tenderdash state.
 	state = buildTMStateFromChain(
 		ctx,
 		t,

@@ -1196,13 +1196,15 @@ func BlockResponseFromProto(resp *bcproto.BlockResponse, peerID types.NodeID) (*
 // CONSENSUS_VERSION_3 it is skipped unparsed, as earlier releases skip it, and
 // the applier decides with decodeBlockAt once the version is known.
 func decodeBlock(blockBytes []byte) (*types.Block, error) {
-	block, err := decodeBlockAt(blockBytes, true)
-	if err != nil {
-		if legacy, legacyErr := decodeBlockAt(blockBytes, false); legacyErr == nil {
-			return legacy, nil
+	var pbb tmproto.Block
+	ok, strictErr := pbb.UnmarshalWithLegacyFallback(blockBytes)
+	if ok {
+		block, err := types.BlockFromProto(&pbb)
+		if err == nil || strictErr == nil {
+			return block, err
 		}
 	}
-	return block, err
+	return nil, fmt.Errorf("cannot decode block: %w", strictErr)
 }
 
 // decodeBlockAt decodes a serialized tendermint.types.Block as the rules of its
