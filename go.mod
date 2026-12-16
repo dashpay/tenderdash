@@ -306,8 +306,8 @@ require (
 	github.com/jonboulle/clockwork v0.5.0
 	github.com/libp2p/go-buffer-pool v0.1.0
 	github.com/mroth/weightedrand v1.0.0
-	github.com/oasisprotocol/curve25519-voi v0.0.0-20251114093237-2ab5a27a1729
-	github.com/oasisprotocol/oasis-core/go v0.2605.0
+	github.com/oasisprotocol/curve25519-voi v0.0.0-20261124131029-91a58be5f96f
+	github.com/oasisprotocol/oasis-core/go v0.2606.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
 	github.com/prometheus/common v0.74.0
