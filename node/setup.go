@@ -339,6 +339,7 @@ func witnessArchivePeerIDs(cfg *config.P2PConfig) ([]types.NodeID, error) {
 // witness trust anchor, whose headers lightBlocks fetches; none without one.
 func witnessTrustAnchorOptions(
 	cfg *config.WitnessTrustAnchorConfig,
+	initialHeight int64,
 	lightBlocks blocksync.LightBlockFetcher,
 ) ([]blocksync.OptionFunc, error) {
 	height, blockID, ok, err := cfg.Parse()
@@ -347,6 +348,9 @@ func witnessTrustAnchorOptions(
 		return nil, fmt.Errorf("invalid witness-trust-anchor: %w", err)
 	case !ok:
 		return nil, nil
+	case height < initialHeight:
+		return nil, fmt.Errorf("witness-trust-anchor height %d is below the chain's initial height %d, "+
+			"correct or remove the anchor", height, initialHeight)
 	}
 	return []blocksync.OptionFunc{
 		blocksync.WithTrustAnchor(blocksync.TrustAnchor{Height: height, BlockID: blockID}, lightBlocks),

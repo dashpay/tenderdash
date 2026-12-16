@@ -1743,26 +1743,47 @@ func TestWitnessArchivePeersArePersistentPeers(t *testing.T) {
 	require.Error(t, err)
 }
 
-// The witness trust anchor reaches block sync only when configured; a malformed
-// one stops the node from being built.
-func TestWitnessTrustAnchorOptions(t *testing.T) {
-	cfg := config.TestConfig()
-	opts, err := witnessTrustAnchorOptions(cfg.WitnessTrustAnchor, nil)
-	require.NoError(t, err)
-	require.Empty(t, opts)
-
-	cfg.WitnessTrustAnchor = &config.WitnessTrustAnchorConfig{
+func testWitnessTrustAnchor() *config.WitnessTrustAnchorConfig {
+	return &config.WitnessTrustAnchorConfig{
 		Height:     10,
 		Hash:       strings.Repeat("01", 32),
 		PartsTotal: 1,
 		PartsHash:  strings.Repeat("02", 32),
 		StateID:    strings.Repeat("03", 32),
 	}
-	opts, err = witnessTrustAnchorOptions(cfg.WitnessTrustAnchor, nil)
+}
+
+func TestNodeRejectsWitnessTrustAnchorBelowInitialHeight(t *testing.T) {
+	cfg, err := config.ResetTestRoot(t.TempDir(), t.Name())
+	require.NoError(t, err)
+	genDoc, err := types.GenesisDocFromFile(cfg.GenesisFile())
+	require.NoError(t, err)
+	genDoc.InitialHeight = 11
+	require.NoError(t, genDoc.SaveAs(cfg.GenesisFile()))
+	cfg.WitnessTrustAnchor = testWitnessTrustAnchor()
+
+	svc, err := newDefaultNode(t.Context(), cfg, log.NewNopLogger())
+	if svc != nil {
+		defer svc.(*nodeImpl).OnDrain()
+	}
+	require.ErrorContains(t, err, "witness-trust-anchor height 10 is below the chain's initial height 11")
+	require.Nil(t, svc)
+}
+
+// The witness trust anchor reaches block sync only when configured; a malformed
+// one stops the node from being built.
+func TestWitnessTrustAnchorOptions(t *testing.T) {
+	cfg := config.TestConfig()
+	opts, err := witnessTrustAnchorOptions(cfg.WitnessTrustAnchor, 10, nil)
+	require.NoError(t, err)
+	require.Empty(t, opts)
+
+	cfg.WitnessTrustAnchor = testWitnessTrustAnchor()
+	opts, err = witnessTrustAnchorOptions(cfg.WitnessTrustAnchor, 10, nil)
 	require.NoError(t, err)
 	require.Len(t, opts, 1)
 
 	cfg.WitnessTrustAnchor.PartsHash = ""
-	_, err = witnessTrustAnchorOptions(cfg.WitnessTrustAnchor, nil)
+	_, err = witnessTrustAnchorOptions(cfg.WitnessTrustAnchor, 10, nil)
 	require.ErrorContains(t, err, "witness-trust-anchor")
 }

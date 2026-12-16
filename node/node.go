@@ -181,6 +181,17 @@ func makeNode(
 		return nil, combineCloseError(err, makeCloser(closers))
 	}
 
+	// Block sync fetches the anchor's headers on the light block channel, which
+	// the state sync reactor owns.
+	var ssReactor *statesync.Reactor
+	anchorOpts, err := witnessTrustAnchorOptions(cfg.WitnessTrustAnchor, state.InitialHeight,
+		blocksync.LightBlockFunc(func(ctx context.Context, height int64, peer types.NodeID) (*types.LightBlock, error) {
+			return ssReactor.LightBlock(ctx, height, peer)
+		}))
+	if err != nil {
+		return nil, combineCloseError(err, makeCloser(closers))
+	}
+
 	nodeMetrics := defaultMetricsProvider(cfg.Instrumentation)(genDoc.ChainID)
 
 	proxyApp := proxy.New(client, logger.With("module", "proxy"), nodeMetrics.proxy)
@@ -383,16 +394,6 @@ func makeNode(
 	node.rpcEnv.ConsensusReactor = csReactor
 
 	archivePeers, err := witnessArchivePeerIDs(cfg.P2P)
-	if err != nil {
-		return nil, combineCloseError(err, makeCloser(closers))
-	}
-	// Block sync fetches the anchor's headers on the light block channel, which
-	// the state sync reactor owns.
-	var ssReactor *statesync.Reactor
-	anchorOpts, err := witnessTrustAnchorOptions(cfg.WitnessTrustAnchor,
-		blocksync.LightBlockFunc(func(ctx context.Context, height int64, peer types.NodeID) (*types.LightBlock, error) {
-			return ssReactor.LightBlock(ctx, height, peer)
-		}))
 	if err != nil {
 		return nil, combineCloseError(err, makeCloser(closers))
 	}

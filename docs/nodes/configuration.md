@@ -569,6 +569,10 @@ block sync on a chain that uses segregated witnesses. It names a block by its
 section and key names are working names and may change before the setting is
 released.
 
+The anchor height must be at least the chain's initial height. If it is lower,
+the node reports both heights and stops before block sync. Correct the anchor
+or remove the section before restarting.
+
 With an anchor above its last applied height, block sync fetches the headers
 from the anchor down to that height on the light block channel and checks that
 each header matches the expected hash and state ID, starting with the anchor.
