@@ -2168,8 +2168,7 @@ func TestReactorLightBlock(t *testing.T) {
 	require.Nil(t, missing)
 }
 
-// A light block response without a signed header reaches the caller, which
-// judges it, instead of leaving it to time out.
+// A headerless light block completes the request with a malformed-response error.
 func TestReactorLightBlockResponseWithoutHeader(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -2184,7 +2183,6 @@ func TestReactorLightBlockResponseWithoutHeader(t *testing.T) {
 	}()
 
 	lb, err := rts.reactor.LightBlock(ctx, 2, peer)
-	require.NoError(t, err)
-	require.NotNil(t, lb)
-	require.Nil(t, lb.SignedHeader)
+	require.ErrorIs(t, err, errMalformedLightBlock)
+	require.Nil(t, lb)
 }
