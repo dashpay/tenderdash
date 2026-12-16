@@ -338,18 +338,37 @@ func mergeRetainedCollectingParts(
 	if dst == nil || !dst.HasHeader(header) {
 		return
 	}
-	if rs.ValidBlockParts != nil && rs.ValidBlockHasID(blockID) &&
-		rs.ValidBlock.WitnessPartSetHeader != nil && rs.ValidBlock.WitnessPartSetHeader.Equals(header) {
-		if w := retainedCollectingWitness(rs.ValidBlock, rs.ValidWitness); w != nil {
-			mergePartSetParts(dst, w.Parts)
+	for _, parts := range retainedCollectingParts(rs, blockID, header) {
+		mergePartSetParts(dst, parts)
+	}
+}
+
+// retainProposalWitnessParts saves progress made before the block was reassembled.
+func retainProposalWitnessParts(rs *cstypes.RoundState) {
+	w := rs.ProposalWitness
+	if rs.Proposal == nil || w == nil || w.FromBlock || w.Verdict != cstypes.WitnessCollecting ||
+		rs.Proposal.WitnessPartSetHeader == nil || !w.Holds(*rs.Proposal.WitnessPartSetHeader) {
+		return
+	}
+	for _, parts := range retainedCollectingParts(rs, rs.Proposal.BlockID, w.Header) {
+		mergePartSetParts(parts, w.Parts)
+	}
+}
+
+// retainedCollectingParts returns the collecting part sets bound to this block and commitment.
+func retainedCollectingParts(rs *cstypes.RoundState, blockID types.BlockID, header types.PartSetHeader) [2]*types.PartSet {
+	var parts [2]*types.PartSet
+	if rs.ValidBlockParts != nil && rs.ValidBlockHasID(blockID) {
+		if w := retainedCollectingWitness(rs.ValidBlock, rs.ValidWitness); w != nil && w.Holds(header) {
+			parts[0] = w.Parts
 		}
 	}
-	if rs.LockedBlockParts != nil && rs.LockedBlockHasID(blockID) &&
-		rs.LockedBlock.WitnessPartSetHeader != nil && rs.LockedBlock.WitnessPartSetHeader.Equals(header) {
-		if w := retainedCollectingWitness(rs.LockedBlock, rs.LockedWitness); w != nil {
-			mergePartSetParts(dst, w.Parts)
+	if rs.LockedBlockParts != nil && rs.LockedBlockHasID(blockID) {
+		if w := retainedCollectingWitness(rs.LockedBlock, rs.LockedWitness); w != nil && w.Holds(header) {
+			parts[1] = w.Parts
 		}
 	}
+	return parts
 }
 
 // mergePartSetParts copies any canonically sized parts present in src and

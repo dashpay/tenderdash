@@ -1320,6 +1320,17 @@ func TestResumeRetainedCollectingWitnessAcrossRounds(t *testing.T) {
 		require.Empty(t, extractPrevotes(h.drainInternalMsgs()))
 		require.Empty(t, h.app.requests())
 
+		// The round times out before the block is reassembled.
+		h.enterRound(3)
+		h.sd.Step = cstypes.RoundStepPropose
+		require.NoError(t, h.sd.Save())
+		h.recvProposal(h.reproposalFor(h.vss[1], 3, 1, p.block, p.parts))
+		require.True(t, h.sd.ProposalWitness.Parts.IsComplete())
+		require.Equal(t, cstypes.WitnessCollecting, h.verdict())
+		require.False(t, h.sd.ProposalWitness.FromBlock)
+		require.Empty(t, extractPrevotes(h.drainInternalMsgs()))
+		require.Empty(t, h.app.requests())
+
 		// Assembling the block preserves both parts, validates, and permits voting.
 		h.recvBlock(p.parts)
 		require.Equal(t, cstypes.WitnessValid, h.verdict())
