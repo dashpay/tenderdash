@@ -135,7 +135,7 @@ func processedFor(rs *cstypes.RoundState, round int32) bool {
 	crs := &rs.CurrentRoundState
 	return rs.ProposalBlock != nil && crs.Params.Source == sm.ProcessProposalSource &&
 		crs.MatchesBlock(rs.ProposalBlock.Header, round) &&
-		!rs.ProcessedBlockID.IsNil() && rs.ProcessedBlockID.Equals(rs.ProposalBlock.BlockID(rs.ProposalBlockParts))
+		!rs.ProcessedBlockID.IsNil() && rs.ProposalBlockHasID(rs.ProcessedBlockID)
 }
 
 // ensureOwnRound undoes a commit check that left the application processing
@@ -159,7 +159,7 @@ func (c *blockExecutor) ensureOwnRound(ctx context.Context, rs *cstypes.RoundSta
 	// Cheapest first: this runs for every peer precommit, and hashing the block
 	// is needed only once another round was processed last.
 	if processed == rs.Round || rs.Proposal == nil || !processedFor(rs, processed) ||
-		!rs.ProposalBlock.BlockID(rs.ProposalBlockParts).Equals(rs.Proposal.BlockID) {
+		!rs.ProposalBlockHasID(rs.Proposal.BlockID) {
 		return nil
 	}
 	return c.ensureProcess(ctx, rs, rs.Round)
@@ -251,7 +251,7 @@ func (c *blockExecutor) clearPolkaRetry() {
 func unprocessedPolkaBlock(rs *cstypes.RoundState) (types.BlockID, bool) {
 	blockID, ok := rs.Votes.Prevotes(rs.Round).TwoThirdsMajority()
 	if !ok || blockID.IsNil() || processedFor(rs, rs.Round) ||
-		!rs.ProposalBlock.BlockID(rs.ProposalBlockParts).Equals(blockID) {
+		!rs.ProposalBlockHasID(blockID) {
 		return types.BlockID{}, false
 	}
 	return blockID, true

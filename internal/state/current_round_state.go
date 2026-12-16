@@ -198,13 +198,25 @@ func (candidate *CurrentRoundState) populateValsetUpdates() error {
 
 	candidate.NextValidators = newValSet
 
-	if updateSource != InitChainSource && update != nil && len(update.ValidatorUpdates) > 0 {
+	if updateSource != InitChainSource && validatorSetChanged(update, base.Validators, newValSet) {
 		candidate.LastHeightValidatorsChanged = candidate.GetHeight() + 1
 	} else {
 		candidate.LastHeightValidatorsChanged = base.LastHeightValidatorsChanged
 	}
 
 	return nil
+}
+
+func validatorSetChanged(update *abci.ValidatorSetUpdate, prev, next *types.ValidatorSet) bool {
+	if prev.VotingPowerThreshold != next.VotingPowerThreshold {
+		return true
+	}
+	if update == nil {
+		return false
+	}
+	return len(update.ValidatorUpdates) > 0 ||
+		!bytes.Equal(prev.QuorumHash, next.QuorumHash) ||
+		!next.ThresholdPublicKey.Equals(prev.ThresholdPublicKey)
 }
 
 // RoundParams contains parameters received from ABCI which are necessary for reaching a consensus

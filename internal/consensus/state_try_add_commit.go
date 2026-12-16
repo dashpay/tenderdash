@@ -81,10 +81,9 @@ func (cs *TryAddCommitAction) Execute(ctx context.Context, stateEvent StateEvent
 			// rollback: prepareCommitForApply has already retargeted the round state
 			// to commit.BlockID, but when the block is still held afterwards that
 			// retarget kept the block and its parts. It can only have dropped a
-			// Proposal whose BlockID differs from the commit's in the state ID; such
-			// a commit fails verifyHeldCommit's block check anyway (it needs a quorum
-			// signature over a wrong state ID), and losing that Proposal costs at
-			// most a nil prevote in this round.
+			// Proposal whose BlockID differs from the commit's in the state ID, which
+			// takes a quorum signature over a wrong state ID; losing that Proposal
+			// costs at most a nil prevote in this round.
 			held := stateData.holdsProposalBlock(commit.BlockID)
 			if held {
 				if err := verifyHeldCommit(ctx, cs.logger, cs.blockExec, stateData, commit); err != nil {
@@ -220,6 +219,20 @@ func CommitVerifyFailureReason(err error) string {
 	}
 }
 
+// mismatchedBlockIDField names the field of blockID that block disagrees with,
+// the part set header aside: "hash" or "state ID". When both agree it returns
+// "part set", the only field left.
+func mismatchedBlockIDField(block *types.Block, blockID types.BlockID) string {
+	switch {
+	case !bytes.Equal(block.Hash(), blockID.Hash):
+		return "hash"
+	case !blockID.StateID.Equal(block.Header.StateID().Hash()):
+		return "state ID"
+	default:
+		return "part set"
+	}
+}
+
 // verifyCommitBlock checks that commit.BlockID describes the block this round
 // holds. A BlockID has three fields and each is asked separately, so an operator
 // is told which one disagreed; a single combined comparison would report only
@@ -241,22 +254,24 @@ func verifyCommitBlock(
 		return false, fmt.Errorf("expected ProposalBlockParts header to be commit header")
 	}
 	proTxHash := dash.MustProTxHashFromContext(ctx)
-	if !block.HashesTo(commit.BlockID.Hash) {
-		logger.Error("proposal block does not hash to commit hash",
-			"height", commit.Height,
-			"node_proTxHash", proTxHash.ShortString(),
-			"block", block,
-			"commit", commit,
-			"complete_proposal", stateData.isProposalComplete(),
-		)
-		return false, fmt.Errorf("cannot finalize commit; proposal block does not hash to commit hash")
-	}
-	// The third field, and the only one nothing else here would notice. A commit
-	// agreeing on hash and part set header while naming a different state ID is
-	// applied against this block and then recorded carrying its own BlockID. The
-	// next height compares that record against the state this block produced;
-	// they disagree, and no proposer at any round can satisfy both.
-	if !bytes.Equal(block.StateID().Hash(), commit.BlockID.StateID) {
+	if !block.IsIdentifiedBy(blockParts, commit.BlockID) {
+		// The part set header agrees (checked above), so the hash or the state ID
+		// differs; the operator is told which.
+		if !bytes.Equal(block.Hash(), commit.BlockID.Hash) {
+			logger.Error("proposal block hash does not match the commit BlockID",
+				"height", commit.Height,
+				"node_proTxHash", proTxHash.ShortString(),
+				"block", block,
+				"commit", commit,
+				"complete_proposal", stateData.isProposalComplete(),
+			)
+			return false, fmt.Errorf("cannot finalize commit; proposal block hash does not match the commit BlockID")
+		}
+		// The third field, and the only one nothing else here would notice. A commit
+		// agreeing on hash and part set header while naming a different state ID is
+		// applied against this block and then recorded carrying its own BlockID. The
+		// next height compares that record against the state this block produced;
+		// they disagree, and no proposer at any round can satisfy both.
 		logger.Error("commit state ID does not match the block it commits",
 			"height", commit.Height,
 			"node_proTxHash", proTxHash.ShortString(),

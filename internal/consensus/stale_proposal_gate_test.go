@@ -81,7 +81,7 @@ func TestCompletingPartSetIsNotJudgedAgainstAnotherBlocksProposal(t *testing.T) 
 
 	require.NotNil(t, stateData.ProposalBlock,
 		"the assembled block must be kept: the completing part is spent and cannot be replayed")
-	assert.True(t, stateData.ProposalBlock.HashesTo(collected.Hash()),
+	assert.True(t, stateData.ProposalBlock.IsIdentifiedBy(parts, collected.BlockID(parts)),
 		"the block kept must be the one the parts carried")
 	assert.Nil(t, stateData.Proposal,
 		"a proposal describing a different block must not survive the block that contradicts it")
@@ -135,7 +135,7 @@ func TestProposalDisagreeingAboutChainLockDoesNotCostTheBlock(t *testing.T) {
 
 	require.NotNil(t, stateData.ProposalBlock,
 		"the block is authenticated by the part set header and must be kept")
-	assert.True(t, stateData.ProposalBlock.HashesTo(block.Hash()),
+	assert.True(t, stateData.ProposalBlock.IsIdentifiedBy(parts, block.BlockID(parts)),
 		"the block kept must be the one the parts carried")
 	require.NotNil(t, stateData.Proposal)
 	assert.Equal(t, block.CoreChainLockedHeight, stateData.Proposal.CoreChainLockedHeight,
