@@ -165,10 +165,10 @@ gh workflow run docker.yml --ref dev -f source_ref=refs/tags/TAG
 ```
 
 Use a workflow ref containing the build/promotion flow and the exact reviewed
-tag as `source_ref`; do not use the manual-publication `tag` input. Wait for
-success and record the staged GHCR digest/source SHA before publishing. A rerun
-keeps an already verified staged image, so the digest does not change. A PR's
-head SHA can differ from the merge SHA; its build does not replace this step.
+tag as `source_ref`. After the run succeeds, copy its `Docker staging image:`
+line into the draft release notes. Keep exactly one such line. Publication uses
+that digest even if another run updates the GHCR SHA tag. A PR's head SHA can
+differ from the merge SHA, so stage the exact release tag.
 The release tag must itself contain the new workflow/helper: release events
 execute the workflow at that tag, regardless of the staging workflow ref.
 
@@ -186,9 +186,9 @@ them with `--clobber`. When no binaries are built, state which artifacts are
 omitted in the release notes.
 
 Publishing the draft triggers `.github/workflows/docker.yml`: it verifies the
-staged digest's revision, version, build options and both architectures, then
-re-tags that exact digest on Docker Hub. Missing/incompatible staging or a failed
-promotion falls back to building the exact tag (tag and alias rules
+recorded digest's revision, version, build options and both architectures, then
+re-tags that exact digest on Docker Hub. A missing record, incompatible image or
+failed promotion falls back to building the exact tag (tag and alias rules
 in [RELEASES.md](../../../RELEASES.md#validation-and-artifacts)). Check that the
 Platform rollout and release request authorize this publication. Before
 publishing, record the digests of the stable aliases (`latest`, `X`, `X.Y`) and

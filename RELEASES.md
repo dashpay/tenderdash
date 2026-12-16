@@ -106,9 +106,10 @@ dispatch `.github/workflows/docker.yml` from a ref containing this workflow with
 gh workflow run docker.yml --ref dev -f source_ref=refs/tags/v2.0.0
 ```
 
-Drafts do not emit release events. Wait for staging to succeed and record its
-source SHA and digest before publication. The release commit/tag must also
-contain the new Docker workflow and metadata helper: `release: published` runs
+Drafts do not emit release events. Wait for staging to succeed for the exact tag.
+Copy the `Docker staging image: ghcr.io/dashpay/tenderdash@sha256:…` line from
+the job summary into the draft release notes before publication. Keep exactly
+one such line. The release commit/tag must also contain the Docker workflow and metadata helper: `release: published` runs
 the workflow at that tag, even when staging was dispatched from `dev`.
 The signed-artifact helper verifies the exact tag/SHA and creates Linux amd64
 and arm64 binaries with detached GPG signatures, tarballs, `SHA256SUMS`, and
@@ -125,19 +126,19 @@ accepts a full SHA or `refs/heads/...` or `refs/tags/...` in `source_ref`, mutua
 exclusive with `tag`. Tags supply the version; SHA/branch sources use their
 `TMVersionDefault`. Staging always builds both Linux architectures and pushes only
 `ghcr.io/dashpay/tenderdash:sha-<full SHA>`, with no Docker Hub writes, version tags
-or aliases. A rerun keeps an already staged image that passes the same platform
-and label checks; to rebuild it, delete that GHCR package version first.
+or aliases. A rerun can reuse a compatible staged image after checking its
+platforms and labels.
 Maintainers must allow this repository's Actions token to write the
 GHCR package and choose its visibility/retention policy; retain staged digests
 until promotion completes. Private staging is supported through `packages: read`.
 
 On `release: published`, Docker publication resolves the tag's peeled commit and
-finds its GHCR SHA tag. It pins the digest before verifying both platform configs:
-OCI revision must equal that commit, and version/build options must match the
-release. A missing, unreadable or incompatible staged image falls back to a build
-from the exact release tag with its explicit version, as does a failed promotion.
-A matching image is copied
-to Docker Hub using `docker buildx imagetools create`, preserving its digest;
+verifies the exact GHCR digest recorded in the release notes. The digest stays
+fixed even if another run updates the SHA tag. For both platforms, the OCI
+revision must equal the peeled commit and the version and build options must
+match the release. A missing or ambiguous record, an unreadable or incompatible
+staged image, or a failed promotion falls back to a build from the exact release
+tag with its explicit version. A matching image is copied to Docker Hub using `docker buildx imagetools create`, preserving its digest;
 promotion transfers registry content but does not compile it again. The workflow
 checks the resulting digest. Prereleases publish their complete version only.
 A separate serialized promotion step updates `latest`, major and minor aliases

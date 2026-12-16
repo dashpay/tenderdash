@@ -13,6 +13,7 @@ RELEASE_TAG = re.compile(
     r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
 )
 STAGING_IMAGE = "ghcr.io/dashpay/tenderdash"
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 
 def release_version(tag):
@@ -26,6 +27,22 @@ def release_version(tag):
     ):
         raise ValueError("numeric prerelease identifiers cannot have leading zeroes")
     return tuple(int(match[i]) for i in (1, 2, 3)), suffix
+
+
+def release_staging_digest(body):
+    """Read the exact staged image recorded by the release owner."""
+    marker = "Docker staging image:"
+    entries = [
+        line.removeprefix(marker).strip()
+        for line in (body or "").splitlines()
+        if line.startswith(marker)
+    ]
+    prefix = f"{STAGING_IMAGE}@"
+    if len(entries) == 1 and entries[0].startswith(prefix):
+        digest = entries[0].removeprefix(prefix)
+        if DIGEST.fullmatch(digest):
+            return digest
+    return ""
 
 
 def plan(event_name, event, ref, latest_release, repo=Path(".")):
@@ -144,7 +161,7 @@ def plan(event_name, event, ref, latest_release, repo=Path(".")):
     }
 
 
-def staged_digest(source, version, options, digest=""):
+def staged_digest(source, version, options, digest=None):
     """Resolve once, then verify both platform configs at the immutable digest."""
 
     def inspect(image, template):
@@ -155,9 +172,9 @@ def staged_digest(source, version, options, digest=""):
         ).strip()
 
     try:
-        if not digest:
+        if digest is None:
             digest = inspect(f"{STAGING_IMAGE}:sha-{source}", "{{.Manifest.Digest}}")
-        if not re.fullmatch(r"sha256:[0-9a-f]{64}", digest):
+        if not DIGEST.fullmatch(digest):
             raise ValueError("invalid staging digest")
         image = f"{STAGING_IMAGE}@{digest}"
         index = json.loads(inspect(image, "{{json .Manifest}}"))
@@ -215,7 +232,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--resolve-staged", action="store_true")
     parser.add_argument("--require-staged", action="store_true")
-    parser.add_argument("--digest", default="")
+    parser.add_argument("--digest")
     args = parser.parse_args()
     if args.resolve_staged:
         digest = staged_digest(
@@ -230,8 +247,9 @@ def main():
             raise SystemExit("staged image verification failed")
         return
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
+    event_name = os.environ["GITHUB_EVENT_NAME"]
     result = plan(
-        os.environ["GITHUB_EVENT_NAME"],
+        event_name,
         event,
         os.environ["GITHUB_REF"],
         os.environ["LATEST_RELEASE_TAG"],
@@ -244,10 +262,13 @@ def main():
             output.write(f"type=raw,value={tag}\n")
         output.write("DOCKER_TAGS\n")
         output.write("aliases<<DOCKER_ALIASES\n")
-        if os.environ["GITHUB_EVENT_NAME"] == "release":
+        if event_name == "release":
             for alias in result["tags"][1:]:
                 output.write(f"{alias}\n")
         output.write("DOCKER_ALIASES\n")
+        if event_name == "release":
+            digest = release_staging_digest(event["release"].get("body"))
+            output.write(f"staged_digest={digest}\n")
 
 
 if __name__ == "__main__":

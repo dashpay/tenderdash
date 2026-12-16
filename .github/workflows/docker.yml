@@ -78,8 +78,7 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # A verified image already staged for this commit is kept, so a rerun
-      # cannot replace the digest the release owner recorded.
+      # Reuse an existing compatible stage to avoid rebuilding.
       - name: Look for a verified staged image
         id: existing
         env:
@@ -129,9 +128,11 @@ jobs:
           BUILD_OPTIONS: ${{ steps.source.outputs.build_options }}
           DIGEST: ${{ steps.existing.outputs.digest || steps.verified.outputs.digest }}
         run: |
-          echo "Staged source: $SOURCE_SHA" >> "$GITHUB_STEP_SUMMARY"
-          echo "Version: $VERSION (build options: $BUILD_OPTIONS)" >> "$GITHUB_STEP_SUMMARY"
-          echo "ghcr.io/dashpay/tenderdash@$DIGEST" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "Staged source: $SOURCE_SHA"
+            echo "Version: $VERSION (build options: $BUILD_OPTIONS)"
+            echo "Docker staging image: ghcr.io/dashpay/tenderdash@$DIGEST"
+          } >> "$GITHUB_STEP_SUMMARY"
 
   build:
     if: github.event_name != 'pull_request' && inputs.source_ref == ''
@@ -167,7 +168,7 @@ jobs:
           driver: docker
 
       - name: Login to GHCR for staged image lookup
-        if: github.event_name == 'release'
+        if: steps.source.outputs.staged_digest != ''
         continue-on-error: true
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
@@ -175,14 +176,15 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Resolve and verify staged release digest
-        if: github.event_name == 'release'
+      - name: Verify the recorded release digest
+        if: steps.source.outputs.staged_digest != ''
         id: staged
         env:
           SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
           VERSION: ${{ steps.source.outputs.version }}
           BUILD_OPTIONS: ${{ steps.source.outputs.build_options }}
-        run: python3 scripts/docker-metadata.py --resolve-staged
+          DIGEST: ${{ steps.source.outputs.staged_digest }}
+        run: python3 scripts/docker-metadata.py --resolve-staged --digest "$DIGEST"
 
       - name: Login to DockerHub
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0

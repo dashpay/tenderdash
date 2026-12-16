@@ -204,7 +204,18 @@ class DockerMetadataTests(unittest.TestCase):
     def test_cli_emits_bound_version_tags_and_aliases(self):
         self.git("tag", "v2.0.0")
         event_path = self.repo / "event.json"
-        event_path.write_text('{"release":{"tag_name":"v2.0.0","prerelease":false}}')
+        digest = "sha256:" + "a" * 64
+        event_path.write_text(
+            json.dumps(
+                {
+                    "release": {
+                        "tag_name": "v2.0.0",
+                        "prerelease": False,
+                        "body": f"Docker staging image: ghcr.io/dashpay/tenderdash@{digest}",
+                    }
+                }
+            )
+        )
         output = self.repo / "output"
         with mock.patch.dict(
             os.environ,
@@ -218,11 +229,36 @@ class DockerMetadataTests(unittest.TestCase):
         ):
             subprocess.run(["python3", "-B", str(SCRIPT)], cwd=self.repo, check=True)
         content = output.read_text()
+        self.assertIn(f"staged_digest={digest}\n", content)
         self.assertIn(f"source_sha={self.sha}\nversion=2.0.0\n", content)
         self.assertIn("type=raw,value=2.0.0\n", content)
         self.assertIn(
             "aliases<<DOCKER_ALIASES\n2.0\n2\nlatest\nDOCKER_ALIASES", content
         )
+
+    def test_release_digest_uses_the_single_recorded_staging_image(self):
+        digest = "sha256:" + "a" * 64
+        marker = f"Docker staging image: ghcr.io/dashpay/tenderdash@{digest}"
+        cases = [
+            (f"Notes\r\n\r\n{marker}\r\n", digest),
+            (None, ""),
+            ("Notes only", ""),
+            (f"{marker}\n{marker}", ""),
+            (f"{marker}\nDocker staging image: malformed", ""),
+            (marker.replace("ghcr.io", "docker.io"), ""),
+            (marker + " suffix", ""),
+        ]
+        for body, expected in cases:
+            with self.subTest(body=body):
+                self.assertEqual(self.module.release_staging_digest(body), expected)
+
+    def test_explicitly_missing_digest_does_not_inspect_the_sha_tag(self):
+        with mock.patch.object(self.module.subprocess, "check_output") as inspect:
+            result = self.module.staged_digest(
+                self.sha, "2.0.0", "tenderdash,stable", ""
+            )
+        self.assertEqual(result, "")
+        inspect.assert_not_called()
 
     def test_manual_latest_named_branch_does_not_publish_latest(self):
         result = self.plan(name="workflow_dispatch", tag="", ref="refs/heads/latest")
