@@ -35,10 +35,7 @@ func (w *witnessBaseReport) base() int64 {
 
 // witnessesActive says CONSENSUS_VERSION_3 is in force at the latest stored height.
 func (w *witnessBaseReport) witnessesActive() bool {
-	return w.activeAt(w.store.Height())
-}
-
-func (w *witnessBaseReport) activeAt(height int64) bool {
+	height := w.store.Height()
 	w.mtx.Lock()
 	defer w.mtx.Unlock()
 	if w.active || height <= 0 || height == w.checked {

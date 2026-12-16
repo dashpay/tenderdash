@@ -203,12 +203,6 @@ func (p *InMemPeerStore) HasPeerForHeight(height int64) bool {
 	return len(p.Query(heightBetweenPeerHeightRange(height), 1)) > 0
 }
 
-// HasWitnessPeer reports whether a peer reports holding the sidecar of the
-// block at height, busy or not.
-func (p *InMemPeerStore) HasWitnessPeer(height int64) bool {
-	return len(p.Query(witnessHeldBy(height), 1)) > 0
-}
-
 // RecordMissingWitness completes a witness request the peer answered with
 // NoWitnessResponse; it is not asked for that sidecar, or a lower one, again.
 func (p *InMemPeerStore) RecordMissingWitness(peerID types.NodeID, height int64) {

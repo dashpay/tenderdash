@@ -35,6 +35,26 @@ import (
 
 const testMaxWitnessBytes = 1 << 20
 
+// HasWitnessPeer reports whether a peer reports holding the sidecar of the
+// block at height, busy or not.
+func (p *InMemPeerStore) HasWitnessPeer(height int64) bool {
+	return len(p.Query(witnessHeldBy(height), 1)) > 0
+}
+
+// reserveWitnessRequest marks the sidecar of height requested from peerID and
+// returns its assignment ID and the longest sidecar the request may bring: any
+// sidecar for the block to apply, otherwise the reservation it holds in the
+// backlog.
+func (s *Synchronizer) reserveWitnessRequest(
+	height int64,
+	peerID types.NodeID,
+	cancel context.CancelFunc,
+) (uint64, int) {
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+	return s.reserveWitnessRequestLocked(height, peerID, cancel)
+}
+
 // enableWitnesses puts CONSENSUS_VERSION_3 in force with witnesses allowed.
 func enableWitnesses() func(*sm.State) {
 	return func(state *sm.State) {
