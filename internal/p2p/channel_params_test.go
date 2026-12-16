@@ -8,6 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/dashpay/tenderdash/proto/tendermint/blocksync"
 	"github.com/dashpay/tenderdash/proto/tendermint/consensus"
 	"github.com/dashpay/tenderdash/proto/tendermint/mempool"
 	p2pproto "github.com/dashpay/tenderdash/proto/tendermint/p2p"
@@ -37,6 +38,16 @@ func TestResolveChannelIDKnowsEveryConsensusMessage(t *testing.T) {
 			require.NotPanics(t, func() { channel = ResolveChannelID(msg) })
 			assert.True(t, consensusChannels[channel], "resolved to channel %#x", channel)
 		})
+	}
+}
+
+func TestResolveChannelIDSendsWitnessMessagesOnTheBlockSyncChannel(t *testing.T) {
+	for _, msg := range []proto.Message{
+		&blocksync.WitnessRequest{},
+		&blocksync.WitnessResponse{},
+		&blocksync.NoWitnessResponse{},
+	} {
+		assert.Equal(t, BlockSyncChannel, ResolveChannelID(msg), "%T", msg)
 	}
 }
 

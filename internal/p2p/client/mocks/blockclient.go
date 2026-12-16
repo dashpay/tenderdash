@@ -174,6 +174,80 @@ func (_c *BlockClient_GetSyncStatus_Call) RunAndReturn(run func(ctx context.Cont
 	return _c
 }
 
+// GetWitness provides a mock function for the type BlockClient
+func (_mock *BlockClient) GetWitness(ctx context.Context, height int64, peerID types.NodeID) (*promise.Promise[*blocksync.WitnessResponse], error) {
+	ret := _mock.Called(ctx, height, peerID)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetWitness")
+	}
+
+	var r0 *promise.Promise[*blocksync.WitnessResponse]
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, types.NodeID) (*promise.Promise[*blocksync.WitnessResponse], error)); ok {
+		return returnFunc(ctx, height, peerID)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, types.NodeID) *promise.Promise[*blocksync.WitnessResponse]); ok {
+		r0 = returnFunc(ctx, height, peerID)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*promise.Promise[*blocksync.WitnessResponse])
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, int64, types.NodeID) error); ok {
+		r1 = returnFunc(ctx, height, peerID)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// BlockClient_GetWitness_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetWitness'
+type BlockClient_GetWitness_Call struct {
+	*mock.Call
+}
+
+// GetWitness is a helper method to define mock.On call
+//   - ctx context.Context
+//   - height int64
+//   - peerID types.NodeID
+func (_e *BlockClient_Expecter) GetWitness(ctx any, height any, peerID any) *BlockClient_GetWitness_Call {
+	return &BlockClient_GetWitness_Call{Call: _e.mock.On("GetWitness", ctx, height, peerID)}
+}
+
+func (_c *BlockClient_GetWitness_Call) Run(run func(ctx context.Context, height int64, peerID types.NodeID)) *BlockClient_GetWitness_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 int64
+		if args[1] != nil {
+			arg1 = args[1].(int64)
+		}
+		var arg2 types.NodeID
+		if args[2] != nil {
+			arg2 = args[2].(types.NodeID)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *BlockClient_GetWitness_Call) Return(promise1 *promise.Promise[*blocksync.WitnessResponse], err error) *BlockClient_GetWitness_Call {
+	_c.Call.Return(promise1, err)
+	return _c
+}
+
+func (_c *BlockClient_GetWitness_Call) RunAndReturn(run func(ctx context.Context, height int64, peerID types.NodeID) (*promise.Promise[*blocksync.WitnessResponse], error)) *BlockClient_GetWitness_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Send provides a mock function for the type BlockClient
 func (_mock *BlockClient) Send(ctx context.Context, msg any) error {
 	ret := _mock.Called(ctx, msg)
