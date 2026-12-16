@@ -108,9 +108,12 @@ gh workflow run docker.yml --ref dev -f source_ref=refs/tags/v2.0.0
 
 Drafts do not emit release events. Wait for staging to succeed for the exact tag.
 Copy the `Docker staging image: ghcr.io/dashpay/tenderdash@sha256:…` line from
-the job summary into the draft release notes before publication. Keep exactly
-one such line. The release commit/tag must also contain the Docker workflow and metadata helper: `release: published` runs
-the workflow at that tag, even when staging was dispatched from `dev`.
+the job summary's code block into the draft release notes. Paste it as one
+standalone line with no Markdown formatting. Keep exactly one such line and
+save the notes before publishing. The workflow reads the publication event, so
+a later edit to the notes does not supply a new digest on a rerun. The release
+tag must contain the Docker workflow and metadata helper because GitHub runs
+them at that tag, even when staging was dispatched from `dev`.
 The signed-artifact helper verifies the exact tag/SHA and creates Linux amd64
 and arm64 binaries with detached GPG signatures, tarballs, `SHA256SUMS`, and
 `SOURCE_COMMIT`. Archives include the reviewed root license and any root NOTICE,
@@ -138,9 +141,13 @@ fixed even if another run updates the SHA tag. For both platforms, the OCI
 revision must equal the peeled commit and the version and build options must
 match the release. A missing or ambiguous record, an unreadable or incompatible
 staged image, or a failed promotion falls back to a build from the exact release
-tag with its explicit version. A matching image is copied to Docker Hub using `docker buildx imagetools create`, preserving its digest;
-promotion transfers registry content but does not compile it again. The workflow
-checks the resulting digest. Prereleases publish their complete version only.
+tag with its explicit version. Promotion trusts the release owner's digest
+selection and checks image metadata against the release. It copies the matching
+image to Docker Hub with `docker buildx imagetools create` and checks that the
+digest is preserved. The image retains its staging labels and provenance.
+Use the Docker Hub version tag for downloads. The GHCR reference in the release
+notes records the staging selection, and the package may be private or removed
+after promotion. Prereleases publish their complete version only.
 A separate serialized promotion step updates `latest`, major and minor aliases
 only for the current GitHub latest stable release, and never below a higher stable
 version already tagged. API failures stop promotion. An older-line release keeps

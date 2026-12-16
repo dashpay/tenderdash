@@ -165,10 +165,11 @@ gh workflow run docker.yml --ref dev -f source_ref=refs/tags/TAG
 ```
 
 Use a workflow ref containing the build/promotion flow and the exact reviewed
-tag as `source_ref`. After the run succeeds, copy its `Docker staging image:`
-line into the draft release notes. Keep exactly one such line. Publication uses
-that digest even if another run updates the GHCR SHA tag. A PR's head SHA can
-differ from the merge SHA, so stage the exact release tag.
+tag as `source_ref`. After the run succeeds, copy the `Docker staging image:`
+line from its job summary code block into the draft notes as a standalone plain
+line. Save the draft with exactly one such line before publishing. Publication
+uses that digest even if another run updates the GHCR SHA tag. A PR's head SHA
+can differ from the merge SHA, so stage the exact release tag.
 The release tag must itself contain the new workflow/helper: release events
 execute the workflow at that tag, regardless of the staging workflow ref.
 

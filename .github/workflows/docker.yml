@@ -131,7 +131,8 @@ jobs:
           {
             echo "Staged source: $SOURCE_SHA"
             echo "Version: $VERSION (build options: $BUILD_OPTIONS)"
-            echo "Docker staging image: ghcr.io/dashpay/tenderdash@$DIGEST"
+            printf '%s\n' '' '```text' \
+              "Docker staging image: ghcr.io/dashpay/tenderdash@$DIGEST" '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
   build:
