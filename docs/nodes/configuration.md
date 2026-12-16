@@ -583,8 +583,8 @@ released.
 
 With an anchor above its last applied height, block sync fetches the headers
 from the anchor down to that height on the light block channel and checks that
-each header hashes to the block ID named by the header above it, and that they
-lead to the node's last block. It then processes the anchor block and those
+each header matches the expected hash and state ID, starting with the anchor.
+The linked headers must lead to the node's last block. It then processes the anchor block and those
 ancestors with their witnesses omitted, without requesting their sidecars, and
 records them with the witness status `omitted`. Blocks above the anchor, and
 every block consensus processes, are validated with their witnesses. While
@@ -598,15 +598,15 @@ error every 10 seconds that says why the walk cannot go on:
 - `no peer has reached the witness trust anchor height`: no connected peer
   reports a latest block above the anchor's height. A height above the
   network's tip keeps the node in block sync until the network reaches it.
-- `peers serve a header at the witness trust anchor height whose hash is not
-  the anchor's`: check `hash`. The walk keeps asking; once block sync reaches
+- `peers serve a header at the witness trust anchor height with a different hash
+  or state ID`: check `hash` and `state-id`. The walk keeps asking; once block sync reaches
   the anchor's height by validating witnesses, the difference is reported as
   `witness trust anchor differs from the block this node holds at its height`.
 - `no peer serves a header below the witness trust anchor`: the peers that
   could serve it did not.
 
 An anchor whose headers are proven not to lead to the node's chain, for example
-because its `state-id` differs from the block with its hash, is logged as
+because the linked headers lead to a different last applied block, is logged as
 `witness trust anchor rejected, validating every witness` before any witness is
 omitted, and is not used from then on: block sync validates every witness and
 may hand over below its height.
