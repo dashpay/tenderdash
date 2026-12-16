@@ -40,6 +40,7 @@ import (
 	tmtime "github.com/dashpay/tenderdash/libs/time"
 	"github.com/dashpay/tenderdash/privval"
 	"github.com/dashpay/tenderdash/types"
+	"github.com/dashpay/tenderdash/version"
 
 	_ "net/http/pprof" //nolint: gosec // securely exposed on separate, optional port
 )
@@ -553,23 +554,21 @@ func (n *nodeImpl) OnStart(ctx context.Context) (err error) {
 	}
 	indexerStarted = true
 
-	// Create the handshaker, which calls RequestInfo, sets the AppVersion on the state,
-	// and replays any blocks as necessary to sync tendermint with the app.
+	// Create the handshaker, which calls RequestInfo, returns the application's
+	// protocol version and replays any blocks as necessary to sync tendermint with the app.
 	handshaker := consensus.NewHandshaker(
 		createBlockReplayer(n),
 		n.logger.With("module", "handshaker"),
 		n.initialState,
 	)
-	proposedVersion, err := handshaker.Handshake(ctx, n.rpcEnv.ProxyApp)
+	appVersion, err := handshaker.Handshake(ctx, n.rpcEnv.ProxyApp)
 	if err != nil {
 		return err
 	}
 	cs := n.rpcEnv.ConsensusReactor.GetConsensusState()
-	cs.SetProposedAppVersion(proposedVersion)
+	cs.SetProposedAppVersion(appVersion)
 
-	// Reload the state. It will have the Version.Consensus.App set by the
-	// Handshake, and may have other modifications as well (ie. depending on
-	// what happened during block replay).
+	// Reload the state. It may have been modified during block replay.
 	state, err := n.stateStore.Load()
 	if err != nil {
 		return fmt.Errorf("cannot load state: %w", err)
@@ -579,7 +578,8 @@ func (n *nodeImpl) OnStart(ctx context.Context) (err error) {
 
 	// TODO: Fetch and provide real options and do proper p2p bootstrapping.
 	// TODO: Use a persistent peer database.
-	n.nodeInfo, err = makeNodeInfo(n.config, n.nodeKey, proTxHash, n.eventSinks, n.genesisDoc, state.Version.Consensus)
+	n.nodeInfo, err = makeNodeInfo(n.config, n.nodeKey, proTxHash, n.eventSinks, n.genesisDoc,
+		version.Consensus{Block: state.Version.Consensus.Block, App: appVersion})
 	if err != nil {
 		return err
 	}

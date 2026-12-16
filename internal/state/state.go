@@ -25,39 +25,36 @@ import (
 //-----------------------------------------------------------------------------
 
 type Version struct {
-	Consensus version.Consensus ` json:"consensus"`
-	Software  string            ` json:"software"`
+	Consensus ConsensusVersion ` json:"consensus"`
+	Software  string           ` json:"software"`
 }
 
-// InitStateVersion sets the Consensus.Block and Software versions,
-// but leaves the Consensus.App version blank.
-// The Consensus.App version will be set during the Handshake, once
-// we hear from the app what protocol version it is running.
+// ConsensusVersion is the block protocol version of the state. The last
+// committed block's application version is stored in State.LastBlockAppVersion.
+type ConsensusVersion struct {
+	Block uint64 `json:"block,string"`
+}
+
+// InitStateVersion sets the Consensus.Block and Software versions.
 var InitStateVersion = Version{
-	Consensus: version.Consensus{
-		Block: version.BlockProtocol,
-		App:   0,
-	},
-	Software: version.TMCoreSemVer,
+	Consensus: ConsensusVersion{Block: version.BlockProtocol},
+	Software:  version.TMCoreSemVer,
 }
 
 func (v *Version) ToProto() tmstate.Version {
 	return tmstate.Version{
-		Consensus: tmversion.Consensus{
-			Block: v.Consensus.Block,
-			App:   v.Consensus.App,
-		},
-		Software: v.Software,
+		Consensus: tmversion.Consensus{Block: v.Consensus.Block},
+		Software:  v.Software,
 	}
 }
 
+// VersionFromProto decodes the block protocol and software versions.
+// stateFromProto reads v.Consensus.App into State.LastBlockAppVersion when a
+// block has been committed.
 func VersionFromProto(v tmstate.Version) Version {
 	return Version{
-		Consensus: version.Consensus{
-			Block: v.Consensus.Block,
-			App:   v.Consensus.App,
-		},
-		Software: v.Software,
+		Consensus: ConsensusVersion{Block: v.Consensus.Block},
+		Software:  v.Software,
 	}
 }
 
@@ -84,6 +81,9 @@ type State struct {
 	LastBlockRound  int32
 	LastBlockID     types.BlockID
 	LastBlockTime   time.Time
+	// LastBlockAppVersion is Header.Version.App of the last committed block,
+	// or 0 when no block has been committed yet.
+	LastBlockAppVersion uint64
 
 	// Last Chain Lock is the last known chain locked height in consensus
 	// It does not go to 0 if a block had no chain lock and should stay the same as the previous block
@@ -129,10 +129,11 @@ func (state State) Copy() State {
 		ChainID:       state.ChainID,
 		InitialHeight: state.InitialHeight,
 
-		LastBlockHeight: state.LastBlockHeight,
-		LastBlockRound:  state.LastBlockRound,
-		LastBlockID:     state.LastBlockID,
-		LastBlockTime:   state.LastBlockTime,
+		LastBlockHeight:     state.LastBlockHeight,
+		LastBlockRound:      state.LastBlockRound,
+		LastBlockID:         state.LastBlockID,
+		LastBlockTime:       state.LastBlockTime,
+		LastBlockAppVersion: state.LastBlockAppVersion,
 
 		LastCoreChainLockedBlockHeight: state.LastCoreChainLockedBlockHeight,
 
@@ -190,6 +191,7 @@ func (state *State) ToProto() (*tmstate.State, error) {
 	sm := new(tmstate.State)
 
 	sm.Version = state.Version.ToProto()
+	sm.Version.Consensus.App = state.lastCommittedAppVersion()
 	sm.ChainID = state.ChainID
 	sm.InitialHeight = state.InitialHeight
 	sm.LastBlockHeight = state.LastBlockHeight
@@ -246,6 +248,9 @@ func stateFromProto(pb *tmstate.State, decodeValidatorSet func(*tmproto.Validato
 	state.LastBlockHeight = pb.LastBlockHeight
 	state.LastBlockRound = pb.LastBlockRound
 	state.LastBlockTime = pb.LastBlockTime
+	if state.LastBlockHeight > 0 && !state.IsInitialHeight() {
+		state.LastBlockAppVersion = pb.Version.Consensus.App
+	}
 
 	state.LastCoreChainLockedBlockHeight = pb.LastCoreChainLockedBlockHeight
 
@@ -264,6 +269,12 @@ func stateFromProto(pb *tmstate.State, decodeValidatorSet func(*tmproto.Validato
 
 	state.LastHeightValidatorsChanged = pb.LastHeightValidatorsChanged
 	state.ConsensusParams = types.ConsensusParamsFromProto(pb.ConsensusParams)
+	if err := state.ConsensusParams.Version.ValidateSupported(); err != nil {
+		return nil, err
+	}
+	if err := state.ConsensusParams.ValidateVotingPowerThreshold(); err != nil {
+		return nil, err
+	}
 	state.LastHeightConsensusParamsChanged = pb.LastHeightConsensusParamsChanged
 	state.LastResultsHash = pb.LastResultsHash
 	state.LastAppHash = pb.AppHash
@@ -293,7 +304,7 @@ func (state State) MakeBlock(
 	validatorsHash := state.Validators.Hash()
 	consensusParamsHash := state.ConsensusParams.HashConsensusParams()
 	block.Header.Populate(
-		state.Version.Consensus,
+		version.Consensus{Block: state.Version.Consensus.Block},
 		state.ChainID,
 		blockTime,
 		state.LastBlockID,
@@ -349,6 +360,13 @@ func (state State) NewStateChangeset(ctx context.Context, rp RoundParams) (Curre
 
 func (state State) IsInitialHeight() bool {
 	return state.LastBlockHeight < state.InitialHeight
+}
+
+func (state State) lastCommittedAppVersion() uint64 {
+	if state.LastBlockHeight <= 0 || state.IsInitialHeight() {
+		return 0
+	}
+	return state.LastBlockAppVersion
 }
 
 //------------------------------------------------------------------------

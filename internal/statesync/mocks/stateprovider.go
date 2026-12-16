@@ -117,6 +117,72 @@ func (_c *StateProvider_AppHash_Call) RunAndReturn(run func(ctx context.Context,
 	return _c
 }
 
+// AppVersion provides a mock function for the type StateProvider
+func (_mock *StateProvider) AppVersion(ctx context.Context, height uint64) (uint64, error) {
+	ret := _mock.Called(ctx, height)
+
+	if len(ret) == 0 {
+		panic("no return value specified for AppVersion")
+	}
+
+	var r0 uint64
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, uint64) (uint64, error)); ok {
+		return returnFunc(ctx, height)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, uint64) uint64); ok {
+		r0 = returnFunc(ctx, height)
+	} else {
+		r0 = ret.Get(0).(uint64)
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, uint64) error); ok {
+		r1 = returnFunc(ctx, height)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// StateProvider_AppVersion_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'AppVersion'
+type StateProvider_AppVersion_Call struct {
+	*mock.Call
+}
+
+// AppVersion is a helper method to define mock.On call
+//   - ctx context.Context
+//   - height uint64
+func (_e *StateProvider_Expecter) AppVersion(ctx any, height any) *StateProvider_AppVersion_Call {
+	return &StateProvider_AppVersion_Call{Call: _e.mock.On("AppVersion", ctx, height)}
+}
+
+func (_c *StateProvider_AppVersion_Call) Run(run func(ctx context.Context, height uint64)) *StateProvider_AppVersion_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 uint64
+		if args[1] != nil {
+			arg1 = args[1].(uint64)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *StateProvider_AppVersion_Call) Return(v uint64, err error) *StateProvider_AppVersion_Call {
+	_c.Call.Return(v, err)
+	return _c
+}
+
+func (_c *StateProvider_AppVersion_Call) RunAndReturn(run func(ctx context.Context, height uint64) (uint64, error)) *StateProvider_AppVersion_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Commit provides a mock function for the type StateProvider
 func (_mock *StateProvider) Commit(ctx context.Context, height uint64) (*types.Commit, error) {
 	ret := _mock.Called(ctx, height)
