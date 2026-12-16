@@ -2,6 +2,7 @@ package abciclient_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -10,6 +11,8 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	abciclient "github.com/dashpay/tenderdash/abci/client"
 	clientmocks "github.com/dashpay/tenderdash/abci/client/mocks"
@@ -199,4 +202,138 @@ func echoBackend(t *testing.T, stalled bool) *clientmocks.Client {
 			return &types.ResponseEcho{Message: msg}, nil
 		}).Maybe()
 	return backend
+}
+
+type recordedLogEntry struct {
+	level   string
+	msg     string
+	keyVals []interface{}
+}
+
+type recordingLogger struct {
+	mtx     *sync.Mutex
+	entries *[]recordedLogEntry
+}
+
+func newRecordingLogger() *recordingLogger {
+	return &recordingLogger{
+		mtx:     &sync.Mutex{},
+		entries: &[]recordedLogEntry{},
+	}
+}
+
+func (l *recordingLogger) record(level, msg string, keyVals ...interface{}) {
+	l.mtx.Lock()
+	defer l.mtx.Unlock()
+	*l.entries = append(*l.entries, recordedLogEntry{level: level, msg: msg, keyVals: keyVals})
+}
+
+func (l *recordingLogger) Trace(msg string, keyVals ...interface{}) {
+	l.record("trace", msg, keyVals...)
+}
+func (l *recordingLogger) Debug(msg string, keyVals ...interface{}) {
+	l.record("debug", msg, keyVals...)
+}
+func (l *recordingLogger) Info(msg string, keyVals ...interface{}) { l.record("info", msg, keyVals...) }
+func (l *recordingLogger) Warn(msg string, keyVals ...interface{}) { l.record("warn", msg, keyVals...) }
+func (l *recordingLogger) Error(msg string, keyVals ...interface{}) {
+	l.record("error", msg, keyVals...)
+}
+func (l *recordingLogger) With(...interface{}) log.Logger { return l }
+func (l *recordingLogger) Close() error                   { return nil }
+
+func (l *recordingLogger) countLevel(level string) int {
+	l.mtx.Lock()
+	defer l.mtx.Unlock()
+	n := 0
+	for _, e := range *l.entries {
+		if e.level == level {
+			n++
+		}
+	}
+	return n
+}
+
+func TestRoutedClient_CheckTxRefusalLogLevel(t *testing.T) {
+	ctx := context.Background()
+
+	testCases := []struct {
+		name          string
+		call          func(abciclient.Client) error
+		setupBackend  func(*clientmocks.Client, error)
+		err           error
+		wantDebugLogs int
+		wantErrorLogs int
+	}{
+		{
+			name: "CheckTx ResourceExhausted logs at Debug only",
+			call: func(c abciclient.Client) error {
+				_, err := c.CheckTx(ctx, &types.RequestCheckTx{Tx: []byte("tx")})
+				return err
+			},
+			setupBackend: func(b *clientmocks.Client, err error) {
+				b.On("CheckTx", mock.Anything, mock.Anything).Return((*types.ResponseCheckTx)(nil), err).Once()
+			},
+			err:           status.Error(codes.ResourceExhausted, "verification capacity unavailable"),
+			wantDebugLogs: 1,
+			wantErrorLogs: 0,
+		},
+		{
+			name: "CheckTx with other gRPC code logs at Error",
+			call: func(c abciclient.Client) error {
+				_, err := c.CheckTx(ctx, &types.RequestCheckTx{Tx: []byte("tx")})
+				return err
+			},
+			setupBackend: func(b *clientmocks.Client, err error) {
+				b.On("CheckTx", mock.Anything, mock.Anything).Return((*types.ResponseCheckTx)(nil), err).Once()
+			},
+			err:           status.Error(codes.Unavailable, "backend down"),
+			wantDebugLogs: 0,
+			wantErrorLogs: 1,
+		},
+		{
+			name: "CheckTx with non-gRPC error logs at Error",
+			call: func(c abciclient.Client) error {
+				_, err := c.CheckTx(ctx, &types.RequestCheckTx{Tx: []byte("tx")})
+				return err
+			},
+			setupBackend: func(b *clientmocks.Client, err error) {
+				b.On("CheckTx", mock.Anything, mock.Anything).Return((*types.ResponseCheckTx)(nil), err).Once()
+			},
+			err:           errors.New("plain failure"),
+			wantDebugLogs: 0,
+			wantErrorLogs: 1,
+		},
+		{
+			name: "non-CheckTx method with ResourceExhausted still logs at Error",
+			call: func(c abciclient.Client) error {
+				_, err := c.Info(ctx, &types.RequestInfo{})
+				return err
+			},
+			setupBackend: func(b *clientmocks.Client, err error) {
+				b.On("Info", mock.Anything, mock.Anything).Return((*types.ResponseInfo)(nil), err).Once()
+			},
+			err:           status.Error(codes.ResourceExhausted, "busy"),
+			wantDebugLogs: 0,
+			wantErrorLogs: 1,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			logger := newRecordingLogger()
+			backend := clientmocks.NewClient(t)
+			tc.setupBackend(backend, tc.err)
+
+			cli, err := abciclient.NewRoutedClient(logger, backend, abciclient.Routing{
+				"CheckTx": {{Client: backend, ClientID: "checktx"}},
+			})
+			require.NoError(t, err)
+
+			gotErr := tc.call(cli)
+			require.ErrorIs(t, gotErr, tc.err)
+			assert.Equal(t, tc.wantDebugLogs, logger.countLevel("debug"))
+			assert.Equal(t, tc.wantErrorLogs, logger.countLevel("error"))
+		})
+	}
 }
