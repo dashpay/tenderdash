@@ -32,12 +32,13 @@ jobs:
     # RUNNER_SELFHOSTED names it, except for pull requests from forks and from
     # bots; see tests.yml.
     runs-on: >-
-      ${{ vars.RUNNER_SELFHOSTED == 'dash-x64-build'
+      ${{ fromJSON(vars.RUNNER_SELFHOSTED == 'dash-x64-build'
       && (github.event_name != 'pull_request'
       || (github.event.pull_request.head.repo.full_name == github.repository
       && github.event.pull_request.user.type != 'Bot'
       && github.event.sender.type != 'Bot'))
-      && 'dash-x64-build' || 'ubuntu-26.04' }}
+      && '{"group":"dash-x64-build","labels":["dash-x64-build"]}'
+      || '"ubuntu-26.04"') }}
     steps:
       - uses: actions/checkout@v7
 
@@ -91,12 +92,13 @@ jobs:
     # RUNNER_SELFHOSTED names it, except for pull requests from forks and from
     # bots; see tests.yml.
     runs-on: >-
-      ${{ vars.RUNNER_SELFHOSTED == 'dash-x64-build'
+      ${{ fromJSON(vars.RUNNER_SELFHOSTED == 'dash-x64-build'
       && (github.event_name != 'pull_request'
       || (github.event.pull_request.head.repo.full_name == github.repository
       && github.event.pull_request.user.type != 'Bot'
       && github.event.sender.type != 'Bot'))
-      && 'dash-x64-build' || 'ubuntu-26.04' }}
+      && '{"group":"dash-x64-build","labels":["dash-x64-build"]}'
+      || '"ubuntu-26.04"') }}
     steps:
       - uses: actions/checkout@v7
 
