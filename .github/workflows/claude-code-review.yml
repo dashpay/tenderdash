@@ -36,8 +36,11 @@ jobs:
     # so a protected draft becoming ready never interrupts a review.
     concurrency:
       group: >-
-        ${{ github.workflow }}-review-${{ github.event.action == 'ready_for_review' &&
-          format('ready-{0}', github.run_id) || github.event.pull_request.number }}
+        ${{ github.workflow }}-review-${{
+          (github.event.action == 'ready_for_review' ||
+           (github.event.action == 'labeled' && github.event.label.name != 'claudius-review') ||
+           (github.event.action == 'edited' && !github.event.changes.base.ref)) &&
+          format('run-{0}', github.run_id) || github.event.pull_request.number }}
       cancel-in-progress: true
     runs-on: ubuntu-26.04
     timeout-minutes: 120
