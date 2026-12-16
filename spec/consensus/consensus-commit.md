@@ -222,9 +222,11 @@ round the quorum signed.
     - the stored commit for the peer's height when it is two or more heights
       behind (`shouldCommitBeGossipedForCatchup`, `blockStore.LoadBlockCommit`
       / `LoadSeenCommit`).
-- Block parts for a lagging peer come from the block store, one per tick,
-  with a quiet gap of `catchupResendInterval` between passes
-  (`GossipBlockPartsForCatchup`); a non-validator peer at the current height
-  receives parts once it announced a commit (`shouldBlockPartsBeGossiped`).
+- For a lagging peer, `GossipPartsForCatchup` serves up to one stored block
+  part and, when witness gossip is active, one stored witness part per tick.
+  Each part set has a budget based on its missing parts. Both share the quiet
+  gap of `catchupResendInterval` between passes.
+- A non-validator peer at the current height receives block parts once it
+  has announced a commit (`shouldBlockPartsBeGossiped`).
 - `VoteSetMaj23` for the stored commit is sent to validator peers that
   announced a catch-up commit round (`GossipVoteSetMaj23`).

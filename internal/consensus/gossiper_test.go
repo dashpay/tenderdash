@@ -434,7 +434,7 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchup() {
 			if tc.wantLog != "" {
 				suite.logger.AssertMatch(regexp.MustCompile(tc.wantLog))
 			}
-			suite.gossiper.GossipBlockPartsForCatchup(ctx, cstypes.RoundState{}, &tc.prs)
+			suite.gossiper.GossipPartsForCatchup(ctx, &tc.prs, false)
 		})
 	}
 }
@@ -476,7 +476,7 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupResends() {
 		Return(nil)
 
 	// First tick sends the missing part, completing the pass for this height.
-	suite.gossiper.GossipBlockPartsForCatchup(ctx, cstypes.RoundState{}, suite.ps.GetRoundState())
+	suite.gossiper.GossipPartsForCatchup(ctx, suite.ps.GetRoundState(), false)
 	suite.Require().Equal(1, sends)
 	suite.Require().False(suite.ps.PRS.ProposalBlockParts.GetIndex(0),
 		"catch-up must not optimistically mark the peer as having the part")
@@ -484,13 +484,13 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupResends() {
 	// Further ticks inside the retry interval must not replay the part: that is
 	// what floods a peer we only believe to be lagging.
 	for range 100 {
-		suite.gossiper.GossipBlockPartsForCatchup(ctx, cstypes.RoundState{}, suite.ps.GetRoundState())
+		suite.gossiper.GossipPartsForCatchup(ctx, suite.ps.GetRoundState(), false)
 	}
 	suite.Require().Equal(1, sends, "catch-up must not resend within the retry interval")
 
 	// Once the interval elapses the peer is still behind, so the part is resent.
 	suite.clock.Advance(catchupResendInterval)
-	suite.gossiper.GossipBlockPartsForCatchup(ctx, cstypes.RoundState{}, suite.ps.GetRoundState())
+	suite.gossiper.GossipPartsForCatchup(ctx, suite.ps.GetRoundState(), false)
 	suite.Require().Equal(2, sends, "catch-up must resend after the retry interval")
 	suite.Require().False(suite.ps.PRS.ProposalBlockParts.GetIndex(0),
 		"catch-up must not optimistically mark the peer as having the part")
@@ -548,7 +548,7 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupResendsMultiPart()
 
 	// One pass covers the part set; extra ticks within the interval are skipped.
 	for range int(partSet.Total()) + 5 {
-		suite.gossiper.GossipBlockPartsForCatchup(ctx, cstypes.RoundState{}, suite.ps.GetRoundState())
+		suite.gossiper.GossipPartsForCatchup(ctx, suite.ps.GetRoundState(), false)
 	}
 	suite.Require().Equal(int(partSet.Total()), sends,
 		"a catch-up pass must send exactly one part per part-set entry")
@@ -556,7 +556,7 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupResendsMultiPart()
 	for range passes - 1 {
 		suite.clock.Advance(catchupResendInterval)
 		for range int(partSet.Total()) {
-			suite.gossiper.GossipBlockPartsForCatchup(ctx, cstypes.RoundState{}, suite.ps.GetRoundState())
+			suite.gossiper.GossipPartsForCatchup(ctx, suite.ps.GetRoundState(), false)
 		}
 	}
 	suite.Require().Equal(passes*int(partSet.Total()), sends,
@@ -630,7 +630,7 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupBudgetIsNeverRaise
 		Return(nil)
 
 	tick := func() {
-		suite.gossiper.GossipBlockPartsForCatchup(ctx, cstypes.RoundState{}, suite.ps.GetRoundState())
+		suite.gossiper.GossipPartsForCatchup(ctx, suite.ps.GetRoundState(), false)
 	}
 
 	// Open a 5-send pass and spend two of them, leaving 3 in the budget.
@@ -702,13 +702,13 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupBudgetsMissingPart
 		Return(nil)
 
 	for range int(partSet.Total()) + 5 {
-		suite.gossiper.GossipBlockPartsForCatchup(ctx, cstypes.RoundState{}, suite.ps.GetRoundState())
+		suite.gossiper.GossipPartsForCatchup(ctx, suite.ps.GetRoundState(), false)
 	}
 	suite.Require().Equal(1, sends,
 		"a pass must spend one send per missing part, not one per bit-array entry")
 
 	suite.clock.Advance(catchupResendInterval)
-	suite.gossiper.GossipBlockPartsForCatchup(ctx, cstypes.RoundState{}, suite.ps.GetRoundState())
+	suite.gossiper.GossipPartsForCatchup(ctx, suite.ps.GetRoundState(), false)
 	suite.Require().Equal(2, sends, "the missing part is retried once the interval elapses")
 }
 
@@ -756,7 +756,7 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupRetryIntervalArmsW
 		Return(nil)
 
 	tick := func() {
-		suite.gossiper.GossipBlockPartsForCatchup(ctx, cstypes.RoundState{}, suite.ps.GetRoundState())
+		suite.gossiper.GossipPartsForCatchup(ctx, suite.ps.GetRoundState(), false)
 	}
 
 	// A gossip tick every fifth of the interval: 6 missing parts therefore
@@ -846,7 +846,7 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupRetryIntervalArmsA
 		Return(nil)
 
 	tick := func() {
-		suite.gossiper.GossipBlockPartsForCatchup(ctx, cstypes.RoundState{}, suite.ps.GetRoundState())
+		suite.gossiper.GossipPartsForCatchup(ctx, suite.ps.GetRoundState(), false)
 	}
 
 	tick()
@@ -921,7 +921,7 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupHeightAdvanceInter
 			ProposalBlockParts:         partSet.BitArray().Not(), // peer has none
 			ProposalBlockPartSetHeader: partSet.Header(),
 		}
-		suite.gossiper.GossipBlockPartsForCatchup(ctx, cstypes.RoundState{}, suite.ps.GetRoundState())
+		suite.gossiper.GossipPartsForCatchup(ctx, suite.ps.GetRoundState(), false)
 	}
 
 	// The peer advances its reported height on every tick, at the same clock
@@ -982,7 +982,7 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupCleanHeightAdvance
 		ProposalBlockParts:         onePart.BitArray().Not(),
 		ProposalBlockPartSetHeader: onePart.Header(),
 	}
-	suite.gossiper.GossipBlockPartsForCatchup(ctx, cstypes.RoundState{}, suite.ps.GetRoundState())
+	suite.gossiper.GossipPartsForCatchup(ctx, suite.ps.GetRoundState(), false)
 	suite.Require().Equal(1, sends, "the single-part pass must close on its own budget, not by interruption")
 
 	// The peer genuinely advances to height 1000, on the very same simulated
@@ -1000,7 +1000,7 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupCleanHeightAdvance
 		ProposalBlockParts:         threeParts.BitArray().Not(),
 		ProposalBlockPartSetHeader: threeParts.Header(),
 	}
-	suite.gossiper.GossipBlockPartsForCatchup(ctx, cstypes.RoundState{}, suite.ps.GetRoundState())
+	suite.gossiper.GossipPartsForCatchup(ctx, suite.ps.GetRoundState(), false)
 	suite.Require().Equal(2, sends,
 		"a cleanly-closed pass at the old height must not throttle the new height's first pass")
 }
@@ -1053,7 +1053,7 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupBudgetShrinksWithR
 		Return(nil)
 
 	tick := func() {
-		suite.gossiper.GossipBlockPartsForCatchup(ctx, cstypes.RoundState{}, suite.ps.GetRoundState())
+		suite.gossiper.GossipPartsForCatchup(ctx, suite.ps.GetRoundState(), false)
 	}
 
 	// The first two ticks open a 5-send pass and spend two of them.
@@ -1129,7 +1129,7 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupCompleteReportMidP
 		Return(nil)
 
 	tick := func() {
-		suite.gossiper.GossipBlockPartsForCatchup(ctx, cstypes.RoundState{}, suite.ps.GetRoundState())
+		suite.gossiper.GossipPartsForCatchup(ctx, suite.ps.GetRoundState(), false)
 	}
 
 	// Open a 3-send pass and spend one of them.
@@ -1187,14 +1187,14 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupMismatchedHeaderEn
 		Return(&blockMeta)
 
 	for range 50 {
-		suite.gossiper.GossipBlockPartsForCatchup(ctx, cstypes.RoundState{}, suite.ps.GetRoundState())
+		suite.gossiper.GossipPartsForCatchup(ctx, suite.ps.GetRoundState(), false)
 	}
 	suite.Require().Equal(1, metaReads,
 		"a pass that cannot send must cost one attempt per interval, not one per tick")
 
 	suite.clock.Advance(catchupResendInterval)
 	for range 50 {
-		suite.gossiper.GossipBlockPartsForCatchup(ctx, cstypes.RoundState{}, suite.ps.GetRoundState())
+		suite.gossiper.GossipPartsForCatchup(ctx, suite.ps.GetRoundState(), false)
 	}
 	suite.Require().Equal(2, metaReads, "each elapsed interval allows exactly one further attempt")
 }
@@ -1233,14 +1233,14 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupSendFailureEndsPas
 	suite.dataCh.On("Send", mock.Anything, mock.Anything).Return(fmt.Errorf("simulated send failure"))
 
 	for range 50 {
-		suite.gossiper.GossipBlockPartsForCatchup(ctx, cstypes.RoundState{}, suite.ps.GetRoundState())
+		suite.gossiper.GossipPartsForCatchup(ctx, suite.ps.GetRoundState(), false)
 	}
 	suite.Require().Equal(1, partReads,
 		"a send that never reaches the peer must end the pass on the first attempt, not spend the whole budget")
 
 	suite.clock.Advance(catchupResendInterval)
 	for range 50 {
-		suite.gossiper.GossipBlockPartsForCatchup(ctx, cstypes.RoundState{}, suite.ps.GetRoundState())
+		suite.gossiper.GossipPartsForCatchup(ctx, suite.ps.GetRoundState(), false)
 	}
 	suite.Require().Equal(2, partReads, "each elapsed interval allows exactly one further attempt")
 }
@@ -1285,7 +1285,7 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupPanicEndsPass() {
 	tick := func() {
 		func() {
 			defer func() { _ = recover() }() // stands in for runGossipHandler's recover
-			suite.gossiper.GossipBlockPartsForCatchup(ctx, cstypes.RoundState{}, suite.ps.GetRoundState())
+			suite.gossiper.GossipPartsForCatchup(ctx, suite.ps.GetRoundState(), false)
 		}()
 	}
 
@@ -1343,14 +1343,14 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupMalformedHeaderDoe
 		}).
 		Return(nil)
 
-	suite.gossiper.GossipBlockPartsForCatchup(ctx, cstypes.RoundState{}, suite.ps.GetRoundState())
+	suite.gossiper.GossipPartsForCatchup(ctx, suite.ps.GetRoundState(), false)
 
 	// Same height, now with the real header and one part outstanding.
 	suite.ps.PRS.ProposalBlockPartSetHeader = partSet.Header()
 	suite.ps.PRS.ProposalBlockParts = partSet.BitArray().Not()
 
 	for range 50 {
-		suite.gossiper.GossipBlockPartsForCatchup(ctx, cstypes.RoundState{}, suite.ps.GetRoundState())
+		suite.gossiper.GossipPartsForCatchup(ctx, suite.ps.GetRoundState(), false)
 	}
 	suite.Require().Equal(0, sends,
 		"a budget opened against an unusable header must not fund sends after the peer swaps it out")
@@ -1358,7 +1358,7 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupMalformedHeaderDoe
 	// The next interval opens a fresh pass, budgeted on what the peer now reports.
 	suite.clock.Advance(catchupResendInterval)
 	for range 50 {
-		suite.gossiper.GossipBlockPartsForCatchup(ctx, cstypes.RoundState{}, suite.ps.GetRoundState())
+		suite.gossiper.GossipPartsForCatchup(ctx, suite.ps.GetRoundState(), false)
 	}
 	suite.Require().Equal(1, sends, "the fresh pass is worth the single part the peer now reports missing")
 }
@@ -1380,7 +1380,7 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupPeerHasEveryPart()
 	// Neither the block store nor the data channel may be touched; the mocks are
 	// constructed with no expectations, so any call fails the test too.
 	for range 10 {
-		suite.gossiper.GossipBlockPartsForCatchup(ctx, cstypes.RoundState{}, suite.ps.GetRoundState())
+		suite.gossiper.GossipPartsForCatchup(ctx, suite.ps.GetRoundState(), false)
 	}
 	suite.dataCh.AssertNotCalled(suite.T(), "Send", mock.Anything, mock.Anything)
 }

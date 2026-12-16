@@ -562,7 +562,7 @@ func TestGossipWitnessPartForCatchup(t *testing.T) {
 			blockStore.On("Base").Return(int64(1)).Maybe()
 			blockStore.On("Height").Return(int64(9)).Maybe()
 			gossiper, sent := newRecordingGossiper(ps, blockStore)
-			gossiper.GossipWitnessPartForCatchup(ctx, cstypes.RoundState{Height: 10}, ps.GetRoundState())
+			gossiper.GossipPartsForCatchup(ctx, ps.GetRoundState(), true)
 			if !tc.served {
 				require.Empty(t, *sent)
 				return
@@ -576,6 +576,60 @@ func TestGossipWitnessPartForCatchup(t *testing.T) {
 	}
 }
 
+func TestCatchupBlockAndWitnessPartsShareResendInterval(t *testing.T) {
+	f := newWitnessGossipFixture(t)
+	const height = int64(5)
+	ps := f.peer(f.validator, height, 0, f.witness.Header())
+	ps.UpdateRoundState(func(prs *cstypes.PeerRoundState) {
+		prs.ProposalBlockParts.SetIndex(0, false)
+		prs.HasCommit = true
+	})
+	blockStore := statemocks.NewBlockStore(t)
+	blockStore.On("Base").Return(int64(1))
+	blockStore.On("LoadBlockMeta", height).Return(&types.BlockMeta{BlockID: types.BlockID{PartSetHeader: f.parts.Header()}})
+	blockStore.On("LoadBlockPart", height, 0).Return(f.parts.GetPart(0))
+	blockStore.On("LoadWitnessPart", height, mock.Anything).Return(func(_ int64, index int) *types.Part {
+		return f.witness.GetPart(index)
+	})
+	gossiper, sent := newRecordingGossiper(ps, blockStore)
+	clock := clockwork.NewFakeClock()
+	gossiper.clock = clock
+	handler := dataGossipHandler(ps, log.NewNopLogger(), blockStore, gossiper)
+	rs := f.stateData(cstypes.RoundState{})
+	tick := func() { handler(context.Background(), rs) }
+
+	tick()
+	require.Len(t, *sent, 2)
+	require.IsType(t, &tmcons.BlockPart{}, (*sent)[0])
+	require.IsType(t, &tmcons.WitnessPart{}, (*sent)[1])
+	ps.SetHasProposalBlockPart(height, 0, 0)
+	clock.Advance(100 * time.Millisecond)
+	tick()
+	require.Len(t, *sent, 3)
+	require.IsType(t, &tmcons.WitnessPart{}, (*sent)[2])
+	require.True(t, ps.GetRoundState().WitnessParts.IsFull(), "the second tick serves the other witness part")
+
+	// The peer reports a missing block and witness part again before the pass can replay.
+	ps.UpdateRoundState(func(prs *cstypes.PeerRoundState) {
+		prs.ProposalBlockParts.SetIndex(0, false)
+		prs.WitnessParts.SetIndex(0, false)
+	})
+	clock.Advance(catchupResendInterval - time.Nanosecond)
+	for range 4 {
+		tick()
+	}
+	blockStore.AssertNumberOfCalls(t, "LoadBlockPart", 1)
+	blockStore.AssertNumberOfCalls(t, "LoadWitnessPart", 2)
+	blockStore.AssertNumberOfCalls(t, "LoadBlockMeta", 2)
+	require.Len(t, *sent, 3)
+
+	clock.Advance(time.Nanosecond)
+	tick()
+	blockStore.AssertNumberOfCalls(t, "LoadBlockPart", 2)
+	blockStore.AssertNumberOfCalls(t, "LoadWitnessPart", 3)
+	require.Len(t, *sent, 5)
+}
+
 // A peer behind this node that announced the sidecar of the block it holds
 // is sent its parts from the store, next to the catch-up block parts and commit.
 func TestDataGossipHandlerCatchesUpWitnessParts(t *testing.T) {
@@ -585,8 +639,7 @@ func TestDataGossipHandlerCatchesUpWitnessParts(t *testing.T) {
 	ps := f.peer(f.validator, height, 0, f.witness.Header())
 	ps.UpdateRoundState(func(prs *cstypes.PeerRoundState) { prs.HasCommit = true })
 	gossiper := mocks.NewGossiper(t)
-	gossiper.On("GossipBlockPartsForCatchup", ctx, mock.Anything, mock.Anything).Once()
-	gossiper.On("GossipWitnessPartForCatchup", ctx, mock.Anything, mock.Anything).Once()
+	gossiper.On("GossipPartsForCatchup", ctx, mock.Anything, true).Once()
 	gossiper.On("GossipCommit", ctx, mock.Anything, mock.Anything).Once()
 	blockStore := statemocks.NewBlockStore(t)
 	blockStore.On("Base").Return(int64(1))

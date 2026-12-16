@@ -278,11 +278,8 @@ func dataGossipHandler(ps *PeerState, logger log.Logger, blockStore sm.BlockStor
 		blockStoreBase := blockStore.Base()
 		if shouldPeerBeCaughtUp(rs, prs, blockStoreBase) {
 			if prs.ProposalBlockParts != nil {
-				gossiper.GossipBlockPartsForCatchup(ctx, rs, prs)
-				if witnessGossip {
-					gossiper.GossipWitnessPartForCatchup(ctx, rs, prs)
-				}
-				// GossipBlockPartsForCatchup is rate-limited between passes, not
+				gossiper.GossipPartsForCatchup(ctx, prs, witnessGossip)
+				// GossipPartsForCatchup is rate-limited between passes, not
 				// per tick (see catchupResendInterval); GossipCommit runs
 				// regardless, so the peer still gets its missing commit while a
 				// part-set pass is between replays.
