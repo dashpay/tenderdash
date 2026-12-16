@@ -186,11 +186,8 @@ func (e *blockApplier) apply(
 	// Validate the app response before persisting; save before FinalizeBlock so
 	// crash recovery never finds the block store behind the application.
 	start = time.Now()
-	// Same reuse rule as consensus' ensureProcess: the same complete block ID,
-	// which blocks with the same header and different sidecars do not share.
-	if e.processedState == nil || e.processedState.Params.Source != sm.ProcessProposalSource ||
-		e.processedState.WitnessesOmitted || !e.processedBlockID.Equals(blockID) ||
-		!e.processedState.MatchesBlock(block.Header, commit.Round) {
+	if e.processedState == nil ||
+		!e.processedState.CanReuseProcessProposal(block.Header, commit.Round, e.processedBlockID, blockID.Equals) {
 		e.processedState = nil
 		processed, err := e.blockExec.ProcessProposal(ctx, block, witnesses, commit.Round, e.state, true,
 			e.lastCommit)

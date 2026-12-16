@@ -135,10 +135,8 @@ func (c *blockExecutor) ensureProcess(ctx context.Context, rs *cstypes.RoundStat
 // ProcessProposal for rs.ProposalBlock at round, so that ensureProcess would
 // not call it.
 func processedFor(rs *cstypes.RoundState, round int32) bool {
-	crs := &rs.CurrentRoundState
-	return rs.ProposalBlock != nil && crs.Params.Source == sm.ProcessProposalSource && !crs.WitnessesOmitted &&
-		crs.MatchesBlock(rs.ProposalBlock.Header, round) &&
-		!rs.ProcessedBlockID.IsNil() && rs.ProposalBlockHasID(rs.ProcessedBlockID)
+	return rs.ProposalBlock != nil && !rs.ProcessedBlockID.IsNil() &&
+		rs.CanReuseProcessProposal(rs.ProposalBlock.Header, round, rs.ProcessedBlockID, rs.ProposalBlockHasID)
 }
 
 // ensureOwnRound undoes a commit check that left the application processing
