@@ -16,7 +16,8 @@ import (
 //  3. with mismatched witnesses of the same count.
 //
 // It verifies that (1) and (2) produce byte-identical ProcessProposal and
-// ExtendVote responses (ADR-D002 D9) and that (3) is rejected.
+// ExtendVote responses and that (3) is rejected.
+// See "Application requirements" in https://github.com/dashpay/tenderdash/pull/1673.
 func VerifyWitnessOmissionDeterminism(
 	ctx context.Context,
 	newApp func() (abci.Application, error),
