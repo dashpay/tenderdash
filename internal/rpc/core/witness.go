@@ -14,24 +14,13 @@ import (
 
 const segregatedWitnessVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
 
-// witnessStore is the part of the block store that serves witness sidecars.
-// A block store that does not implement it holds no sidecar.
-type witnessStore interface {
-	LoadWitnessData(height int64) []byte
-	WitnessBase() (int64, bool)
-	ValidatedBase() (int64, bool)
-}
-
 // witnessBasesAtStore is an optional block store interface that computes both
 // witness bases as of a given height from a single consistent snapshot.
 type witnessBasesAtStore interface {
 	WitnessBasesAt(maxHeight int64) (witnessBase, validatedBase int64, ok bool)
 }
 
-var (
-	_ witnessStore        = (*store.BlockStore)(nil)
-	_ witnessBasesAtStore = (*store.BlockStore)(nil)
-)
+var _ witnessBasesAtStore = (*store.BlockStore)(nil)
 
 // RPCWitness defines the routes that serve witnesses from the block store.
 type RPCWitness interface {
@@ -127,15 +116,6 @@ func (env *Environment) blockView(block *types.Block) *types.Block {
 	return block
 }
 
-// loadSidecar returns the stored sidecar of the block at height, or nil if the
-// node does not hold it.
-func (env *Environment) loadSidecar(height int64) []byte {
-	if ws, ok := env.BlockStore.(witnessStore); ok {
-		return ws.LoadWitnessData(height)
-	}
-	return nil
-}
-
 // setTxWitness sets the witness of res, a committed transaction, from the
 // stored sidecar of its block, or marks it as not held. Only an envelope has a
 // witness, and only where the rules are in force.
@@ -215,7 +195,7 @@ func (env *Environment) BlockWitness(_ context.Context, req *coretypes.RequestBl
 	if block.WitnessPartSetHeader == nil {
 		return result, nil
 	}
-	if result.Sidecar = env.loadSidecar(height); result.Sidecar == nil {
+	if result.Sidecar = env.BlockStore.LoadWitnessData(height); result.Sidecar == nil {
 		return nil, fmt.Errorf("%w (requested height: %d)", coretypes.ErrWitnessNotHeld, height)
 	}
 	return result, nil

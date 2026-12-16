@@ -158,8 +158,8 @@ func saveWitnessBlock(
 	case noSidecar:
 		bs.SaveBlock(block, parts, seen)
 	case legacyCommitment:
-		// A peer's block parts carry the commitment; the node decodes the
-		// block without it, as ReceivedBlockFromProto does, and saves both.
+		// Before activation the node decodes the block without its commitment
+		// and saves the original parts received from the peer.
 		received := *block.WitnessPartSetHeader
 		block.WitnessPartSetHeader = nil
 		bs.SaveBlock(block, parts, seen)
