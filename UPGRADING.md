@@ -78,7 +78,15 @@ If you lower the shared limit, allow twice the sync channel's maximum message
 size per concurrent response, plus room for other traffic. This covers both
 buffers during growth, even if the response itself is smaller. A node that
 cannot reserve the next buffer disconnects the peer, which can interrupt
-sync. Set `recv-budget-bytes = 0` to disable the bound.
+sync.
+
+Once an unfinished message first reserves shared memory, it has one pong
+timeout (90 seconds by default) plus the time to receive the channel's
+largest message at `recv-rate`, rounded up to whole seconds. With
+`recv-rate = 0`, only the pong timeout applies. The node disconnects the
+peer if the final fragment misses this deadline, even when the transfer
+is making progress. Set `recv-budget-bytes = 0` to disable both the shared
+limit and this assembly deadline.
 
 ## v2.0.0
 

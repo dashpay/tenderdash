@@ -6,10 +6,12 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"math"
 	"net"
 	"os"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	sync "github.com/sasha-s/go-deadlock"
@@ -982,6 +984,90 @@ func newRecvBudgetChannel(budget *RecvBudget) *channel {
 	mc := &MConnection{logger: log.NewNopLogger(), config: cfg}
 	desc := ChannelDescriptor{ID: 0x01, Priority: 1, SendQueueCapacity: 1, RecvMessageCapacity: 1 << 20}
 	return newChannel(mc, desc)
+}
+
+func TestRecvAssemblyTimeout(t *testing.T) {
+	cfg := DefaultMConnConfig()
+	cfg.RecvRate = 100
+	require.Equal(t, cfg.PongTimeout+2*time.Second, cfg.assemblyTimeout(101))
+	require.Equal(t, cfg.PongTimeout+time.Second, cfg.assemblyTimeout(100))
+	cfg.RecvRate = 0
+	require.Equal(t, cfg.PongTimeout, cfg.assemblyTimeout(100))
+	cfg.RecvRate = 1
+	cfg.PongTimeout = math.MaxInt64 - time.Second
+	require.Equal(t, time.Duration(math.MaxInt64), cfg.assemblyTimeout(100))
+}
+
+func TestRecvAssemblyDeadlines(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := DefaultMConnConfig()
+		cfg.RecvRate = 100
+		cfg.PongTimeout = 5 * time.Second
+		cfg.RecvBudget = NewRecvBudget(1000)
+		mc := &MConnection{config: cfg, assemblyTimer: time.NewTimer(time.Hour)}
+		defer mc.assemblyTimer.Stop()
+		a := &channel{desc: ChannelDescriptor{RecvMessageCapacity: 100}, recvRes: recvReservation{shared: 5}}
+		b := &channel{desc: ChannelDescriptor{RecvMessageCapacity: 200}, recvRes: recvReservation{shared: 5}}
+		mc.channels = []*channel{a, b}
+		start := time.Now()
+		mc.updateAssemblyDeadline(b, false, start)
+		mc.updateAssemblyDeadline(a, false, start)
+		time.Sleep(time.Second)
+		mc.updateAssemblyDeadline(b, false, time.Now())
+		mc.updateAssemblyDeadline(a, true, time.Now())
+		require.Equal(t, start.Add(7*time.Second), <-mc.assemblyTimer.C)
+
+		mc.updateAssemblyDeadline(b, true, time.Now())
+		mc.updateAssemblyDeadline(a, false, time.Now())
+		mc.updateAssemblyDeadline(a, true, time.Now())
+		time.Sleep(10 * time.Second)
+		select {
+		case <-mc.assemblyTimer.C:
+			t.Fatal("completed message left an active deadline")
+		default:
+		}
+	})
+}
+
+func TestRecvAssemblyDeadlineRequiresSharedBudget(t *testing.T) {
+	for _, budget := range []*RecvBudget{nil, NewRecvBudget(0), NewRecvBudget(100)} {
+		mc := &MConnection{config: MConnConfig{RecvBudget: budget}}
+		ch := &channel{}
+		if budget == nil || budget.limit == 0 {
+			ch.recvRes.shared = 5
+		}
+		mc.updateAssemblyDeadline(ch, false, time.Now())
+		require.True(t, ch.assemblyDeadline.IsZero())
+	}
+}
+
+func TestRecvAssemblyTimeoutReleasesBudget(t *testing.T) {
+	cfg := DefaultMConnConfig()
+	cfg.RecvBudget = NewRecvBudget(100)
+	cfg.RecvConnAllowance = 0
+	server, client := net.Pipe()
+	defer client.Close()
+	desc := &ChannelDescriptor{ID: 1, Priority: 1, RecvMessageCapacity: 100}
+	errCh := make(chan any, 1)
+	mc := NewMConnection(log.NewNopLogger(), server, []*ChannelDescriptor{desc},
+		func(context.Context, ChannelID, []byte) {}, func(_ context.Context, err any) { errCh <- err }, cfg)
+	require.NoError(t, mc.Start(t.Context()))
+	defer mc.Wait()
+	defer mc.Stop()
+
+	writePacketMsg(t, client, []byte("first"), false)
+	// A second read confirms the first packet has been processed.
+	writePacketMsg(t, client, nil, false)
+	require.Equal(t, int64(5), cfg.RecvBudget.Used())
+	require.True(t, mc.assemblyTimer.Reset(0))
+	select {
+	case err := <-errCh:
+		require.Equal(t, errRecvAssemblyTimeout, err)
+	case <-time.After(5 * time.Second):
+		t.Fatal("assembly did not time out")
+	}
+	mc.Wait()
+	require.Zero(t, cfg.RecvBudget.Used())
 }
 
 func TestRecvPacketMsgBudgetEnforced(t *testing.T) {

@@ -51,6 +51,8 @@ const (
 	defaultRecvConnAllowance   = int64(2 << 20) // 2 MiB
 )
 
+var errRecvAssemblyTimeout = errors.New("receive assembly timeout")
+
 type receiveCbFunc func(ctx context.Context, chID ChannelID, msgBytes []byte)
 type errorCbFunc func(context.Context, interface{})
 
@@ -102,6 +104,11 @@ type MConnection struct {
 	// recvAllowance is the unreserved part of config.RecvConnAllowance. Only
 	// recvRoutine uses it.
 	recvAllowance int64
+
+	// recvRoutine maintains the earliest unfinished assembly deadline.
+	// sendRoutine waits on the timer even while recvRoutine blocks on I/O.
+	assemblyDeadline time.Time
+	assemblyTimer    *time.Timer
 
 	stopSignal <-chan struct{}
 
@@ -224,6 +231,8 @@ func (c *MConnection) OnStart(ctx context.Context) error {
 	c.flushTimer = timer.NewThrottleTimer("flush", c.config.FlushThrottle)
 	c.pingTimer = time.NewTicker(c.config.PingInterval)
 	c.chStatsTimer = time.NewTicker(updateStats)
+	c.assemblyTimer = time.NewTimer(c.config.PongTimeout)
+	c.assemblyTimer.Stop()
 	c.doneRecvRoutine = make(chan struct{})
 	c.stopSignal = ctx.Done()
 	c.setRecvLastMsgAt(time.Now())
@@ -369,6 +378,8 @@ FOR_LOOP:
 			err = c.flush()
 		case <-ctx.Done():
 			break FOR_LOOP
+		case <-c.assemblyTimer.C:
+			err = errRecvAssemblyTimeout
 		case <-pongTimeout.C:
 			// the point of the pong timer is to check to
 			// see if we've seen a message recently, so we
@@ -480,6 +491,7 @@ func (c *MConnection) sendPacketMsg(ctx context.Context) bool {
 func (c *MConnection) recvRoutine(ctx context.Context) {
 	defer close(c.doneRecvRoutine) // runs last, after _recover
 	defer c._recover(ctx)
+	defer c.assemblyTimer.Stop()
 	defer c.releaseRecvBudget() // return any mid-assembly reservations on exit
 
 	protoReader := protoio.NewDelimitedReader(c.bufConnReader, c._maxPacketMsgSize)
@@ -532,8 +544,13 @@ FOR_LOOP:
 			break FOR_LOOP
 		}
 
-		// record for pong/heartbeat
-		c.setRecvLastMsgAt(time.Now())
+		now := time.Now()
+		// A buffered EOF must not cancel an expired timer before sendRoutine sees it.
+		if !c.assemblyDeadline.IsZero() && !now.Before(c.assemblyDeadline) {
+			c.stopForError(ctx, errRecvAssemblyTimeout)
+			break FOR_LOOP
+		}
+		c.setRecvLastMsgAt(now)
 
 		// Read more depending on packet type.
 		switch pkt := packet.Sum.(type) {
@@ -569,6 +586,10 @@ FOR_LOOP:
 				break FOR_LOOP
 			}
 
+			// Stop timing at EOF, before the final copy or router handoff.
+			if pkt.PacketMsg.EOF {
+				c.updateAssemblyDeadline(channel, true, now)
+			}
 			msgBytes, err := channel.recvPacketMsg(*pkt.PacketMsg)
 			if err != nil {
 				if ctx.Err() == nil {
@@ -577,7 +598,9 @@ FOR_LOOP:
 				}
 				break FOR_LOOP
 			}
-			if msgBytes != nil {
+			if msgBytes == nil {
+				c.updateAssemblyDeadline(channel, false, now)
+			} else {
 				// c.logger.Trace("Received bytes", "chID", channelID, "msgBytes", msgBytes)
 				// NOTE: This means the reactor.Receive runs in the same thread as the p2p recv routine
 				c.onReceive(ctx, channelID, msgBytes)
@@ -688,9 +711,10 @@ type channel struct {
 	// it. recvRes is what this channel holds for its message, released after
 	// handoff and on teardown. recvOwnOK lets the channel use the connection
 	// allowance: its buffer, old and new while growing, always fits in it.
-	recvBudget *RecvBudget
-	recvRes    recvReservation
-	recvOwnOK  bool
+	recvBudget       *RecvBudget
+	recvRes          recvReservation
+	recvOwnOK        bool
+	assemblyDeadline time.Time
 
 	logger log.Logger
 }
@@ -864,6 +888,49 @@ func growRecvCap(oldCap, needed, maxCap int) int {
 		newCap = maxCap
 	}
 	return newCap
+}
+
+// Allow one pong timeout plus a full channel message at the receive rate,
+// rounding up to seconds. A zero rate disables rate limiting.
+func (cfg MConnConfig) assemblyTimeout(capacity int) time.Duration {
+	if cfg.RecvRate <= 0 {
+		return cfg.PongTimeout
+	}
+	seconds := 1 + (int64(capacity)-1)/cfg.RecvRate
+	if seconds > int64((math.MaxInt64-cfg.PongTimeout)/time.Second) {
+		return math.MaxInt64
+	}
+	return cfg.PongTimeout + time.Duration(seconds)*time.Second
+}
+
+// The first shared reservation starts the clock. Further fragments never
+// extend it. Only starting or finishing a timed assembly can change the timer.
+func (c *MConnection) updateAssemblyDeadline(ch *channel, eof bool, now time.Time) {
+	if eof {
+		if ch.assemblyDeadline.IsZero() {
+			return
+		}
+		ch.assemblyDeadline = time.Time{}
+	} else {
+		if !ch.assemblyDeadline.IsZero() || ch.recvRes.shared == 0 ||
+			c.config.RecvBudget == nil || c.config.RecvBudget.limit == 0 {
+			return
+		}
+		ch.assemblyDeadline = now.Add(c.config.assemblyTimeout(ch.desc.RecvMessageCapacity))
+	}
+
+	var earliest time.Time
+	for _, other := range c.channels {
+		if d := other.assemblyDeadline; !d.IsZero() && (earliest.IsZero() || d.Before(earliest)) {
+			earliest = d
+		}
+	}
+	c.assemblyDeadline = earliest
+	if earliest.IsZero() {
+		c.assemblyTimer.Stop()
+	} else {
+		c.assemblyTimer.Reset(time.Until(earliest))
+	}
 }
 
 // releaseRecvBudget returns every channel's outstanding reservation and
