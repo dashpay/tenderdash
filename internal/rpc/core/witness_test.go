@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"github.com/dashpay/tenderdash/internal/state/indexer"
 	indexermocks "github.com/dashpay/tenderdash/internal/state/indexer/mocks"
 	"github.com/dashpay/tenderdash/internal/state/indexer/sink/kv"
+	statemocks "github.com/dashpay/tenderdash/internal/state/mocks"
 	"github.com/dashpay/tenderdash/internal/store"
 	dbm "github.com/dashpay/tenderdash/libs/db"
 	"github.com/dashpay/tenderdash/libs/log"
@@ -308,6 +310,62 @@ func TestTxWitness(t *testing.T) {
 			assertTxWitness(t, c.env, tc.tx, tc.prove, tc.wantWitness, tc.wantNotHeld)
 		})
 	}
+}
+
+func TestTxCorruptWitnessSidecar(t *testing.T) {
+	c := standardWitnessChain(t)
+	tx := c.envelopes[2] // indexed at position 1
+	txs := c.blocks[2].Txs
+	witness := c.witnesses[2]
+	for _, tc := range []struct {
+		name    string
+		txs     types.Txs
+		sidecar []byte
+	}{
+		{"decode failure", txs, []byte{0xff}},
+		{"wrong entry count", append(txs, types.Tx("extra")), types.WitnessData{nil, witness}.Encode()},
+		{"index out of range", txs[:1], types.WitnessData{witness}.Encode()},
+		{"corrupt part", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Keep the indexed transaction while replacing the stored block and sidecar.
+			if tc.sidecar != nil {
+				bs := store.NewBlockStore(dbm.NewMemDB())
+				saveWitnessBlock(t, bs, kv.NewEventSink(dbm.NewMemDB()), 2, validatedHeld, tc.txs, tc.sidecar)
+				c.env.BlockStore = bs
+			} else {
+				bs := statemocks.NewBlockStore(t)
+				bs.EXPECT().LoadBlockMeta(int64(2)).Return(c.store.LoadBlockMeta(2))
+				bs.EXPECT().ReadWitnessData(int64(2)).Return(nil, fmt.Errorf("part: %w", store.ErrCorruptRecord))
+				c.env.BlockStore = bs
+			}
+			var logs bytes.Buffer
+			logger, err := log.NewLogger(log.LogLevelDebug, &logs)
+			require.NoError(t, err)
+			c.env.Logger = logger
+
+			res, err := c.env.Tx(t.Context(), &coretypes.RequestTx{Hash: tx.Hash()})
+			require.NoError(t, err)
+			require.NotNil(t, res)
+			assert.Equal(t, tx, res.Tx)
+			assert.True(t, res.WitnessNotHeld)
+			assert.Nil(t, res.Witness)
+			assert.Contains(t, logs.String(), "corrupt")
+			assert.Contains(t, logs.String(), `"height":2`)
+		})
+	}
+}
+
+func TestTxWitnessReadError(t *testing.T) {
+	c := standardWitnessChain(t)
+	readErr := errors.New("database unavailable")
+	bs := statemocks.NewBlockStore(t)
+	bs.EXPECT().LoadBlockMeta(int64(2)).Return(c.store.LoadBlockMeta(2))
+	bs.EXPECT().ReadWitnessData(int64(2)).Return(nil, readErr)
+	c.env.BlockStore = bs
+	res, err := c.env.Tx(t.Context(), &coretypes.RequestTx{Hash: c.envelopes[2].Hash()})
+	require.ErrorIs(t, err, readErr)
+	assert.Nil(t, res)
 }
 
 // A sidecar deleted with its block is not held either.

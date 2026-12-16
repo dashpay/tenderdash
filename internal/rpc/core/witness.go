@@ -151,24 +151,41 @@ func (env *Environment) setTxWitness(res *coretypes.ResultTx) error {
 		return nil
 	}
 	meta := env.BlockStore.LoadBlockMeta(res.Height)
-	var sidecar []byte
-	if meta != nil {
-		sidecar = env.loadSidecar(res.Height)
+	if meta == nil {
+		res.WitnessNotHeld = true
+		return nil
+	}
+	sidecar, err := env.BlockStore.ReadWitnessData(res.Height)
+	if err != nil {
+		if !errors.Is(err, store.ErrCorruptRecord) {
+			return fmt.Errorf("read witness sidecar at height %d: %w", res.Height, err)
+		}
+		env.markCorruptTxWitness(res, err)
+		return nil
 	}
 	if sidecar == nil {
 		res.WitnessNotHeld = true
 		return nil
 	}
 	witnesses, err := types.DecodeWitnessData(sidecar, meta.NumTxs)
-	if err != nil {
-		return fmt.Errorf("stored sidecar of height %d: %w", res.Height, err)
+	switch {
+	case err != nil:
+		env.markCorruptTxWitness(res, err)
+	case len(witnesses) != meta.NumTxs:
+		env.markCorruptTxWitness(res, fmt.Errorf("%d entries for %d transactions", len(witnesses), meta.NumTxs))
+	case int64(res.Index) >= int64(len(witnesses)):
+		env.markCorruptTxWitness(res, fmt.Errorf("transaction index %d out of range for %d entries", res.Index, len(witnesses)))
+	default:
+		res.Witness = witnesses[res.Index]
 	}
-	if len(witnesses) != meta.NumTxs || int64(res.Index) >= int64(len(witnesses)) {
-		return fmt.Errorf("stored sidecar of height %d has %d witnesses for %d transactions",
-			res.Height, len(witnesses), meta.NumTxs)
-	}
-	res.Witness = witnesses[res.Index]
 	return nil
+}
+
+func (env *Environment) markCorruptTxWitness(res *coretypes.ResultTx, err error) {
+	res.WitnessNotHeld = true
+	if env.Logger != nil {
+		env.Logger.Error("corrupt witness sidecar for indexed transaction", "height", res.Height, "err", err)
+	}
 }
 
 // BlockWitness gets the witness sidecar of a block, as it was committed: the

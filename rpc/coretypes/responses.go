@@ -304,11 +304,11 @@ type ResultTx struct {
 	TxResult abci.ExecTxResult `json:"tx_result"`
 	Tx       types.Tx          `json:"tx"`
 	Proof    types.TxProof     `json:"proof,omitempty"`
-	// Witness is the witness the transaction was committed with; nil when it
-	// has none or the node does not hold it.
+	// Witness is the witness the transaction was committed with. It is nil
+	// when the transaction has none or the sidecar is missing or malformed.
 	Witness []byte `json:"witness,omitempty"`
-	// WitnessNotHeld reports a transaction that has a witness the node does
-	// not hold.
+	// WitnessNotHeld reports a missing or malformed sidecar for a transaction
+	// that has a witness.
 	WitnessNotHeld bool `json:"witness_not_held,omitempty"`
 }
 
