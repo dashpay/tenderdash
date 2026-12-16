@@ -174,18 +174,24 @@ func TestAnchorWalkFromAnAppliedHeight(t *testing.T) {
 	require.ErrorIs(t, err, errAnchorNotConnected)
 }
 
-// A header with the anchor's hash and another state ID shows the anchor is wrong.
-func TestAnchorWalkRefusesAnAnchorWithAnotherStateID(t *testing.T) {
-	headers, blockIDs := buildAnchorTestChain(t, 1, 2)
-	peers := NewInMemPeerStore(newPeerData("a", 1, 3))
-	fetcher := &fakeLightBlockFetcher{byPeer: map[types.NodeID]map[int64]*types.LightBlock{"a": lightBlocks(headers)}}
-	anchor := TrustAnchor{Height: 2, BlockID: blockIDs[2].Copy()}
+// A state ID mismatch from every available provider leaves the walk pending.
+func TestAnchorWalkRetriesWhenStateIDIsUnavailable(t *testing.T) {
+	headers, blockIDs := buildAnchorTestChain(t, 1, 1)
+	peers := NewInMemPeerStore(newPeerData("a", 1, 2), newPeerData("b", 1, 2))
+	fetcher := &fakeLightBlockFetcher{byPeer: map[types.NodeID]map[int64]*types.LightBlock{
+		"a": lightBlocks(headers),
+		"b": lightBlocks(headers),
+	}}
+	anchor := TrustAnchor{Height: 1, BlockID: blockIDs[1].Copy()}
 	anchor.BlockID.StateID[0] ^= 0xff
+	walker := newTestWalker(log.NewNopLogger(), peers, fetcher)
+	walker.passed = func() bool { return fetcher.count() >= 3 }
 
-	_, _, err := newTestWalker(log.NewNopLogger(), peers, fetcher).walk(context.Background(), anchor,
-		sm.State{InitialHeight: 1})
-	require.ErrorIs(t, err, errAnchorNotConnected)
-	require.ErrorContains(t, err, "state ID")
+	_, ids, err := walker.walk(context.Background(), anchor, sm.State{InitialHeight: 1})
+	require.ErrorIs(t, err, errAnchorPassed)
+	require.Empty(t, ids)
+	require.True(t, fetcher.requested("a", 1))
+	require.True(t, fetcher.requested("b", 1))
 }
 
 // A peer whose latest block is at the requested height is not asked for it; a
@@ -211,6 +217,8 @@ func TestAnchorWalkAsksAnotherPeer(t *testing.T) {
 	require.NoError(t, err)
 	requireEstablished(t, blockIDs, low, ids, 1, 4)
 	require.False(t, fetcher.requested("at anchor", 4))
+	require.True(t, fetcher.requested("forging", 4))
+	require.True(t, fetcher.requested("good", 4))
 }
 
 // While no peer serves the anchor's header the walk reports it and asks again;
@@ -229,7 +237,7 @@ func TestAnchorWalkKeepsAskingWhileNoPeerServesTheAnchor(t *testing.T) {
 
 	_, _, err = walker.walk(context.Background(), anchor, sm.State{InitialHeight: 1})
 	require.ErrorIs(t, err, errAnchorPassed)
-	require.Contains(t, logs.String(), "whose hash is not the anchor's")
+	require.Contains(t, logs.String(), "with a different hash or state ID")
 }
 
 // An anchor height above every peer's latest block, such as a mistyped one,
@@ -466,16 +474,18 @@ func TestUnconnectedAnchorOmitsNothing(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	c := newAnchoredWitnessChain(ctx, t)
-	id := c.block.blockID().Copy()
-	id.StateID[0] ^= 0xff
+	// The authenticated header at the initial height names a previous block.
+	headers, blockIDs := buildAnchorTestChain(t, 1, 2)
 	fetcher := &fakeLightBlockFetcher{byPeer: map[types.NodeID]map[int64]*types.LightBlock{
-		"header peer": {1: {SignedHeader: &types.SignedHeader{Header: &c.block.block.Header}}},
+		"header peer": lightBlocks(headers),
 	}}
 	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), c.applier,
-		WithTrustAnchor(TrustAnchor{Height: 1, BlockID: id}, fetcher))
-	pool.AddPeer(newPeerData("header peer", 1, 2))
+		WithTrustAnchor(TrustAnchor{Height: 2, BlockID: blockIDs[2]}, fetcher))
+	pool.AddPeer(newPeerData("header peer", 1, 3))
 
-	pool.connectAnchor(ctx, c.applier.State())
+	state := c.applier.State()
+	state.InitialHeight = 2
+	pool.connectAnchor(ctx, state)
 
 	require.False(t, pool.anchor.covers(1))
 	require.False(t, pool.anchor.holdsHandover(1))
@@ -647,7 +657,7 @@ func TestAnchorWalkRefusesAResponseForAnotherHeight(t *testing.T) {
 	_, _, err = walker.walk(context.Background(), TrustAnchor{Height: 2, BlockID: blockIDs[2]}, sm.State{InitialHeight: 1})
 	require.ErrorIs(t, err, errAnchorPassed)
 	require.Contains(t, logs.String(), "no peer serves a header below the witness trust anchor")
-	require.NotContains(t, logs.String(), "whose hash is not")
+	require.NotContains(t, logs.String(), "with a different hash or state ID")
 }
 
 // anchoredRange is a chain of committed witness blocks from height 1 and an

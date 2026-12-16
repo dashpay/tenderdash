@@ -251,7 +251,7 @@ type servedHeader struct {
 // walk establishes the complete block ID of every height from the one above
 // state's last block, or the initial height for an empty state, up to the
 // anchor. The anchor gives the highest; each lower one is the LastBlockID of
-// the header above. A header is trusted only through its hash. walk returns the
+// the header above. Both the header hash and its state ID must match. walk returns the
 // lowest height and the block IDs from it up, or errAnchorNotConnected when the
 // headers do not lead to state's last block.
 func (w *anchorWalker) walk(ctx context.Context, anchor TrustAnchor, state sm.State) (int64, []anchoredID, error) {
@@ -281,13 +281,9 @@ func (w *anchorWalker) walk(ctx context.Context, anchor TrustAnchor, state sm.St
 			continue
 		}
 		delete(fetched, height)
-		if !bytes.Equal(served.header.Hash(), want.Hash) {
+		if !bytes.Equal(served.header.Hash(), want.Hash) || !bytes.Equal(served.header.StateID().Hash(), want.StateID) {
 			refuse(refused, height, served.peer, true)
 			continue
-		}
-		if !bytes.Equal(served.header.StateID().Hash(), want.StateID) {
-			return 0, nil, fmt.Errorf("%w: the header at height %d has state ID %X, the block ID established for it %v",
-				errAnchorNotConnected, height, served.header.StateID().Hash(), want)
 		}
 		ids = append(ids, packBlockID(want))
 		delete(refused, height)
@@ -307,7 +303,7 @@ func (w *anchorWalker) walk(ctx context.Context, anchor TrustAnchor, state sm.St
 }
 
 // refuse records that peer served no usable header for height; mismatched says
-// it served one with another hash than the one established.
+// its header hash or state ID differed from the established block ID.
 func refuse(refused map[int64]map[types.NodeID]bool, height int64, peer types.NodeID, mismatched bool) {
 	if refused[height] == nil {
 		refused[height] = map[types.NodeID]bool{}
@@ -417,13 +413,13 @@ func (w *anchorWalker) reportUnserved(anchorHeight, top int64, peers []PeerData,
 			"setting", "witness-trust-anchor",
 			"retry_in", w.retry)
 	case mismatched && top == anchorHeight:
-		w.logger.Error("peers serve a header at the witness trust anchor height whose hash is not the anchor's, "+
-			"asking again; check the anchor hash",
+		w.logger.Error("peers serve a header at the witness trust anchor height with a different hash or state ID, "+
+			"asking again; check the anchor hash and state ID",
 			"anchor_height", anchorHeight,
 			"setting", "witness-trust-anchor",
 			"retry_in", w.retry)
 	case mismatched:
-		w.logger.Error("peers serve a header below the witness trust anchor whose hash is not the one established, "+
+		w.logger.Error("peers serve a header below the witness trust anchor with a different hash or state ID, "+
 			"asking again",
 			"height", top,
 			"anchor_height", anchorHeight,
