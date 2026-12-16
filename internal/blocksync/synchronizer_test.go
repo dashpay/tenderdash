@@ -3213,6 +3213,6 @@ func sameBlock(t *testing.T, resp *BlockResponse) interface{} {
 	t.Helper()
 	block, err := decodeBlock(resp.BlockBytes)
 	require.NoError(t, err)
-	hash := block.Hash()
-	return mock.MatchedBy(func(b *types.Block) bool { return b.HashesTo(hash) })
+	blockID := block.BlockID(nil)
+	return mock.MatchedBy(func(b *types.Block) bool { return b.IsIdentifiedBy(nil, blockID) })
 }
