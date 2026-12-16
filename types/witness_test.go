@@ -144,6 +144,47 @@ func TestDecodeWitnessDataBoundsEntries(t *testing.T) {
 	require.Len(t, decoded, 3)
 }
 
+func TestValidateWitnesses(t *testing.T) {
+	witness := bytes.Repeat([]byte{1}, 128)
+	envelope := NewWitnessEnvelope(witness, nil)
+	plain := Tx("plain")
+	txs := Txs{plain, envelope}
+	wd := WitnessData{nil, witness}
+	size := int64(len(wd.Encode()))
+	legacy := segwitParams(0)
+	legacy.Version.ConsensusVersion = 2
+
+	for _, tc := range []struct {
+		name       string
+		txs        Txs
+		witnesses  WitnessData
+		params     ConsensusParams
+		hasWitness bool
+		wantErr    error
+	}{
+		{"empty block", nil, nil, segwitParams(0), false, nil},
+		{"legacy marker", Txs{envelope}, WitnessData{nil}, legacy, false, nil},
+		{"legacy witness", txs, wd, legacy, false, ErrWitnessesForbidden},
+		{"no sidecar", Txs{plain}, WitnessData{nil}, segwitParams(0), false, nil},
+		{"missing witness", Txs{envelope}, WitnessData{nil}, segwitParams(0), false, ErrMalformedWitnessPair},
+		{"forbidden", txs, wd, segwitParams(0), false, ErrWitnessesForbidden},
+		{"negative budget", txs, wd, segwitParams(-1), false, ErrWitnessesForbidden},
+		{"bad pair before budget", Txs{plain}, WitnessData{witness}, segwitParams(0), false, ErrMalformedWitnessPair},
+		{"exact fit", txs, wd, segwitParams(size), true, nil},
+		{"one byte over", txs, wd, segwitParams(size - 1), false, ErrWitnessTooLarge{Max: size - 1, Actual: size}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hasWitness, err := ValidateWitnesses(tc.txs, tc.witnesses, tc.params)
+			require.ErrorIs(t, err, tc.wantErr)
+			require.Equal(t, tc.hasWitness, hasWitness)
+		})
+	}
+	for _, misaligned := range []WitnessData{{witness}, {nil, witness, nil}} {
+		_, err := ValidateWitnesses(txs, misaligned, segwitParams(size))
+		require.ErrorContains(t, err, "witnesses for 2 transactions")
+	}
+}
+
 func TestValidateWitnessData(t *testing.T) {
 	w1, w2 := []byte("witness-1"), []byte("witness-2")
 	txs := Txs{Tx("plain"), NewWitnessEnvelope(w1, []byte("a")), NewWitnessEnvelope(w2, []byte("b"))}
@@ -152,6 +193,14 @@ func TestValidateWitnessData(t *testing.T) {
 	decoded, err := ValidateWitnessData(txs, valid, int64(len(valid)))
 	require.NoError(t, err)
 	require.Equal(t, WitnessData{{}, w1, w2}, decoded)
+
+	_, err = ValidateWitnessData(txs, WitnessData{{}, w2, w1}.Encode(), 1000)
+	require.ErrorIs(t, err, ErrMalformedWitnessPair)
+	_, err = ValidateWitnessData(txs, []byte{0xff}, 0)
+	require.ErrorIs(t, err, ErrInvalidSidecar)
+	require.NotErrorIs(t, err, ErrNonCanonicalWitnessData)
+	_, err = ValidateWitnessData(txs, []byte{0xff}, 1)
+	require.ErrorIs(t, err, ErrNonCanonicalWitnessData)
 
 	testCases := []struct {
 		name            string
