@@ -174,7 +174,7 @@ func PrometheusMetrics(namespace string, labelsAndValues ...string) *Metrics {
 			Namespace: namespace,
 			Subsystem: MetricsSubsystem,
 			Name:      "witness_gossip_parts_received",
-			Help:      "Number of witness parts received by the node, separated by whether the part was relevant to the sidecar the node is collecting or not.",
+			Help:      "Witness parts counted during consensus and WAL replay. matches_current=true counts parts newly added to the current sidecar. matches_current=false counts unexpected parts and parts that fail position or proof checks.",
 		}, append(labels, "matches_current")).With(labelsAndValues...),
 		QuorumPrevoteDelay: prometheus.NewGaugeFrom(stdprometheus.GaugeOpts{
 			Namespace: namespace,

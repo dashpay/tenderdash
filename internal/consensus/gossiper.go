@@ -27,7 +27,8 @@ type Gossiper interface {
 	GossipProposalBlockParts(ctx context.Context, rs cstypes.RoundState, prs *cstypes.PeerRoundState)
 	// GossipPartsForCatchup sends up to one missing block part and, when enabled,
 	// one missing witness part per tick. Each set observes the same quiet
-	// interval after its own pass. Each peer's gossip worker calls this from one goroutine.
+	// interval after its own pass. Call from one goroutine per gossiper.
+	// The pass lock is released between reserving a send and settling it.
 	GossipPartsForCatchup(ctx context.Context, prs *cstypes.PeerRoundState, witness bool)
 	GossipVote(ctx context.Context, rs cstypes.RoundState, prs *cstypes.PeerRoundState)
 	GossipVoteSetMaj23(ctx context.Context, rs cstypes.RoundState, prs *cstypes.PeerRoundState)
@@ -298,7 +299,9 @@ func (p *catchupPass) reserve(now time.Time, height int64, parts *bits.BitArray)
 			p.retryAt = now.Add(catchupResendInterval)
 			p.sticky = true
 		case !p.sticky || !now.Before(p.retryAt):
-			// Clean completion permits immediate service at a new height.
+			// After a clean pass, avoid delaying catch-up at every new height.
+			// A peer can get one part per set per tick this way, but must
+			// advance through stored heights with matching block headers.
 			p.retryAt = time.Time{}
 			p.sticky = false
 		}

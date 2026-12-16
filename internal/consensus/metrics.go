@@ -88,8 +88,9 @@ type Metrics struct {
 	// was relevant to the block the node is trying to gather or not.
 	BlockGossipPartsReceived metrics.Counter `metrics_labels:"matches_current"`
 
-	// Number of witness parts received by the node, separated by whether the
-	// part was relevant to the sidecar the node is collecting or not.
+	// Witness parts counted during consensus and WAL replay. matches_current=true
+	// counts parts newly added to the current sidecar. matches_current=false
+	// counts unexpected parts and parts that fail position or proof checks.
 	WitnessGossipPartsReceived metrics.Counter `metrics_labels:"matches_current"`
 
 	// QuroumPrevoteMessageDelay is the interval in seconds between the proposal
