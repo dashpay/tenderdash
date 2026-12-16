@@ -40,6 +40,7 @@ type BlockStore interface {
 	) error
 
 	PruneBlocks(height int64) (uint64, error)
+	PruneSidecars(height int64) (uint64, error)
 
 	LoadBlockByHash(hash []byte) *types.Block
 	LoadBlockMetaByHash(hash []byte) *types.BlockMeta
