@@ -58,22 +58,26 @@ removed and reserved; `types.VersionParams.AppVersion` is gone.
   the value is ignored.
 - `/consensus_params`, `/genesis` and `/block_results` no longer report it.
 
-A genesis at consensus version 3 or later must set `timeout.proposer_heartbeat`
-and `timeout.proposer_silence`, and `block.max_witness_bytes` and
-`block.witness_retention` above 0. A parameter update raising the consensus
-version from below 3 to 3 or later, including `ResponseInitChain.consensus_params`,
-and any full version 3 snapshot must name all seven parameter groups, every
-duration, and `validator.voting_power_threshold` (`0` for the quorum default or
-a positive override), with `evidence.max_age_duration`,
-`timeout.proposer_heartbeat` and `timeout.proposer_silence` above 0, and set
-`block.max_witness_bytes` and `block.witness_retention` above 0, since
-activation enables segregated witnesses; later partial updates at version 3 or
-later may omit `validator.voting_power_threshold`. The effective initial
-parameters after merging `ResponseInitChain.consensus_params` at consensus
-version 3 or later must also leave both `block.max_witness_bytes` and
-`block.witness_retention` above 0; later block updates may set
-`block.max_witness_bytes` to 0 to forbid witnesses. This release enables
-`CONSENSUS_VERSION_3` (`types.MaxConsensusVersion = 3`).
+This release enables `CONSENSUS_VERSION_3` (`types.MaxConsensusVersion = 3`).
+An update that raises the consensus version from below 3 to 3 or later,
+including an upgrade in `ResponseInitChain.consensus_params`, must supply
+all seven parameter groups, every duration, and
+`validator.voting_power_threshold` (`0` for the quorum default or a positive
+override). Every full version 3 parameter snapshot must include the same
+fields. In both cases, `evidence.max_age_duration`, `timeout.proposer_heartbeat`
+and `timeout.proposer_silence` must be positive. Later partial block updates
+may omit `validator.voting_power_threshold`.
+
+A version 3 genesis must set `timeout.proposer_heartbeat` and
+`timeout.proposer_silence` above 0. Both a version 3 genesis and an update
+activating version 3 must set `block.max_witness_bytes` and
+`block.witness_retention` above 0. The effective version 3 parameters after
+merging `ResponseInitChain.consensus_params` must also keep both limits
+positive.
+
+After activation, a block update can disable witnesses by setting
+`block.max_witness_bytes` to `0`. A subsequent full version 3 parameter
+snapshot with both witness limits set to `0` is valid.
 
 ### BREAKING: consensus parameter updates cannot lower the consensus version
 
@@ -129,7 +133,7 @@ fields on ABCI requests and does not send P2P Envelope tags 34–37.
 `types.MaxConsensusVersion` is raised to 3 (`CONSENSUS_VERSION_3`), enabling
 the full consensus parameter commitment (`HashedParamsV2`) and segregated
 witnesses once the application activates version 3. `version.ABCISemVer` is
-raised to `1.6.0` (proposed) so applications can distinguish this release in
+raised to `1.6.0` so applications can distinguish this release in
 `RequestInfo.abci_version`; `P2PProtocol` (11) and `BlockProtocol` (14) remain
 unchanged. `P2PProtocol` stays 11 although Envelope tags 34–37 are new: no peer
 compares it, an earlier release drops the new messages, and a node sends none of
