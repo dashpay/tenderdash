@@ -28,20 +28,18 @@ concurrency:
 
 jobs:
   check-mocks:
-    # Self-hosted when the repository variable RUNNER_SELFHOSTED is set, except
-    # for pull requests from forks and from bots; see tests.yml.
+    # On the ephemeral dash-x64-build pool when the repository variable
+    # RUNNER_SELFHOSTED names it, except for pull requests from forks and from
+    # bots; see tests.yml.
     runs-on: >-
-      ${{ (github.event_name != 'pull_request'
+      ${{ vars.RUNNER_SELFHOSTED == 'dash-x64-build'
+      && (github.event_name != 'pull_request'
       || (github.event.pull_request.head.repo.full_name == github.repository
       && github.event.pull_request.user.type != 'Bot'
       && github.event.sender.type != 'Bot'))
-      && vars.RUNNER_SELFHOSTED || 'ubuntu-26.04' }}
+      && 'dash-x64-build' || 'ubuntu-26.04' }}
     steps:
       - uses: actions/checkout@v7
-
-      # See tests.yml: a self-hosted runner keeps the checkout between jobs.
-      - name: Remove what get-diff-action left in an earlier job
-        run: git remote remove get-diff-action 2> /dev/null || true
 
       - uses: technote-space/get-diff-action@v6
         if: github.event_name != 'push' || !github.event.created
@@ -73,15 +71,9 @@ jobs:
 
 
           readonly MOCKERY=3.8.1  # N.B. no leading "v"
-          # The runner's architecture, and a directory the job owns: a
-          # self-hosted runner may be ARM64 and cannot write to /usr/local.
-          case "${RUNNER_ARCH}" in
-            X64) arch=x86_64 ;;
-            ARM64) arch=arm64 ;;
-            *) echo "no mockery build for ${RUNNER_ARCH}"; exit 1 ;;
-          esac
+          # A directory the job owns: /usr/local is root's on the self-hosted pool.
           mkdir -p "${RUNNER_TEMP}/bin"
-          curl -sSfL "https://github.com/vektra/mockery/releases/download/v${MOCKERY}/mockery_${MOCKERY}_Linux_${arch}.tar.gz" | tar -C "${RUNNER_TEMP}/bin" -xzf - mockery
+          curl -sSfL "https://github.com/vektra/mockery/releases/download/v${MOCKERY}/mockery_${MOCKERY}_Linux_x86_64.tar.gz" | tar -C "${RUNNER_TEMP}/bin" -xzf - mockery
           export PATH="${RUNNER_TEMP}/bin:${PATH}"
           make mockery 2>/dev/null
 
@@ -95,20 +87,18 @@ jobs:
           fi
 
   check-proto:
-    # Self-hosted when the repository variable RUNNER_SELFHOSTED is set, except
-    # for pull requests from forks and from bots; see tests.yml.
+    # On the ephemeral dash-x64-build pool when the repository variable
+    # RUNNER_SELFHOSTED names it, except for pull requests from forks and from
+    # bots; see tests.yml.
     runs-on: >-
-      ${{ (github.event_name != 'pull_request'
+      ${{ vars.RUNNER_SELFHOSTED == 'dash-x64-build'
+      && (github.event_name != 'pull_request'
       || (github.event.pull_request.head.repo.full_name == github.repository
       && github.event.pull_request.user.type != 'Bot'
       && github.event.sender.type != 'Bot'))
-      && vars.RUNNER_SELFHOSTED || 'ubuntu-26.04' }}
+      && 'dash-x64-build' || 'ubuntu-26.04' }}
     steps:
       - uses: actions/checkout@v7
-
-      # See tests.yml: a self-hosted runner keeps the checkout between jobs.
-      - name: Remove what get-diff-action left in an earlier job
-        run: git remote remove get-diff-action 2> /dev/null || true
 
       - uses: technote-space/get-diff-action@v6
         if: github.event_name != 'push' || !github.event.created

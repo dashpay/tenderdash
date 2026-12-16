@@ -2,8 +2,8 @@
 name: BLS
 description: >-
   Build the BLS library and point cgo at it. Assumes the caller did
-  actions/setup-go and actions/checkout. Nothing is written outside the job's
-  temp directory, so the action also works on a runner without root.
+  actions/setup-go and actions/checkout. The library stays in the job's temp
+  directory rather than being installed system-wide.
 inputs:
   arch:
     description: "Target architecture, one of: amd64 arm"
@@ -33,15 +33,13 @@ runs:
         os="${ImageOS:-$(. /etc/os-release && echo "${ID}${VERSION_ID}")}"
         echo "cache_key=${{ runner.os }}-${os}-${{ runner.arch }}-${{ inputs.arch }}-bls-${revision}-${{ hashFiles('third_party/bls-signatures/build.sh', '.github/actions/bls/action.yml') }}" >> "$GITHUB_OUTPUT"
       shell: bash
-    # The job's temp directory is emptied for every job, so a self-hosted
-    # runner never hands one job's library to the next.
     - uses: actions/cache@v4
       id: bls-cache
       with:
         path: ${{ runner.temp }}/bls-cache
         key: ${{ steps.bls-revision.outputs.cache_key }}
     - name: Install BLS build dependencies
-      # Self-hosted images carry libgmp-dev and have no sudo.
+      # Only where missing: runner-prepare installs it on the self-hosted pool.
       run: |
         if ! dpkg -s libgmp-dev > /dev/null 2>&1; then
           sudo apt-get update -qq && sudo apt-get install -qq --yes libgmp-dev

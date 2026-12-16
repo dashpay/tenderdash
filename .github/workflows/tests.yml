@@ -17,38 +17,35 @@ concurrency:
 
 jobs:
   tests:
-    # The repository variable RUNNER_SELFHOSTED names a self-hosted runner
-    # label. While it is set, pushes to dev and master run there, and so do
-    # pull requests whose branch is in this repository, which only an account
-    # with write access can push, unless a bot opened or updated them. Pull
-    # requests from forks and from bots, and everything when the variable is
-    # unset, run on the GitHub-hosted runner.
+    # The only self-hosted runners these jobs use are the organisation's
+    # dash-x64-build pool: a fresh virtual machine for every job, discarded
+    # after it. They go there while the repository variable RUNNER_SELFHOSTED
+    # is dash-x64-build: pushes to dev and master, and pull requests whose
+    # branch is in this repository, which only an account with write access
+    # can push, unless a bot opened or updated them. Pull requests from forks
+    # and from bots, and everything when the variable is unset or names any
+    # other label, run on the GitHub-hosted runner.
     #
     # A fork pull request runs the fork's copy of this file, so this condition
     # does not bind it. Whether such a run starts without a maintainer's
     # approval is decided by the repository's approval setting for fork pull
     # request workflows (Settings, Actions, General).
     #
-    # GitHub has no fallback between labels: if the self-hosted runners are
-    # down, delete the variable and re-run.
+    # GitHub has no fallback between labels: if the pool is down, delete the
+    # variable and re-run.
     runs-on: >-
-      ${{ (github.event_name != 'pull_request'
+      ${{ vars.RUNNER_SELFHOSTED == 'dash-x64-build'
+      && (github.event_name != 'pull_request'
       || (github.event.pull_request.head.repo.full_name == github.repository
       && github.event.pull_request.user.type != 'Bot'
       && github.event.sender.type != 'Bot'))
-      && vars.RUNNER_SELFHOSTED || 'ubuntu-26.04' }}
+      && 'dash-x64-build' || 'ubuntu-26.04' }}
     strategy:
       fail-fast: false
       matrix:
         part: ["00", "01", "02", "03", "04", "05"]
     steps:
       - uses: actions/checkout@v7
-
-      # A self-hosted runner keeps the checkout between jobs, and with it the
-      # remote and refs get-diff-action added. Its next fetch of the pull
-      # request's merge ref is then refused once the pull request has moved.
-      - name: Remove what get-diff-action left in an earlier job
-        run: git remote remove get-diff-action 2> /dev/null || true
 
       - uses: technote-space/get-diff-action@v6
         if: github.event_name != 'push' || !github.event.created

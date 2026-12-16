@@ -1,11 +1,11 @@
 ---
 name: Prepare runner
 description: >-
-  Makes a Go job independent of what its machine has installed or kept from
-  earlier jobs. Run it before actions/setup-go. On a self-hosted runner Go's
-  module, build and bin directories move into the job's temp directory. With
-  `libpcap: true` the libpcap headers that cmd/abcidump needs are provided,
-  with root or without.
+  Installs what a Go job needs that a GitHub-hosted image already ships. Run it
+  before actions/setup-go. The self-hosted dash-x64-build VMs carry little
+  beyond the runner, so there it adds a C and C++ toolchain, CMake and GMP for
+  cgo and the BLS library. With `libpcap: true` it adds the libpcap headers
+  that cmd/abcidump needs, on any runner.
 inputs:
   libpcap:
     description: "Provide libpcap headers and library for cgo: true or false"
@@ -14,58 +14,25 @@ inputs:
 runs:
   using: composite
   steps:
-    # A self-hosted runner keeps its home directory between jobs. Go state left
-    # there by one pull request would be used by the next job, so it goes to
-    # the temp directory, which the runner empties for every job; setup-go then
-    # restores and saves it through the Actions cache as on a hosted runner.
-    - name: Keep Go state inside the job
-      if: runner.environment == 'self-hosted'
-      run: |
-        {
-          echo "GOPATH=$RUNNER_TEMP/go"
-          echo "GOCACHE=$RUNNER_TEMP/go-build"
-        } >> "$GITHUB_ENV"
-      shell: bash
-    - name: Provide libpcap
-      if: inputs.libpcap == 'true'
+    - name: Install build dependencies
+      env:
+        SELF_HOSTED: ${{ runner.environment == 'self-hosted' }}
+        LIBPCAP: ${{ inputs.libpcap }}
       run: |
         set -euo pipefail
-        if dpkg -s libpcap-dev > /dev/null 2>&1; then
-          echo "libpcap-dev is installed"
-          exit 0
+        packages=()
+        if [ "$SELF_HOSTED" = true ]; then
+          packages+=(build-essential cmake libgmp-dev)
         fi
-        if sudo -n true 2> /dev/null; then
+        if [ "$LIBPCAP" = true ]; then
+          packages+=(libpcap-dev)
+        fi
+        missing=()
+        for package in "${packages[@]}"; do
+          dpkg -s "$package" > /dev/null 2>&1 || missing+=("$package")
+        done
+        if [ "${#missing[@]}" -gt 0 ]; then
           sudo apt-get update -qq
-          sudo apt-get install -qq --yes libpcap-dev
-          exit 0
+          sudo apt-get install -qq --yes --no-install-recommends "${missing[@]}"
         fi
-        # No root: let apt download the package and what it depends on into the
-        # job's temp directory, from the machine's own sources, and unpack it
-        # there. Only apt's writable directories are moved.
-        work="$RUNNER_TEMP/libpcap"
-        mkdir -p "$work/lists/partial" "$work/cache/archives/partial" "$work/root"
-        apt=(apt-get -o "Dir::State::lists=$work/lists" -o "Dir::Cache=$work/cache"
-          -o Debug::NoLocking=true -o APT::Sandbox::User="")
-        "${apt[@]}" update -qq
-        "${apt[@]}" install -qq --yes --download-only --no-install-recommends libpcap-dev
-        for deb in "$work"/cache/archives/*.deb; do
-          dpkg-deb -x "$deb" "$work/root"
-        done
-        triplet="$(gcc -dumpmachine)"
-        libdir="$work/root/usr/lib/$triplet"
-        # apt does not download a library the machine already has, which
-        # leaves the development symlink to it dangling in the unpacked copy:
-        # point such a link at the machine's library.
-        for link in "$libdir"/*.so; do
-          if [ -L "$link" ] && [ ! -e "$link" ]; then
-            ln -sf "/usr/lib/$triplet/$(basename "$(readlink "$link")")" "$link"
-          fi
-        done
-        test -f "$libdir/libpcap.so"
-        {
-          echo "CGO_CPPFLAGS=${CGO_CPPFLAGS:+$CGO_CPPFLAGS }-I$work/root/usr/include"
-          echo "CGO_LDFLAGS=${CGO_LDFLAGS:+$CGO_LDFLAGS }-L$libdir"
-          echo "LD_LIBRARY_PATH=$libdir${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-        } >> "$GITHUB_ENV"
-        echo "libpcap unpacked in $work/root"
       shell: bash
