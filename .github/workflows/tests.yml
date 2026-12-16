@@ -1,5 +1,10 @@
 ---
 name: Test
+# The review gate identifies the PR and base even when GitHub omits pull_requests.
+run-name: >-
+  ${{ github.event_name == 'pull_request' &&
+      format('{0} PR #{1} into {2}', github.event.action == 'edited' && !github.event.changes.base.ref && 'Edit' || 'Test',
+             github.event.pull_request.number, github.base_ref) || '' }}
 on:
   pull_request:
     types: [opened, reopened, synchronize, ready_for_review, edited]
@@ -8,14 +13,16 @@ on:
       - master
       - dev
 
-# claude-code-review.yml polls the latest Test run for a commit. Even title
-# and body edits need real results on eligible PRs. Run all groups because
-# get-diff-action cannot handle edits or a deleted branch after a rename.
+# get-diff-action does not support edited events. Run all tests on retargets
+# and branch creation/renames, which may refer to a deleted branch.
 env:
   GIT_DIFF: ${{ (github.event.action == 'edited' || (github.event_name == 'push' && github.event.created)) && 'all' || '' }}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  # Title and body edits must not cancel an active test run.
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name }}-${{
+      (github.event.action != 'edited' || github.event.changes.base.ref) && github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -25,6 +32,7 @@ jobs:
     name: ${{ github.workflow }} draft base
     if: >-
       github.event.pull_request.draft &&
+      (github.event.action != 'edited' || github.event.changes.base.ref) &&
       (github.base_ref == 'dev' || github.base_ref == 'master' ||
        (startsWith(github.base_ref, 'v') && endsWith(github.base_ref, '-dev')))
     runs-on: ubuntu-slim
@@ -43,7 +51,7 @@ jobs:
     needs: draft-base
     # Run even if the draft check failed, unless the workflow was cancelled.
     if: >-
-      !cancelled() &&
+      !cancelled() && (github.event.action != 'edited' || github.event.changes.base.ref) &&
       (!github.event.pull_request.draft || needs.draft-base.outputs.protected == 'true' || failure())
     runs-on: ubuntu-26.04
     strategy:

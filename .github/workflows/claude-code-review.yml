@@ -39,45 +39,87 @@ jobs:
           REPO: ${{ github.repository }}
           SHA: ${{ github.event.pull_request.head.sha }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR: ${{ github.event.pull_request.number }}
+        shell: python
         run: |
-          set -euo pipefail
-          start=$SECONDS
-          deadline=$((start + 110 * 60))
-          # tests.yml triggers on every pull_request, so a run must show up
-          # quickly; fail fast if it never does (renamed workflow, trigger drift).
-          appear_deadline=$((start + 15 * 60))
-          while :; do
-            # Tolerate transient API errors; the poll loop retries.
-            if ! run=$(gh run list -R "$REPO" --workflow tests.yml \
-              --commit "$SHA" --branch "$HEAD_REF" --event pull_request \
-              --limit 1 --json databaseId,status,conclusion \
-              --jq '.[0] // empty'); then
-              echo "::warning::gh run list failed; retrying"
-              run=""
-            fi
-            if [ -n "$run" ] && [ "$(jq -r .status <<<"$run")" = completed ]; then
-              conclusion=$(jq -r .conclusion <<<"$run")
-              echo "tests.yml run $(jq -r .databaseId <<<"$run"): $conclusion"
-              if [ "$conclusion" = success ]; then
-                echo "green=true" >>"$GITHUB_OUTPUT"
-              else
-                msg="tests.yml concluded '$conclusion' for $SHA; Claudius review skipped"
-                echo "::warning::$msg"
-                echo "⚠️ $msg" >>"$GITHUB_STEP_SUMMARY"
-                echo "green=false" >>"$GITHUB_OUTPUT"
-              fi
-              exit 0
-            fi
-            if [ -z "$run" ] && [ "$SECONDS" -ge "$appear_deadline" ]; then
-              echo "::error::No tests.yml run found for $SHA after 15 min"
-              exit 1
-            fi
-            if [ "$SECONDS" -ge "$deadline" ]; then
-              echo "::error::Timed out waiting for tests.yml on $SHA"
-              exit 1
-            fi
-            sleep 30
-          done
+          import json
+          import os
+          import re
+          import subprocess
+          import time
+
+          env = os.environ
+          sha = env["SHA"]
+          pr = int(env["PR"])
+          base = env["GITHUB_BASE_REF"]
+          title = f"Test PR #{pr} into {base}"
+
+
+          def api(path, *args):
+              endpoint = f"repos/{env['REPO']}/actions/{path}"
+              return json.loads(subprocess.check_output(["gh", "api", "--method", "GET", endpoint, *args]))
+
+
+          def matches(run):
+              # tests.yml sets a stable run name even for forks, where pull_requests
+              # can be empty. For older runs require an explicit PR and base match.
+              refs = run["pull_requests"]
+              if refs and not any(p["number"] == pr and p["base"]["ref"] == base for p in refs):
+                  return False
+              if re.fullmatch(r"(Test|Edit) PR #[0-9]+ into .+", run["display_title"]):
+                  return run["display_title"] == title
+              return bool(refs)
+
+
+          def latest_result():
+              filters = ["event=pull_request", f"head_sha={sha}", f"branch={env['HEAD_REF']}", "per_page=100"]
+              args = [arg for field in filters for arg in ("-f", field)]
+              pages = api("workflows/tests.yml/runs", "--paginate", "--slurp", *args)
+              runs = [r for page in pages for r in page["workflow_runs"] if matches(r)]
+              for run in sorted(runs, key=lambda r: r["run_number"], reverse=True):
+                  # Wait even before matrix expansion. Never use an older green run
+                  # while a newer one is pending, failed or cancelled.
+                  if run["status"] != "completed":
+                      return "pending"
+                  result = run["conclusion"]
+                  if result == "skipped":
+                      continue
+                  if result != "success":
+                      return result
+                  # A successful draft-base job alone can turn a skipped run green.
+                  # Reruns of failed jobs may contain only part of the matrix.
+                  path = f"runs/{run['id']}/attempts/{run['run_attempt']}/jobs"
+                  jobs = api(path)["jobs"]
+                  matrix = [job["conclusion"] for job in jobs if re.fullmatch(r"tests \([0-9]+\)", job["name"])]
+                  if matrix and all(status == "success" for status in matrix):
+                      return "success"
+                  if not any(job["name"] == "tests" and job["conclusion"] == "skipped" for job in jobs):
+                      return "unverified matrix"
+              return "tests skipped" if runs else "missing"
+
+
+          start = time.monotonic()
+          while True:
+              try:
+                  result = latest_result()
+              except (subprocess.CalledProcessError, json.JSONDecodeError):
+                  print("::warning::Could not query tests.yml, retrying")
+                  result = "missing"
+              if result not in ("pending", "missing"):
+                  print(f"tests.yml for {sha} returned {result}")
+                  with open(env["GITHUB_OUTPUT"], "a") as out:
+                      print("green=true" if result == "success" else "green=false", file=out)
+                  if result != "success":
+                      with open(env["GITHUB_STEP_SUMMARY"], "a") as summary:
+                          print(
+                              f"⚠️ Claudius review skipped for {sha} because tests.yml returned {result}.",
+                              file=summary,
+                          )
+                  break
+              elapsed = time.monotonic() - start
+              if elapsed >= 110 * 60 or (result == "missing" and elapsed >= 15 * 60):
+                  raise SystemExit(f"Timed out waiting for tests.yml on {sha} ({result})")
+              time.sleep(30)
 
   review:
     needs: wait-for-tests
