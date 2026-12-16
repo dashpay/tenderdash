@@ -417,6 +417,27 @@ func (w *restartVoteWAL) SearchForEndHeight(height int64, _ *WALSearchOptions) (
 	return io.NopCloser(bytes.NewReader(w.buf.Bytes())), true, nil
 }
 
+func TestReplayLogsCorruptedHeight(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	var buf bytes.Buffer
+	logger, err := log.NewLogger("error", &buf)
+	require.NoError(t, err)
+	h := newFloodHarness(ctx, t, floodHarnessArgs{logger: logger})
+	sd := h.stateData()
+	sd.state.ConsensusParams.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_1)
+	h.cs.config.WalSkipRoundsToLast = true
+	require.True(t, h.cs.replaySkipsRounds(&sd))
+
+	var wal restartVoteWAL
+	wal.buf.Write(make([]byte, 4)) // checksum without the length or payload
+	h.cs.wal = &wal
+	err = h.cs.catchupReplay(h.runCtx(ctx), sd)
+	require.True(t, IsDataCorruptionError(err))
+	require.Contains(t, buf.String(), "data has been corrupted in last height of consensus WAL")
+	require.Contains(t, buf.String(), fmt.Sprintf(`"height":%d`, sd.Height))
+}
+
 func TestLastRoundReplayKeepsEarlyPeerVote(t *testing.T) {
 	for _, beforeStart := range []bool{false, true} {
 		t.Run(fmt.Sprintf("before round zero=%v", beforeStart), func(t *testing.T) {

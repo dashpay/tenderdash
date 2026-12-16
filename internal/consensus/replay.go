@@ -207,6 +207,12 @@ func (cs *State) catchupReplay(ctx context.Context, stateData StateData) error {
 	if err != nil {
 		return err
 	}
+	reportReplayError := func(err error) error {
+		if IsDataCorruptionError(err) {
+			cs.logger.Error("data has been corrupted in last height of consensus WAL", "err", err, "height", csHeight)
+		}
+		return err
+	}
 	skipRounds := cs.replaySkipsRounds(&stateData)
 	if skipRounds {
 		// Decide before applying any messages. Reopen the reader so even a
@@ -216,7 +222,7 @@ func (cs *State) catchupReplay(ctx context.Context, stateData StateData) error {
 			err = closeErr
 		}
 		if err != nil {
-			return err
+			return reportReplayError(err)
 		}
 		gr, err = open()
 		if err != nil {
@@ -236,12 +242,8 @@ func (cs *State) catchupReplay(ctx context.Context, stateData StateData) error {
 			return err
 		}
 	}
-	err = iter.Err()
-	if err != nil {
-		if IsDataCorruptionError(err) {
-			cs.logger.Error("data has been corrupted in last height of consensus WAL", "err", err, "height", csHeight)
-		}
-		return err
+	if err := iter.Err(); err != nil {
+		return reportReplayError(err)
 	}
 	cs.logger.Info("Replay: Done")
 	return nil
