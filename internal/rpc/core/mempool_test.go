@@ -68,31 +68,19 @@ func TestBroadcastTx_DroppedTxIsAnError(t *testing.T) {
 		{
 			name: "BroadcastTx",
 			call: func(env *Environment, tx types.Tx) (any, error) {
-				res, err := env.BroadcastTx(ctx, &coretypes.RequestBroadcastTx{Tx: tx})
-				if res == nil {
-					return nil, err
-				}
-				return res, err
+				return env.BroadcastTx(ctx, &coretypes.RequestBroadcastTx{Tx: tx})
 			},
 		},
 		{
 			name: "BroadcastTxSync",
 			call: func(env *Environment, tx types.Tx) (any, error) {
-				res, err := env.BroadcastTxSync(ctx, &coretypes.RequestBroadcastTx{Tx: tx})
-				if res == nil {
-					return nil, err
-				}
-				return res, err
+				return env.BroadcastTxSync(ctx, &coretypes.RequestBroadcastTx{Tx: tx})
 			},
 		},
 		{
 			name: "BroadcastTxCommit",
 			call: func(env *Environment, tx types.Tx) (any, error) {
-				res, err := env.BroadcastTxCommit(ctx, &coretypes.RequestBroadcastTx{Tx: tx})
-				if res == nil {
-					return nil, err
-				}
-				return res, err
+				return env.BroadcastTxCommit(ctx, &coretypes.RequestBroadcastTx{Tx: tx})
 			},
 		},
 	}

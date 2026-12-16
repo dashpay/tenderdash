@@ -813,10 +813,8 @@ func (txmp *TxMempool) addNewTransaction(wtx *WrappedTx, checkTxRes *abci.Respon
 
 			// Upgrade to the write lock and re-verify install rules and sender
 			// before evicting any victims.
-			if rlocked {
-				if conflictErr := upgradeToWriteLock(); conflictErr != nil {
-					return conflictErr
-				}
+			if conflictErr := upgradeToWriteLock(); conflictErr != nil {
+				return conflictErr
 			}
 
 			txmp.logger.Debug("evicting lower-priority transactions",

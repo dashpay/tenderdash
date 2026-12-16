@@ -28,8 +28,9 @@ discarded hash in the seen cache.
 mappings):** Pairing this Tenderdash release with `rs-dapi` releases without
 the `-32010` / `-32002` mappings causes `-32010` to surface as gRPC `Internal`
 and `-32002` to surface as `ResourceExhausted` without a `ratelimit-reset`
-header; both cause `rs-dapi-client` to put a healthy node on its retry/ban
-ladder.
+header; both can trigger `rs-dapi-client`'s retry and ban policy (or evict
+the address from rotation when banning is disabled), depending on client
+settings.
 
 ### BREAKING: consensus parameters no longer carry an application version
 

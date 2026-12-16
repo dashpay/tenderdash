@@ -968,20 +968,18 @@ func TestTxMempool_CheckTxPostCheckError(t *testing.T) {
 			_, err := rng.Read(tx)
 			require.NoError(t, err)
 
+			callbackCalled := false
 			callback := func(res *abci.ResponseCheckTx) {
-				expectedErrString := ""
-				if testCase.err != nil {
-					expectedErrString = testCase.err.Error()
-					require.Equal(t, expectedErrString, txmp.postCheck(tx, res).Error())
-				} else {
-					require.Equal(t, nil, txmp.postCheck(tx, res))
-				}
+				callbackCalled = true
+				require.NoError(t, txmp.postCheck(tx, res))
 			}
 			if testCase.err == nil {
 				require.NoError(t, txmp.CheckTx(ctx, tx, callback, TxInfo{SenderID: 0}))
+				require.True(t, callbackCalled)
 			} else {
 				err = txmp.CheckTx(ctx, tx, callback, TxInfo{SenderID: 0})
 				require.EqualError(t, err, "test error")
+				require.False(t, callbackCalled)
 			}
 		})
 	}
