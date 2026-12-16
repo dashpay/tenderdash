@@ -68,8 +68,7 @@ runs:
         key: ${{ steps.bls-revision.outputs.cache_key }}
       if: steps.bls-cache.outputs.cache-hit != 'true'
     - name: Point cgo at the BLS library
-      # For every later step of the job. Flags another step already exported
-      # (the libpcap ones) are kept.
+      # For every later step of the job.
       run: |
         bls="$RUNNER_TEMP/bls-cache"
         {

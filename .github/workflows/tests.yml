@@ -31,6 +31,9 @@ jobs:
     # approval is decided by the repository's approval setting for fork pull
     # request workflows (Settings, Actions, General).
     #
+    # The label must stay on the pool's VMs alone: any runner the repository
+    # can use that carries it would take these jobs too.
+    #
     # GitHub has no fallback between labels: if the pool is down, delete the
     # variable and re-run.
     runs-on: >-

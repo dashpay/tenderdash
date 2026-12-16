@@ -1,10 +1,9 @@
 ---
 name: Prepare runner
 description: >-
-  Installs what a Go job needs that a GitHub-hosted image already ships. Run it
-  before actions/setup-go. The self-hosted dash-x64-build VMs carry little
-  beyond the runner, so there it adds a C and C++ toolchain, CMake and GMP for
-  cgo and the BLS library. With `libpcap: true` it adds the libpcap headers
+  Installs what a Go job needs that a GitHub-hosted image already ships. The
+  self-hosted dash-x64-build VMs carry little beyond the runner, so there it
+  adds a C and C++ toolchain, CMake and GMP for cgo and the BLS library. With `libpcap: true` it adds the libpcap headers
   that cmd/abcidump needs, on any runner.
 inputs:
   libpcap:
@@ -32,7 +31,9 @@ runs:
           dpkg -s "$package" > /dev/null 2>&1 || missing+=("$package")
         done
         if [ "${#missing[@]}" -gt 0 ]; then
-          sudo apt-get update -qq
-          sudo apt-get install -qq --yes --no-install-recommends "${missing[@]}"
+          apt=(sudo DEBIAN_FRONTEND=noninteractive apt-get -qq
+            -o DPkg::Lock::Timeout=300 -o Acquire::Retries=3)
+          "${apt[@]}" update
+          "${apt[@]}" install --yes --no-install-recommends "${missing[@]}"
         fi
       shell: bash
