@@ -158,7 +158,7 @@ func TestTxMempool_CommittedWhileAcceptingCheckTxInFlight(t *testing.T) {
 	requireCommitted(t, err, 1)
 
 	assert.Zero(t, txmp.Size())
-	assert.Nil(t, txmp.GetTxByHash(tx.Key()))
+	assert.Nil(t, heldTx(txmp, tx.Key()))
 }
 
 // Local callers resubmit transactions while blocks commit them; run with -race.

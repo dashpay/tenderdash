@@ -355,17 +355,17 @@ func (txmp *TxMempool) CheckWitness(tx types.Tx, witness []byte) error {
 	return txmp.checkWitness(tx, witness)
 }
 
-// GetTxByHash returns transaction by key from the mempool. If the transaction
-// does not exist, it returns nil.
-func (txmp *TxMempool) GetTxByHash(txHash types.TxKey) types.Tx {
+// GetTxWithWitnessByHash returns a transaction by key from the mempool, and its
+// witness, empty for none. If the transaction does not exist, it returns nil.
+func (txmp *TxMempool) GetTxWithWitnessByHash(txHash types.TxKey) (types.Tx, []byte) {
 	txmp.mtx.RLock()
 	defer txmp.mtx.RUnlock()
 	if elt, ok := txmp.txByKey[txHash]; ok {
 		w := elt.Value.(*WrappedTx)
-		return w.tx
+		return w.tx, w.witness
 	}
 
-	return nil
+	return nil, nil
 }
 
 // RemoveTxByKey removes the transaction with the specified key from the
@@ -517,7 +517,8 @@ func (txmp *TxMempool) TxsWaitChan() <-chan struct{} { return txmp.txs.WaitChan(
 // It will be nil if the mempool is empty.
 func (txmp *TxMempool) TxsFront() *clist.CElement { return txmp.txs.Front() }
 
-// ReapMaxTxs returns up to max transactions from the mempool. The results are
+// ReapMaxTxsWithWitnesses returns up to max transactions from the mempool, and
+// the witness of each, at the same index, empty for none. The results are
 // ordered by nonincreasing priority with ties broken by increasing order of
 // arrival. Reaping transactions does not remove them from the mempool.
 //
@@ -525,16 +526,19 @@ func (txmp *TxMempool) TxsFront() *clist.CElement { return txmp.txs.Front() }
 //
 // The result may have fewer than max elements (possibly zero) if the mempool
 // does not have that many transactions available.
-func (txmp *TxMempool) ReapMaxTxs(max int) types.Txs {
-	var keep []types.Tx //nolint:prealloc
-
+func (txmp *TxMempool) ReapMaxTxsWithWitnesses(max int) (types.Txs, [][]byte) {
+	var (
+		keep      []types.Tx
+		witnesses [][]byte
+	)
 	for _, w := range txmp.allEntriesSorted() {
 		if max >= 0 && len(keep) >= max {
 			break
 		}
 		keep = append(keep, w.tx)
+		witnesses = append(witnesses, w.witness)
 	}
-	return keep
+	return keep, witnesses
 }
 
 // Update removes all the given transactions from the mempool and the cache,
