@@ -196,10 +196,10 @@ func (s *StateData) isValidator(proTxHash types.ProTxHash) bool {
 	return s.state.Validators.HasProTxHash(proTxHash)
 }
 
-// Returns true if the proposal block is complete &&
-// (if POLRound was proposed, we have +2/3 prevotes from there).
+// Returns true if the proposal block is complete, with its valid sidecar if it
+// has one, && (if POLRound was proposed, we have +2/3 prevotes from there).
 func (s *StateData) isProposalComplete() bool {
-	if s.Proposal == nil || s.ProposalBlock == nil {
+	if s.Proposal == nil || s.ProposalBlock == nil || !sidecarReady(&s.RoundState) {
 		return false
 	}
 	// we have the proposal. if there's a POLRound,
@@ -348,12 +348,15 @@ func (s *StateData) updateToState(state sm.State, commit *types.Commit, blockSto
 	s.ProposalReceiveTime = time.Time{}
 	s.ProposalBlock = nil
 	s.ProposalBlockParts = nil
+	s.ProposalWitness = nil
 	s.LockedRound = -1
 	s.LockedBlock = nil
 	s.LockedBlockParts = nil
+	s.LockedWitness = nil
 	s.ValidRound = -1
 	s.ValidBlock = nil
 	s.ValidBlockParts = nil
+	s.ValidWitness = nil
 	s.Commit = nil
 	s.Votes = cstypes.NewHeightVoteSet(state.ChainID, height, validators, cstypes.WithLogger(s.logger))
 	s.CommitRound = -1
@@ -441,8 +444,23 @@ func (s *StateData) updateValidBlock() bool {
 			s.ValidBlockRecvTime = s.ProposalReceiveTime
 		}
 		s.ValidBlockParts = s.ProposalBlockParts
+		s.ValidWitness = s.ProposalWitness
+		if witnessRulesAt(s, s.Height) && s.ValidBlockParts != nil {
+			if reused := reusableBlockWitnessForID(&s.RoundState, blockID); reused != nil {
+				s.ValidWitness = reused
+			}
+		}
 
 		return true
+	}
+
+	if witnessRulesAt(s, s.Height) {
+		s.ValidWitness = refreshSlotWitness(s.ValidBlock, s.ValidWitness, s.ProposalWitness)
+		if s.ValidBlockParts != nil {
+			if reused := reusableBlockWitnessForID(&s.RoundState, blockID); reused != nil {
+				s.ValidWitness = reused
+			}
+		}
 	}
 
 	s.logger.Debug("valid block is already up to date, not updating",
@@ -461,6 +479,12 @@ func (s *StateData) updateLockedBlock() {
 	s.LockedRound = s.Round
 	s.LockedBlock = s.ProposalBlock
 	s.LockedBlockParts = s.ProposalBlockParts
+	s.LockedWitness = s.ProposalWitness
+	if witnessRulesAt(s, s.Height) && s.LockedBlock != nil && s.LockedBlockParts != nil {
+		if reused := reusableBlockWitnessForID(&s.RoundState, s.LockedBlock.BlockID(s.LockedBlockParts)); reused != nil {
+			s.LockedWitness = reused
+		}
+	}
 }
 
 // readyToApplyCommit verifies commit's threshold signature against the commit's
@@ -546,7 +570,7 @@ func (s *StateData) readyToApplyCommit(
 	// A Proposal attests which block the round is collecting, not that it has
 	// arrived, so first check whether the block is held. The caller then checks
 	// every BlockID field against that block before processing it.
-	if s.holdsProposalBlock(commit.BlockID) {
+	if s.holdsProposalBlock(commit.BlockID) && sidecarReady(&s.RoundState) {
 		return true, nil
 	}
 
@@ -571,6 +595,7 @@ func (s *StateData) readyToApplyCommit(
 func (s *StateData) adoptCommit(commit *types.Commit) {
 	s.retargetTo(commit.BlockID, retargetOnParkCommit)
 	s.Commit = commit
+	s.haltOnInvalidCommittedBlock()
 }
 
 func (s *StateData) verifyCommitSignatures(
@@ -627,10 +652,21 @@ func (s *StateData) retargetTo(blockID types.BlockID, reason retargetReason) {
 		// The assembled block goes with the set it was assembled from: a block
 		// outliving its parts reads as held over a set with nothing in it.
 		s.ProposalBlock = nil
+		s.ProposalWitness = nil
+		if witnessRulesAt(s, s.Height) {
+			s.ProposalWitness = reusableBlockWitnessForID(&s.RoundState, blockID)
+		}
 		s.metrics.MarkBlockGossipStarted()
 		s.ProposalBlockParts = types.NewPartSetFromHeader(blockID.PartSetHeader)
 	} else if !s.ProposalBlockHasID(blockID) {
+		// The parts are kept, and the sidecar with them: the block assembled
+		// from these parts has the same witness part set header.
 		s.ProposalBlock = nil
+		if witnessRulesAt(s, s.Height) && (s.ProposalWitness == nil || s.ProposalWitness.Verdict == cstypes.WitnessCollecting) {
+			if reused := reusableBlockWitnessForID(&s.RoundState, blockID); reused != nil {
+				s.ProposalWitness = reused
+			}
+		}
 	}
 }
 
@@ -671,8 +707,19 @@ func (s *StateData) replaceProposalBlockOnLockedBlock(blockID types.BlockID) {
 		return
 	}
 	s.dropStaleProposal(blockID, retargetOnLockedBlock)
+	witness := s.LockedWitness
+	if witnessRulesAt(s, s.Height) && verifiedValidWitness(s.LockedBlock, witness) == nil {
+		if w := verifiedValidWitness(s.LockedBlock, s.ProposalWitness); w != nil && s.ProposalBlockParts != nil && s.ProposalBlockHasID(blockID) {
+			witness = w
+			s.LockedWitness = w
+		} else if w := reusableBlockWitnessForID(&s.RoundState, blockID); w != nil {
+			witness = w
+			s.LockedWitness = w
+		}
+	}
 	s.ProposalBlock = s.LockedBlock
 	s.ProposalBlockParts = s.LockedBlockParts
+	s.ProposalWitness = witness
 	s.logger.Trace("commit is for a locked block; set ProposalBlock=LockedBlock", "block_hash", blockID.Hash)
 }
 
@@ -761,6 +808,9 @@ func (s *StateData) isValidForPrevote() error {
 	}
 	if s.Proposal == nil {
 		return errPrevoteProposalNil
+	}
+	if _, err := blockWitnesses(&s.RoundState); err != nil {
+		return err
 	}
 	if !s.Proposal.Timestamp.Equal(s.ProposalBlock.Header.Time) {
 		return errPrevoteTimestampNotEqual

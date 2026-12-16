@@ -10,12 +10,9 @@ import (
 	"slices"
 	"time"
 
-	"github.com/cosmos/gogoproto/proto"
-
 	cstypes "github.com/dashpay/tenderdash/internal/consensus/types"
 	tmstrings "github.com/dashpay/tenderdash/internal/libs/strings"
 	"github.com/dashpay/tenderdash/libs/log"
-	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	"github.com/dashpay/tenderdash/types"
 )
 
@@ -170,13 +167,7 @@ func (c *AddProposalBlockPartAction) addProposalBlockPart(
 			return added, err
 		}
 
-		var pbb = new(tmproto.Block)
-		err = proto.Unmarshal(bz, pbb)
-		if err != nil {
-			return added, err
-		}
-
-		block, err := types.ReceivedBlockFromProto(pbb)
+		block, err := receivedBlockFromBytes(stateData, bz)
 		if err != nil {
 			return added, err
 		}
@@ -190,13 +181,16 @@ func (c *AddProposalBlockPartAction) addProposalBlockPart(
 		if proposal := stateData.Proposal; proposal != nil {
 			derived := block.BlockID(stateData.ProposalBlockParts)
 			if !bytes.Equal(derived.Hash, proposal.BlockID.Hash) ||
-				!derived.PartSetHeader.Equals(proposal.BlockID.PartSetHeader) {
+				!derived.PartSetHeader.Equals(proposal.BlockID.PartSetHeader) ||
+				!witnessHeadersEqual(proposal.WitnessPartSetHeader, block.WitnessPartSetHeader) {
 				c.logger.Error("proposal block ID does not describe the proposed block; dropping the proposal",
 					"height", stateData.Height,
 					"round", stateData.Round,
 					"proposer_pro_tx_hash", stateData.Validators.Proposer().ProTxHash.ShortString(),
 					"proposal_block_id", proposal.BlockID,
 					"block_id", derived,
+					"proposal_witness_part_set_header", proposal.WitnessPartSetHeader,
+					"block_witness_part_set_header", block.WitnessPartSetHeader,
 					"peer", peerID,
 				)
 				stateData.Proposal = nil
@@ -212,6 +206,8 @@ func (c *AddProposalBlockPartAction) addProposalBlockPart(
 		}
 
 		stateData.ProposalBlock = block
+		stateData.adoptBlockWitness()
+		stateData.haltOnInvalidCommittedBlock()
 		err = stateData.Save()
 		if err != nil {
 			return false, err
@@ -219,7 +215,15 @@ func (c *AddProposalBlockPartAction) addProposalBlockPart(
 
 		// NOTE: it's possible to receive complete proposal blocks for future rounds without having the proposal
 
-		if stateData.Commit != nil {
+		if stateData.Commit != nil && !sidecarReady(&stateData.RoundState) {
+			c.logger.Info("received complete proposal block and commit; waiting for its witness sidecar",
+				"height", stateData.Height,
+				"round", stateData.Round,
+				"hash", stateData.ProposalBlock.Hash(),
+				"witness_part_set_header", stateData.ProposalBlock.WitnessPartSetHeader,
+				"peer", peerID,
+			)
+		} else if stateData.Commit != nil {
 			c.logger.Info("received complete proposal block and commit",
 				"proposal", stateData.ProposalBlock,
 				"commit", stateData.Commit,

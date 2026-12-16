@@ -134,7 +134,7 @@ func (p *invalidProposalDecider) Create(ctx context.Context, height int64, round
 	if block == nil {
 		var err error
 		// Create a new proposal block from state/txs from the mempool.
-		block, blockParts, err = p.createProposalBlock(ctx, round, rs)
+		block, blockParts, _, err = p.createProposalBlock(ctx, round, rs)
 		if err != nil {
 			return err
 		}

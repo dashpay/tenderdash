@@ -3,15 +3,19 @@ name: "Claude review (label: claudius-review)"
 
 "on":
   pull_request:
-    types: [labeled, synchronize]
+    types: [labeled, synchronize, ready_for_review, edited]
 
 concurrency:
-  # One review per PR: a push or adding claudius-review cancels the in-flight
-  # run (which then skips label removal, so the label stays for the newest
-  # run). Other labels get a unique group so they never cancel anything.
+  # One active review per PR. Other labels and title or body edits must
+  # leave any ongoing review alone.
   group: >-
     ${{ github.workflow }}-${{
-      (github.event.action == 'labeled' && github.event.label.name != 'claudius-review')
+      github.event.action == 'ready_for_review' &&
+      (github.base_ref == 'dev' || github.base_ref == 'master' ||
+       (startsWith(github.base_ref, 'v') && endsWith(github.base_ref, '-dev'))) &&
+      format('ready-{0}', github.event.pull_request.number) ||
+      ((github.event.action == 'labeled' && github.event.label.name != 'claudius-review') ||
+       (github.event.action == 'edited' && !github.event.changes.base.ref))
       && github.run_id || github.event.pull_request.number }}
   cancel-in-progress: true
 
@@ -20,11 +24,24 @@ jobs:
   # only let the review run when it concluded successfully. Red/cancelled
   # tests skip the review (no extra failing check); a timeout fails the gate.
   wait-for-tests:
-    # Triggers: adding claudius-review, or a push while the label is on the
-    # PR. Draft status is intentionally ignored.
+    # A labelled draft that skipped tests gets another chance when marked
+    # ready or retargeted. The Test workflow decides whether to run its matrix.
     if: >
       (github.event.action == 'labeled' && github.event.label.name == 'claudius-review') ||
-      (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'claudius-review'))
+      (github.event.action != 'labeled' &&
+       (github.event.action != 'edited' || github.event.changes.base.ref) &&
+       contains(github.event.pull_request.labels.*.name, 'claudius-review'))
+    # A new push or retarget supersedes an active review immediately, even
+    # while its replacement waits for tests. Classify readiness separately
+    # so a protected draft becoming ready never interrupts a review.
+    concurrency:
+      group: >-
+        ${{ github.workflow }}-review-${{
+          (github.event.action == 'ready_for_review' ||
+           (github.event.action == 'labeled' && github.event.label.name != 'claudius-review') ||
+           (github.event.action == 'edited' && !github.event.changes.base.ref)) &&
+          format('run-{0}', github.run_id) || github.event.pull_request.number }}
+      cancel-in-progress: true
     runs-on: ubuntu-26.04
     timeout-minutes: 120
     permissions:
@@ -39,53 +56,118 @@ jobs:
           REPO: ${{ github.repository }}
           SHA: ${{ github.event.pull_request.head.sha }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR: ${{ github.event.pull_request.number }}
+          TEST_EVENT: ${{ github.event.action != 'labeled' && format('{0} {1}', github.event.action, github.event.pull_request.updated_at) || '' }}
+        shell: python
         run: |
-          set -euo pipefail
-          start=$SECONDS
-          deadline=$((start + 110 * 60))
-          # tests.yml triggers on every pull_request, so a run must show up
-          # quickly; fail fast if it never does (renamed workflow, trigger drift).
-          appear_deadline=$((start + 15 * 60))
-          while :; do
-            # Tolerate transient API errors; the poll loop retries.
-            if ! run=$(gh run list -R "$REPO" --workflow tests.yml \
-              --commit "$SHA" --branch "$HEAD_REF" --event pull_request \
-              --limit 1 --json databaseId,status,conclusion \
-              --jq '.[0] // empty'); then
-              echo "::warning::gh run list failed; retrying"
-              run=""
-            fi
-            if [ -n "$run" ] && [ "$(jq -r .status <<<"$run")" = completed ]; then
-              conclusion=$(jq -r .conclusion <<<"$run")
-              echo "tests.yml run $(jq -r .databaseId <<<"$run"): $conclusion"
-              if [ "$conclusion" = success ]; then
-                echo "green=true" >>"$GITHUB_OUTPUT"
-              else
-                msg="tests.yml concluded '$conclusion' for $SHA; Claudius review skipped"
-                echo "::warning::$msg"
-                echo "⚠️ $msg" >>"$GITHUB_STEP_SUMMARY"
-                echo "green=false" >>"$GITHUB_OUTPUT"
-              fi
-              exit 0
-            fi
-            if [ -z "$run" ] && [ "$SECONDS" -ge "$appear_deadline" ]; then
-              echo "::error::No tests.yml run found for $SHA after 15 min"
-              exit 1
-            fi
-            if [ "$SECONDS" -ge "$deadline" ]; then
-              echo "::error::Timed out waiting for tests.yml on $SHA"
-              exit 1
-            fi
-            sleep 30
-          done
+          import json
+          import os
+          import re
+          import subprocess
+          import time
+
+          env = os.environ
+          sha = env["SHA"]
+          pr = int(env["PR"])
+          base = env["GITHUB_BASE_REF"]
+          title = f"Test PR #{pr} into {base}"
+          event = env["TEST_EVENT"]
+          protected = re.fullmatch(r"dev|master|v[0-9]+\.[0-9]+-dev", base)
+
+
+          def api(path, *args):
+              endpoint = f"repos/{env['REPO']}/actions/{path}"
+              return json.loads(subprocess.check_output(["gh", "api", "--method", "GET", endpoint, *args]))
+
+
+          def matches(run):
+              # tests.yml sets a stable run name even for forks, where pull_requests
+              # can be empty. For older runs require an explicit PR and base match.
+              refs = run["pull_requests"]
+              if refs and not any(p["number"] == pr and p["base"]["ref"] == base for p in refs):
+                  return False
+              name = run["display_title"]
+              # Match the triggering PR event, even when the head SHA was tested
+              # earlier. Adding a label may reuse an existing matrix.
+              if event:
+                  return name == f"{title} {event}"
+              if protected and name.startswith(f"{title} ready_for_review "):
+                  return False
+              if re.fullmatch(r"(Test|Edit) PR #[0-9]+ into .+", name):
+                  return name == title or name.startswith(title + " ")
+              return bool(refs)
+
+
+          def latest_result():
+              filters = ["event=pull_request", f"head_sha={sha}", f"branch={env['HEAD_REF']}", "per_page=100"]
+              args = [arg for field in filters for arg in ("-f", field)]
+              pages = api("workflows/tests.yml/runs", "--paginate", "--slurp", *args)
+              runs = [r for page in pages for r in page["workflow_runs"] if matches(r)]
+              for run in sorted(runs, key=lambda r: r["run_number"], reverse=True):
+                  # Wait even before matrix expansion. Never use an older green run
+                  # while a newer one is pending, failed or cancelled.
+                  if run["status"] != "completed":
+                      return "pending"
+                  result = run["conclusion"]
+                  if result == "skipped":
+                      continue
+                  if result != "success":
+                      return result
+                  # A successful draft-base job alone can turn a skipped run green.
+                  # Check this attempt only, including single-job reruns.
+                  path = f"runs/{run['id']}/attempts/{run['run_attempt']}/jobs"
+                  jobs = api(path)["jobs"]
+                  matrix = [job["conclusion"] for job in jobs if re.fullmatch(r"tests \([0-9]+\)", job["name"])]
+                  if matrix and all(status == "success" for status in matrix):
+                      return "success"
+                  if not any(job["name"] == "tests" and job["conclusion"] == "skipped" for job in jobs):
+                      return "unverified matrix"
+              return "tests skipped" if runs else "missing"
+
+
+          if protected and event.startswith("ready_for_review "):
+              # The draft already had CI. Leave any active review alone.
+              raise SystemExit(0)
+
+          start = time.monotonic()
+          seen = False
+          while True:
+              try:
+                  result = latest_result()
+                  seen = seen or result != "missing"
+              except (subprocess.CalledProcessError, json.JSONDecodeError):
+                  print("::warning::Could not query tests.yml, retrying")
+                  result = "API error"
+              if result not in ("pending", "missing", "API error"):
+                  print(f"tests.yml for {sha} returned {result}")
+                  with open(env["GITHUB_OUTPUT"], "a") as out:
+                      print("green=true" if result == "success" else "green=false", file=out)
+                  if result != "success":
+                      with open(env["GITHUB_STEP_SUMMARY"], "a") as summary:
+                          print(
+                              f"⚠️ Claudius review skipped for {sha} because tests.yml returned {result}.",
+                              file=summary,
+                          )
+                  break
+              elapsed = time.monotonic() - start
+              if elapsed >= 110 * 60 or (not seen and elapsed >= 15 * 60):
+                  raise SystemExit(f"Timed out waiting for tests.yml on {sha} ({result})")
+              time.sleep(30)
 
   review:
     needs: wait-for-tests
     if: needs.wait-for-tests.outputs.green == 'true'
     runs-on: ubuntu-26.04
     timeout-minutes: 60
+    # Share the gate's PR group. A late readiness result must never cancel
+    # a newer test gate or displace a queued review.
+    concurrency:
+      group: ${{ github.workflow }}-review-${{ github.event.pull_request.number }}
+      cancel-in-progress: false
+      queue: max
     permissions:
       contents: read
+      pull-requests: read
     env:
       ANTHROPIC_MODEL: ${{ vars.CLAUDE_MODEL || 'opus' }}
       CLAUDE_CODE_OAUTH_TOKEN_LKLIMEK: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_LKLIMEK }}
@@ -104,11 +186,27 @@ jobs:
           permission-issues: write
           permission-pull-requests: write
 
+      - name: Check that the review is still requested
+        id: before
+        if: steps.app-token.outcome == 'success'
+        env: &review-request
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: &check-request |
+          pr=$(gh api "repos/$GITHUB_REPOSITORY/pulls/$PR")
+          current=$(jq -r '.state == "open" and .head.sha == env.SHA and .base.ref == env.GITHUB_BASE_REF
+            and any(.labels[]; .name == "claudius-review")' <<<"$pr")
+          echo "current=$current" >> "$GITHUB_OUTPUT"
+
       - name: Claudius Review
-        if: ${{ env.CLAUDE_CODE_OAUTH_TOKEN_LKLIMEK != '' }}
+        id: claudius
+        if: steps.before.outputs.current == 'true'
         # Includes trusted review detection (#19) and required App tokens (#20).
         uses: lklimek/claudius-review-action@main
         with:
+          # Only consume the label if the reviewed commit is still current.
+          remove_label_on_success: "false"
           claude_code_oauth_token: ${{ env.CLAUDE_CODE_OAUTH_TOKEN_LKLIMEK }}
           github_token: ${{ steps.app-token.outputs.token }}
           memcan_url: ${{ vars.MEMCAN_URL }}
@@ -122,3 +220,18 @@ jobs:
           # that only ever applies the trigger label, so allow-list it by
           # name instead of granting real write access.
           allowed_non_write_users: Claudius-Maginificent
+
+      - name: Recheck the request after review
+        id: after
+        if: steps.claudius.outcome == 'success'
+        env: *review-request
+        run: *check-request
+
+      - name: Remove the completed review request
+        if: steps.after.outputs.current == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh pr edit "$PR" --repo "$GITHUB_REPOSITORY" --remove-label claudius-review ||
+            echo "::warning::Could not remove claudius-review. The next push will retry the review."
