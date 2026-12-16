@@ -374,7 +374,7 @@ type PeerManager struct {
 	evict          map[types.NodeID]bool                    // peers scheduled for eviction (Connected → EvictNext)
 	evicting       map[types.NodeID]bool                    // peers being evicted (EvictNext → Disconnected)
 	connIDs        map[types.NodeID]uint64                  // live connection generation (Ready → Disconnected)
-	rotated        map[types.NodeID]peerRotation            // peers rotated out (RotatePeer → delay elapses)
+	rotated        map[types.NodeID]peerRotation            // rotation history for known peers and outstanding delays
 	// connIDCounter mints a monotonic generation for each connection as it is
 	// readied, so a reconnect under the same NodeID is told apart from the
 	// connection it replaced (see PeerUpdate.ConnID / Envelope.ConnID).
@@ -1777,6 +1777,12 @@ func (s *peerStore) loadPeers() error {
 	return nil
 }
 
+// Has checks membership without copying the peer's addresses.
+func (s *peerStore) Has(id types.NodeID) bool {
+	_, ok := s.peers[id]
+	return ok
+}
+
 // Get fetches a peer. The boolean indicates whether the peer existed or not.
 // The returned peer info is a copy, and can be mutated at will.
 func (s *peerStore) Get(id types.NodeID) (peerInfo, bool) {
@@ -2208,16 +2214,23 @@ const (
 
 // RotatePeer disconnects a connected peer to make room for one not tried yet,
 // without lowering its score. A peer with a reserved slot, persistent or
-// protected, is kept. The peer is neither dialed nor accepted for a delay that
-// doubles with each rotation, up to MaxRetryTime, so that peers never rotated
-// out are tried first and the others again with increasing delays. It reports
-// whether the peer is rotated out.
+// protected, is kept. The peer is neither dialed nor accepted for one minute
+// on its first rotation. The delay doubles up to 16 times. A positive
+// MaxRetryTime caps every delay. RotatePeer reports whether it rotated the peer.
 func (m *PeerManager) RotatePeer(peerID types.NodeID) bool {
 	m.mtx.Lock()
 	defer m.mtx.Unlock()
 	if !m.isConnected(peerID) || m.evict[peerID] || m.evicting[peerID] ||
 		m.options.isPersistent(peerID) || m.protectedPeers[peerID] {
 		return false
+	}
+	// A pruned peer must still wait out its delay. Keep the rotation count
+	// for known peers so their next delay can double.
+	now := time.Now()
+	for id, previous := range m.rotated {
+		if !previous.until.After(now) && !m.store.Has(id) {
+			delete(m.rotated, id)
+		}
 	}
 	rotation := m.rotated[peerID]
 	delay := rotationBaseDelay << min(rotation.count, maxRotationDoublings)

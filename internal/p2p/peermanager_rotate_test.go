@@ -91,3 +91,28 @@ func TestPeerManagerRotationDelayDoubles(t *testing.T) {
 		m.Disconnected(ctx, a.NodeID)
 	}
 }
+
+func TestPeerManagerRotationForgetsOnlyExpiredPrunedPeers(t *testing.T) {
+	ctx := t.Context()
+	m, err := NewPeerManager(ctx, rotationAddress("f").NodeID, dbm.NewMemDB(), PeerManagerOptions{})
+	require.NoError(t, err)
+	known, next := rotationAddress("a"), rotationAddress("b")
+	expired, waiting := rotationAddress("c").NodeID, rotationAddress("d").NodeID
+	_, err = m.Add(known)
+	require.NoError(t, err)
+	connect(ctx, t, m, next)
+
+	m.mtx.Lock()
+	past := peerRotation{count: 1, until: time.Now().Add(-time.Minute)}
+	m.rotated[known.NodeID] = past
+	m.rotated[expired] = past
+	m.rotated[waiting] = peerRotation{count: 1, until: time.Now().Add(time.Minute)}
+	m.mtx.Unlock()
+
+	require.True(t, m.RotatePeer(next.NodeID))
+	require.Error(t, m.Accepted(waiting), "pruning a peer must not shorten its delay")
+	m.mtx.Lock()
+	defer m.mtx.Unlock()
+	require.Equal(t, past, m.rotated[known.NodeID], "keep the history for the next doubling")
+	require.NotContains(t, m.rotated, expired)
+}
