@@ -140,7 +140,7 @@ func (_c *Executor_ApplyBlock_Call) RunAndReturn(run func(ctx context.Context, s
 }
 
 // CreateProposalBlock provides a mock function for the type Executor
-func (_mock *Executor) CreateProposalBlock(ctx context.Context, height int64, round int32, state1 state.State, commit *types.Commit, proposerProTxHash []byte, proposedAppVersion uint64) (*types.Block, state.CurrentRoundState, error) {
+func (_mock *Executor) CreateProposalBlock(ctx context.Context, height int64, round int32, state1 state.State, commit *types.Commit, proposerProTxHash []byte, proposedAppVersion uint64) (*types.Block, *types.PartSet, state.CurrentRoundState, error) {
 	ret := _mock.Called(ctx, height, round, state1, commit, proposerProTxHash, proposedAppVersion)
 
 	if len(ret) == 0 {
@@ -148,9 +148,10 @@ func (_mock *Executor) CreateProposalBlock(ctx context.Context, height int64, ro
 	}
 
 	var r0 *types.Block
-	var r1 state.CurrentRoundState
-	var r2 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, int32, state.State, *types.Commit, []byte, uint64) (*types.Block, state.CurrentRoundState, error)); ok {
+	var r1 *types.PartSet
+	var r2 state.CurrentRoundState
+	var r3 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, int32, state.State, *types.Commit, []byte, uint64) (*types.Block, *types.PartSet, state.CurrentRoundState, error)); ok {
 		return returnFunc(ctx, height, round, state1, commit, proposerProTxHash, proposedAppVersion)
 	}
 	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, int32, state.State, *types.Commit, []byte, uint64) *types.Block); ok {
@@ -160,17 +161,24 @@ func (_mock *Executor) CreateProposalBlock(ctx context.Context, height int64, ro
 			r0 = ret.Get(0).(*types.Block)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, int64, int32, state.State, *types.Commit, []byte, uint64) state.CurrentRoundState); ok {
+	if returnFunc, ok := ret.Get(1).(func(context.Context, int64, int32, state.State, *types.Commit, []byte, uint64) *types.PartSet); ok {
 		r1 = returnFunc(ctx, height, round, state1, commit, proposerProTxHash, proposedAppVersion)
 	} else {
-		r1 = ret.Get(1).(state.CurrentRoundState)
+		if ret.Get(1) != nil {
+			r1 = ret.Get(1).(*types.PartSet)
+		}
 	}
-	if returnFunc, ok := ret.Get(2).(func(context.Context, int64, int32, state.State, *types.Commit, []byte, uint64) error); ok {
+	if returnFunc, ok := ret.Get(2).(func(context.Context, int64, int32, state.State, *types.Commit, []byte, uint64) state.CurrentRoundState); ok {
 		r2 = returnFunc(ctx, height, round, state1, commit, proposerProTxHash, proposedAppVersion)
 	} else {
-		r2 = ret.Error(2)
+		r2 = ret.Get(2).(state.CurrentRoundState)
 	}
-	return r0, r1, r2
+	if returnFunc, ok := ret.Get(3).(func(context.Context, int64, int32, state.State, *types.Commit, []byte, uint64) error); ok {
+		r3 = returnFunc(ctx, height, round, state1, commit, proposerProTxHash, proposedAppVersion)
+	} else {
+		r3 = ret.Error(3)
+	}
+	return r0, r1, r2, r3
 }
 
 // Executor_CreateProposalBlock_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'CreateProposalBlock'
@@ -233,12 +241,12 @@ func (_c *Executor_CreateProposalBlock_Call) Run(run func(ctx context.Context, h
 	return _c
 }
 
-func (_c *Executor_CreateProposalBlock_Call) Return(block *types.Block, currentRoundState state.CurrentRoundState, err error) *Executor_CreateProposalBlock_Call {
-	_c.Call.Return(block, currentRoundState, err)
+func (_c *Executor_CreateProposalBlock_Call) Return(block *types.Block, partSet *types.PartSet, currentRoundState state.CurrentRoundState, err error) *Executor_CreateProposalBlock_Call {
+	_c.Call.Return(block, partSet, currentRoundState, err)
 	return _c
 }
 
-func (_c *Executor_CreateProposalBlock_Call) RunAndReturn(run func(ctx context.Context, height int64, round int32, state1 state.State, commit *types.Commit, proposerProTxHash []byte, proposedAppVersion uint64) (*types.Block, state.CurrentRoundState, error)) *Executor_CreateProposalBlock_Call {
+func (_c *Executor_CreateProposalBlock_Call) RunAndReturn(run func(ctx context.Context, height int64, round int32, state1 state.State, commit *types.Commit, proposerProTxHash []byte, proposedAppVersion uint64) (*types.Block, *types.PartSet, state.CurrentRoundState, error)) *Executor_CreateProposalBlock_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -394,8 +402,8 @@ func (_c *Executor_FinalizeBlock_Call) RunAndReturn(run func(ctx context.Context
 }
 
 // ProcessProposal provides a mock function for the type Executor
-func (_mock *Executor) ProcessProposal(ctx context.Context, block *types.Block, round int32, state1 state.State, verify bool, lastCommit types.VerifiedCommit) (state.CurrentRoundState, error) {
-	ret := _mock.Called(ctx, block, round, state1, verify, lastCommit)
+func (_mock *Executor) ProcessProposal(ctx context.Context, block *types.Block, witnesses state.BlockWitnesses, round int32, state1 state.State, verify bool, lastCommit types.VerifiedCommit) (state.CurrentRoundState, error) {
+	ret := _mock.Called(ctx, block, witnesses, round, state1, verify, lastCommit)
 
 	if len(ret) == 0 {
 		panic("no return value specified for ProcessProposal")
@@ -403,16 +411,16 @@ func (_mock *Executor) ProcessProposal(ctx context.Context, block *types.Block, 
 
 	var r0 state.CurrentRoundState
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, *types.Block, int32, state.State, bool, types.VerifiedCommit) (state.CurrentRoundState, error)); ok {
-		return returnFunc(ctx, block, round, state1, verify, lastCommit)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, *types.Block, state.BlockWitnesses, int32, state.State, bool, types.VerifiedCommit) (state.CurrentRoundState, error)); ok {
+		return returnFunc(ctx, block, witnesses, round, state1, verify, lastCommit)
 	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, *types.Block, int32, state.State, bool, types.VerifiedCommit) state.CurrentRoundState); ok {
-		r0 = returnFunc(ctx, block, round, state1, verify, lastCommit)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, *types.Block, state.BlockWitnesses, int32, state.State, bool, types.VerifiedCommit) state.CurrentRoundState); ok {
+		r0 = returnFunc(ctx, block, witnesses, round, state1, verify, lastCommit)
 	} else {
 		r0 = ret.Get(0).(state.CurrentRoundState)
 	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, *types.Block, int32, state.State, bool, types.VerifiedCommit) error); ok {
-		r1 = returnFunc(ctx, block, round, state1, verify, lastCommit)
+	if returnFunc, ok := ret.Get(1).(func(context.Context, *types.Block, state.BlockWitnesses, int32, state.State, bool, types.VerifiedCommit) error); ok {
+		r1 = returnFunc(ctx, block, witnesses, round, state1, verify, lastCommit)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -427,15 +435,16 @@ type Executor_ProcessProposal_Call struct {
 // ProcessProposal is a helper method to define mock.On call
 //   - ctx context.Context
 //   - block *types.Block
+//   - witnesses state.BlockWitnesses
 //   - round int32
 //   - state1 state.State
 //   - verify bool
 //   - lastCommit types.VerifiedCommit
-func (_e *Executor_Expecter) ProcessProposal(ctx any, block any, round any, state1 any, verify any, lastCommit any) *Executor_ProcessProposal_Call {
-	return &Executor_ProcessProposal_Call{Call: _e.mock.On("ProcessProposal", ctx, block, round, state1, verify, lastCommit)}
+func (_e *Executor_Expecter) ProcessProposal(ctx any, block any, witnesses any, round any, state1 any, verify any, lastCommit any) *Executor_ProcessProposal_Call {
+	return &Executor_ProcessProposal_Call{Call: _e.mock.On("ProcessProposal", ctx, block, witnesses, round, state1, verify, lastCommit)}
 }
 
-func (_c *Executor_ProcessProposal_Call) Run(run func(ctx context.Context, block *types.Block, round int32, state1 state.State, verify bool, lastCommit types.VerifiedCommit)) *Executor_ProcessProposal_Call {
+func (_c *Executor_ProcessProposal_Call) Run(run func(ctx context.Context, block *types.Block, witnesses state.BlockWitnesses, round int32, state1 state.State, verify bool, lastCommit types.VerifiedCommit)) *Executor_ProcessProposal_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -445,21 +454,25 @@ func (_c *Executor_ProcessProposal_Call) Run(run func(ctx context.Context, block
 		if args[1] != nil {
 			arg1 = args[1].(*types.Block)
 		}
-		var arg2 int32
+		var arg2 state.BlockWitnesses
 		if args[2] != nil {
-			arg2 = args[2].(int32)
+			arg2 = args[2].(state.BlockWitnesses)
 		}
-		var arg3 state.State
+		var arg3 int32
 		if args[3] != nil {
-			arg3 = args[3].(state.State)
+			arg3 = args[3].(int32)
 		}
-		var arg4 bool
+		var arg4 state.State
 		if args[4] != nil {
-			arg4 = args[4].(bool)
+			arg4 = args[4].(state.State)
 		}
-		var arg5 types.VerifiedCommit
+		var arg5 bool
 		if args[5] != nil {
-			arg5 = args[5].(types.VerifiedCommit)
+			arg5 = args[5].(bool)
+		}
+		var arg6 types.VerifiedCommit
+		if args[6] != nil {
+			arg6 = args[6].(types.VerifiedCommit)
 		}
 		run(
 			arg0,
@@ -468,6 +481,7 @@ func (_c *Executor_ProcessProposal_Call) Run(run func(ctx context.Context, block
 			arg3,
 			arg4,
 			arg5,
+			arg6,
 		)
 	})
 	return _c
@@ -478,7 +492,7 @@ func (_c *Executor_ProcessProposal_Call) Return(currentRoundState state.CurrentR
 	return _c
 }
 
-func (_c *Executor_ProcessProposal_Call) RunAndReturn(run func(ctx context.Context, block *types.Block, round int32, state1 state.State, verify bool, lastCommit types.VerifiedCommit) (state.CurrentRoundState, error)) *Executor_ProcessProposal_Call {
+func (_c *Executor_ProcessProposal_Call) RunAndReturn(run func(ctx context.Context, block *types.Block, witnesses state.BlockWitnesses, round int32, state1 state.State, verify bool, lastCommit types.VerifiedCommit) (state.CurrentRoundState, error)) *Executor_ProcessProposal_Call {
 	_c.Call.Return(run)
 	return _c
 }

@@ -178,7 +178,7 @@ func TestRollbackRestoresLastCommittedAppVersion(t *testing.T) {
 	require.NoError(t, eventBus.Start(ctx))
 
 	pool := new(mpmocks.Mempool)
-	pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(types.Txs(nil)).Once()
+	pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything, mock.Anything).Return(types.Txs(nil), types.WitnessData(nil)).Once()
 
 	var capturedReq *abci.RequestPrepareProposal
 	app.On("PrepareProposal", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
@@ -203,7 +203,7 @@ func TestRollbackRestoresLastCommittedAppVersion(t *testing.T) {
 		eventBus,
 	)
 	proposer := rolledBack.GetProposerFromState(nextHeight, 0)
-	_, _, err = blockExec.CreateProposalBlock(
+	_, _, _, err = blockExec.CreateProposalBlock(
 		ctx, nextHeight, 0, rolledBack, types.NewCommit(height, 0, blockID100, nil, nil), proposer.ProTxHash, appVer101,
 	)
 	require.NoError(t, err)

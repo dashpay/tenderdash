@@ -1971,7 +1971,7 @@ func TestStateProviderRestoresLastCommittedAppVersion(t *testing.T) {
 		require.NoError(t, eventBus.Start(ctx))
 
 		pool := new(mpmocks.Mempool)
-		pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything).Return(types.Txs(nil)).Once()
+		pool.On("ReapMaxBytesMaxGas", mock.Anything, mock.Anything, mock.Anything).Return(types.Txs(nil), types.WitnessData(nil)).Once()
 
 		var capturedReq *abci.RequestPrepareProposal
 		app.On("PrepareProposal", mock.Anything, mock.Anything).Run(func(args mock.Arguments) {
@@ -1997,7 +1997,7 @@ func TestStateProviderRestoresLastCommittedAppVersion(t *testing.T) {
 		)
 		nextHeight := int64(snapshotHeight + 1)
 		proposer := loaded.GetProposerFromState(nextHeight, 0)
-		_, _, err = blockExec.CreateProposalBlock(ctx, nextHeight, 0, loaded, commit, proposer.ProTxHash, proposedAppVer)
+		_, _, _, err = blockExec.CreateProposalBlock(ctx, nextHeight, 0, loaded, commit, proposer.ProTxHash, proposedAppVer)
 		require.NoError(t, err)
 		require.NotNil(t, capturedReq)
 		require.NotNil(t, capturedReq.Version)

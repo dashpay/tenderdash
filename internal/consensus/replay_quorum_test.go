@@ -144,7 +144,7 @@ func TestReplayAfterQuorumMetadataChange(t *testing.T) {
 
 	commitBlock := func(height int64, lastCommit *types.Commit) (*types.Block, *types.Commit) {
 		t.Helper()
-		block, roundState, err := replayer.blockExec.CreateProposalBlock(
+		block, _, roundState, err := replayer.blockExec.CreateProposalBlock(
 			ctx, height, 0, curState, lastCommit, curState.Validators.Proposer().ProTxHash, 1)
 		require.NoError(t, err)
 		parts, err := block.MakePartSet(types.BlockPartSizeBytes)

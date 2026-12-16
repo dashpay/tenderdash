@@ -370,8 +370,8 @@ func TestFinalizeBlock(t *testing.T) {
 	mp.On("Lock").Return()
 	mp.On("Unlock").Return()
 	mp.On("FlushAppConn", testifymock.Anything).Return(nil)
-	mp.On("ReapMaxBytesMaxGas", testifymock.Anything, testifymock.Anything).
-		Return(types.Txs{})
+	mp.On("ReapMaxBytesMaxGas", testifymock.Anything, testifymock.Anything, testifymock.Anything).
+		Return(types.Txs{}, types.WitnessData(nil))
 	mp.On("Update",
 		testifymock.Anything,
 		testifymock.Anything,
@@ -426,7 +426,7 @@ func TestFinalizeBlock(t *testing.T) {
 	require.NoError(t, err)
 	block.NextValidatorsHash = newVals.Hash()
 	const round = int32(0)
-	candidateState, err := blockExec.ProcessProposal(ctx, block, round, state, true, types.VerifiedCommit{})
+	candidateState, err := blockExec.ProcessProposal(ctx, block, sm.BlockWitnesses{}, round, state, true, types.VerifiedCommit{})
 	require.NoError(t, err)
 
 	state, _, err = blockExec.FinalizeBlock(ctx, state, candidateState, blockID, block, new(types.Commit), types.VerifiedCommit{})
@@ -623,7 +623,7 @@ func makeState(nVals int, height int64) (sm.State, dbm.DB) {
 }
 
 func makeBlock(ctx context.Context, t *testing.T, blockExec *sm.BlockExecutor, state sm.State, _height int64, commit *types.Commit) *types.Block {
-	block, crs, err := blockExec.CreateProposalBlock(ctx, 1, 0, state, commit, state.Validators.Proposer().ProTxHash, 1)
+	block, _, crs, err := blockExec.CreateProposalBlock(ctx, 1, 0, state, commit, state.Validators.Proposer().ProTxHash, 1)
 	require.NoError(t, err)
 
 	err = crs.UpdateBlock(block)

@@ -40,3 +40,21 @@ func TestParser(t *testing.T) {
 		})
 	}
 }
+
+// The dump shows the witness fields of a request.
+func TestParserShowsWitnesses(t *testing.T) {
+	req := types.ToRequestProcessProposal(&types.RequestProcessProposal{
+		Txs:              [][]byte{[]byte("tx")},
+		Witnesses:        [][]byte{[]byte("witness")},
+		WitnessesOmitted: true,
+	})
+	in := &bytes.Buffer{}
+	require.NoError(t, types.WriteMessage(req, in))
+	parser := NewParser(in)
+	out := &bytes.Buffer{}
+	parser.Out = out
+	require.NoError(t, parser.Parse("tendermint.abci.Request"))
+	require.Contains(t, out.String(), `"witnesses": [`)
+	require.Contains(t, out.String(), `"d2l0bmVzcw=="`)
+	require.Contains(t, out.String(), `"witnessesOmitted": true`)
+}

@@ -8,9 +8,11 @@ import (
 	"github.com/dashpay/tenderdash/internal/libs/protoio"
 )
 
-const (
-	maxMsgSize = 104857600 // 100MB
-)
+// MaxMessageSize is the largest ABCI message, its length prefix excluded, that
+// either end of a connection receives, on every transport. It carries a
+// request for a block of Block.MaxBytes with a sidecar of
+// Block.MaxWitnessBytes at the largest values the parameters allow.
+const MaxMessageSize = 104857600 // 100MB
 
 // WriteMessage writes a varint length-delimited protobuf message.
 func WriteMessage(msg proto.Message, w io.Writer) error {
@@ -21,7 +23,7 @@ func WriteMessage(msg proto.Message, w io.Writer) error {
 
 // ReadMessage reads a varint length-delimited protobuf message.
 func ReadMessage(r io.Reader, msg proto.Message) error {
-	_, err := protoio.NewDelimitedReader(r, maxMsgSize).ReadMsg(msg)
+	_, err := protoio.NewDelimitedReader(r, MaxMessageSize).ReadMsg(msg)
 	return err
 }
 
