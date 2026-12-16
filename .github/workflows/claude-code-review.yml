@@ -3,15 +3,15 @@ name: "Claude review (label: claudius-review)"
 
 "on":
   pull_request:
-    types: [labeled, synchronize]
+    types: [labeled, synchronize, ready_for_review, edited]
 
 concurrency:
-  # One review per PR: a push or adding claudius-review cancels the in-flight
-  # run (which then skips label removal, so the label stays for the newest
-  # run). Other labels get a unique group so they never cancel anything.
+  # One active review per PR. Other labels and title or body edits must
+  # leave any ongoing review alone.
   group: >-
     ${{ github.workflow }}-${{
-      (github.event.action == 'labeled' && github.event.label.name != 'claudius-review')
+      ((github.event.action == 'labeled' && github.event.label.name != 'claudius-review') ||
+       (github.event.action == 'edited' && !github.event.changes.base.ref))
       && github.run_id || github.event.pull_request.number }}
   cancel-in-progress: true
 
@@ -20,11 +20,13 @@ jobs:
   # only let the review run when it concluded successfully. Red/cancelled
   # tests skip the review (no extra failing check); a timeout fails the gate.
   wait-for-tests:
-    # Triggers: adding claudius-review, or a push while the label is on the
-    # PR. Draft status is intentionally ignored.
+    # A labelled draft that skipped tests gets another chance when marked
+    # ready or retargeted. The Test workflow decides whether to run its matrix.
     if: >
       (github.event.action == 'labeled' && github.event.label.name == 'claudius-review') ||
-      (github.event.action == 'synchronize' && contains(github.event.pull_request.labels.*.name, 'claudius-review'))
+      (github.event.action != 'labeled' &&
+       (github.event.action != 'edited' || github.event.changes.base.ref) &&
+       contains(github.event.pull_request.labels.*.name, 'claudius-review'))
     runs-on: ubuntu-26.04
     timeout-minutes: 120
     permissions:
@@ -40,6 +42,8 @@ jobs:
           SHA: ${{ github.event.pull_request.head.sha }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           PR: ${{ github.event.pull_request.number }}
+          # Only adding a label may reuse a run from before the event.
+          TESTS_SINCE: ${{ github.event.action != 'labeled' && github.event.pull_request.updated_at || '' }}
         shell: python
         run: |
           import json
@@ -61,6 +65,10 @@ jobs:
 
 
           def matches(run):
+              # Both timestamps are UTC ISO 8601. The new Test run may not
+              # be visible yet even when the same commit passed earlier.
+              if run["created_at"] < env["TESTS_SINCE"]:
+                  return False
               # tests.yml sets a stable run name even for forks, where pull_requests
               # can be empty. For older runs require an explicit PR and base match.
               refs = run["pull_requests"]
@@ -87,7 +95,7 @@ jobs:
                   if result != "success":
                       return result
                   # A successful draft-base job alone can turn a skipped run green.
-                  # Reruns of failed jobs may contain only part of the matrix.
+                  # Check this attempt only, including single-job reruns.
                   path = f"runs/{run['id']}/attempts/{run['run_attempt']}/jobs"
                   jobs = api(path)["jobs"]
                   matrix = [job["conclusion"] for job in jobs if re.fullmatch(r"tests \([0-9]+\)", job["name"])]
@@ -104,8 +112,8 @@ jobs:
                   result = latest_result()
               except (subprocess.CalledProcessError, json.JSONDecodeError):
                   print("::warning::Could not query tests.yml, retrying")
-                  result = "missing"
-              if result not in ("pending", "missing"):
+                  result = "API error"
+              if result not in ("pending", "missing", "API error"):
                   print(f"tests.yml for {sha} returned {result}")
                   with open(env["GITHUB_OUTPUT"], "a") as out:
                       print("green=true" if result == "success" else "green=false", file=out)
