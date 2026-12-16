@@ -362,9 +362,8 @@ func TestBlockWitnessPartSetHeaderEncoding(t *testing.T) {
 }
 
 // BlockFromProto keeps the witness part set header, a zero one included, so
-// stored blocks round-trip. ReceivedBlockFromProto skips it: a block received
-// from a peer is seen as earlier releases see it, so the field reaches neither
-// validation nor the application in RequestFinalizeBlock.
+// stored blocks round-trip. ReceivedBlockFromProto skips it to reproduce the
+// legacy block encoding and hash.
 func TestBlockWitnessPartSetHeaderDecoding(t *testing.T) {
 	legacyPB, err := legacyVectorBlock().ToProto()
 	require.NoError(t, err)
