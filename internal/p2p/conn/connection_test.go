@@ -1117,8 +1117,12 @@ func TestRecvAssemblyTimeoutReleasesBudget(t *testing.T) {
 func TestRecvPacketMsgBudgetEnforced(t *testing.T) {
 	budget := NewRecvBudget(100)
 	ch := newRecvBudgetChannel(budget)
+	var logs bytes.Buffer
+	logger, err := log.NewLogger(log.LogLevelDebug, &logs)
+	require.NoError(t, err)
+	ch.logger = logger
 
-	_, err := ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: make([]byte, 60)})
+	_, err = ch.recvPacketMsg(tmp2p.PacketMsg{ChannelID: 0x01, Data: make([]byte, 60)})
 	require.NoError(t, err)
 	// The budget accounts the backing-array capacity actually held, not the
 	// fragment length.
@@ -1139,6 +1143,7 @@ func TestRecvPacketMsgBudgetEnforced(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, msg)
 	require.Empty(t, msg)
+	require.Equal(t, 1, bytes.Count(logs.Bytes(), []byte("receive budget")))
 }
 
 func TestRecvDiscardCountsWholeMessage(t *testing.T) {
@@ -1153,33 +1158,41 @@ func TestRecvDiscardCountsWholeMessage(t *testing.T) {
 	require.ErrorContains(t, err, "exceeds available capacity")
 }
 
-func TestRecvDiscardKeepsOriginalDeadline(t *testing.T) {
-	budget := NewRecvBudget(5)
-	ch := newRecvBudgetChannel(budget)
-	ch.recvOwnOK = true
-	mc := ch.conn
-	mc.recvAllowance = 2
-	mc.channels = []*channel{ch}
-	mc.assemblyTimer = time.NewTimer(time.Hour)
-	defer mc.assemblyTimer.Stop()
+func TestRecvDiscardDeadlineOnGrowth(t *testing.T) {
+	for _, allowance := range []int64{2, 5} {
+		budget := NewRecvBudget(5)
+		ch := newRecvBudgetChannel(budget)
+		ch.recvOwnOK = true
+		mc := ch.conn
+		mc.recvAllowance = allowance
+		mc.channels = []*channel{ch}
+		mc.assemblyTimer = time.NewTimer(time.Hour)
+		defer mc.assemblyTimer.Stop()
 
-	start := time.Now()
-	_, err := ch.recvPacketMsg(tmp2p.PacketMsg{Data: []byte("first")})
-	require.NoError(t, err)
-	mc.updateAssemblyDeadline(ch, false, start)
-	deadline := mc.assemblyDeadline
-	require.False(t, deadline.IsZero())
-	require.Equal(t, int64(3), budget.Used())
+		start := time.Now()
+		growth := start.Add(time.Second)
+		_, err := ch.recvPacketMsg(tmp2p.PacketMsg{Data: []byte("first")})
+		require.NoError(t, err)
+		mc.updateAssemblyDeadline(ch, false, start)
+		require.Equal(t, 5-allowance, budget.Used())
+		if allowance == 5 {
+			// The prefix fits in the connection allowance. Only growth needs shared memory.
+			require.True(t, mc.assemblyDeadline.IsZero())
+			start = growth
+		} else {
+			require.False(t, mc.assemblyDeadline.IsZero())
+		}
 
-	_, err = ch.recvPacketMsg(tmp2p.PacketMsg{Data: []byte("more")})
-	require.NoError(t, err)
-	mc.updateAssemblyDeadline(ch, false, start.Add(time.Second))
-	require.Equal(t, deadline, mc.assemblyDeadline)
-	require.Zero(t, budget.Used())
-	require.Equal(t, int64(2), mc.recvAllowance)
-	mc.releaseRecvBudget()
-	require.Zero(t, budget.Used())
-	require.Equal(t, int64(2), mc.recvAllowance)
+		_, err = ch.recvPacketMsg(tmp2p.PacketMsg{Data: []byte("more")})
+		require.NoError(t, err)
+		mc.updateAssemblyDeadline(ch, false, growth)
+		require.Equal(t, start.Add(mc.config.assemblyTimeout(ch.desc.RecvMessageCapacity)), mc.assemblyDeadline)
+		require.Zero(t, budget.Used())
+		require.Equal(t, allowance, mc.recvAllowance)
+		mc.releaseRecvBudget()
+		require.Zero(t, budget.Used())
+		require.Equal(t, allowance, mc.recvAllowance)
+	}
 }
 
 func TestRecvPacketMsgBudgetHeldUntilHandoff(t *testing.T) {
@@ -1388,6 +1401,8 @@ func TestRecvBudgetBoundsLiveConnections(t *testing.T) {
 	writePacketMsg(t, clientB, make([]byte, frag), false)
 	writeChannelPacketMsg(t, clientB, 2, []byte("vote"), true)
 	require.Equal(t, []byte("vote"), awaitReceived(t, got, errB))
+	// Each delivery synchronizes the deadline read before the next write.
+	require.False(t, serverB.assemblyDeadline.IsZero())
 	require.Equal(t, int64(frag), budget.Used())
 
 	// A completes: the entire reservation is returned to the budget.
@@ -1398,7 +1413,7 @@ func TestRecvBudgetBoundsLiveConnections(t *testing.T) {
 	writePacketMsg(t, clientB, []byte("tail"), true)
 	writePacketMsg(t, clientB, []byte("next"), true)
 	require.Equal(t, []byte("next"), awaitReceived(t, got, errB))
-	require.False(t, serverB.assemblyTimer.Stop(), "discarded EOF left a deadline active")
+	require.True(t, serverB.assemblyDeadline.IsZero(), "discarded EOF left a deadline active")
 }
 
 // TestRecvBudgetReleasedOnConnectionTeardown asserts that a connection torn down
@@ -1548,7 +1563,7 @@ func TestRecvConnAllowanceOnlyForSmallChannels(t *testing.T) {
 	writePacketMsg(t, client, make([]byte, frag), true)
 	writePacketMsg(t, client, nil, true)
 	require.Empty(t, awaitReceived(t, got, errCh))
-	require.False(t, server.assemblyTimer.Stop())
+	require.True(t, server.assemblyDeadline.IsZero())
 	require.Equal(t, int64(frag), budget.Used())
 }
 

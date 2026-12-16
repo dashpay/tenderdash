@@ -846,6 +846,8 @@ func (ch *channel) recvPacketMsg(packet tmp2p.PacketMsg) ([]byte, error) {
 			if !packet.EOF {
 				ch.discarded = received
 			}
+			ch.logger.Debug("Dropped message due to insufficient receive budget",
+				"channel", ch.desc.ID, "received", received, "requested_capacity", newCap)
 			return nil, nil
 		}
 		grown := make([]byte, len(ch.recving), newCap)
