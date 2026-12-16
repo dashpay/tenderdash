@@ -148,6 +148,46 @@ func uvarintSize(v uint64) int {
 	return n
 }
 
+// ValidateWitnesses checks one witness entry per transaction and reports
+// whether a sidecar is needed. Empty entries count toward its encoded size
+// only when at least one transaction has a witness.
+func ValidateWitnesses(txs Txs, witnesses WitnessData, params ConsensusParams) (bool, error) {
+	return validateWitnesses(txs, witnesses, params.Version.SegregatedWitnessEnabled(), params.Block.MaxWitnessBytes)
+}
+
+func validateWitnesses(txs Txs, witnesses WitnessData, enabled bool, maxWitnessBytes int64) (bool, error) {
+	if len(witnesses) != len(txs) {
+		return false, fmt.Errorf("%d witnesses for %d transactions", len(witnesses), len(txs))
+	}
+	var size int64
+	hasWitness := false
+	for i, tx := range txs {
+		witness := witnesses[i]
+		if !enabled {
+			// Before activation the envelope marker has no meaning.
+			if len(witness) != 0 {
+				return false, fmt.Errorf("transaction %d: %w", i, ErrWitnessesForbidden)
+			}
+			continue
+		}
+		if err := ValidateWitnessPair(tx, witness); err != nil {
+			return false, fmt.Errorf("transaction %d: %w", i, err)
+		}
+		hasWitness = hasWitness || len(witness) > 0
+		size += WitnessEntrySize(witness)
+	}
+	if !hasWitness {
+		return false, nil
+	}
+	if maxWitnessBytes <= 0 {
+		return false, ErrWitnessesForbidden
+	}
+	if size > maxWitnessBytes {
+		return false, ErrWitnessTooLarge{Max: maxWitnessBytes, Actual: size}
+	}
+	return true, nil
+}
+
 // ValidateWitnessData checks a committed sidecar of the block with txs: it is at
 // most maxWitnessBytes long, canonical, has one entry per transaction, at least
 // one of them not empty, and every transaction forms a well-formed pair with the
@@ -160,15 +200,10 @@ func ValidateWitnessData(txs Txs, sidecar []byte, maxWitnessBytes int64) (Witnes
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidSidecar, err)
 	}
-	if len(wd) != len(txs) {
-		return nil, fmt.Errorf("%w: %d witnesses for %d transactions", ErrInvalidSidecar, len(wd), len(txs))
-	}
-	hasWitness := false
-	for i, tx := range txs {
-		if err := ValidateWitnessPair(tx, wd[i]); err != nil {
-			return nil, fmt.Errorf("%w: transaction %d: %w", ErrInvalidSidecar, i, err)
-		}
-		hasWitness = hasWitness || len(wd[i]) > 0
+	// A committed sidecar always uses the segregated witness rules.
+	hasWitness, err := validateWitnesses(txs, wd, true, maxWitnessBytes)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrInvalidSidecar, err)
 	}
 	if !hasWitness {
 		return nil, fmt.Errorf("%w: no witness", ErrInvalidSidecar)
