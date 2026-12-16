@@ -39,7 +39,12 @@ def exists(repo, ref):
     )
 
 
-def release_plan(repo, mode, source, baseline):
+def release_plan(repo, mode, source, baseline, release_branch=None):
+    if release_branch is not None:
+        if mode != "next":
+            raise ValueError("--release-branch requires --mode next")
+        if not re.fullmatch(r"v[0-9]+\.[0-9]+-dev", release_branch):
+            raise ValueError("--release-branch must be a vX.Y-dev branch")
     match = STABLE_TAG.fullmatch(baseline)
     if not match:
         raise ValueError("baseline must be a stable release tag vX.Y.Z")
@@ -57,17 +62,20 @@ def release_plan(repo, mode, source, baseline):
         if version and tuple(map(int, version.groups())) > baseline_version:
             raise ValueError(f"newer reachable stable tag {tag}; review the baseline")
 
-    integration = "origin/dev"
-    if not exists(repo, "refs/remotes/origin/dev"):
-        raise ValueError("origin/dev not found; fetch the integration branch")
-    integration_sha = git(repo, "rev-parse", "--verify", f"{integration}^{{commit}}")
+    target = release_branch or "dev"
+    integration = f"origin/{target}"
+    integration_ref = f"refs/remotes/{integration}"
+    if not exists(repo, integration_ref):
+        raise ValueError(f"{integration} not found; fetch the integration branch")
+    integration_sha = git(
+        repo, "rev-parse", "--verify", f"{integration_ref}^{{commit}}"
+    )
     stable_sha = git(repo, "rev-parse", "--verify", "origin/master^{commit}")
     if mode == "next":
         if not ancestor(repo, source_sha, integration_sha):
             raise ValueError(
                 "next release source must be on the fetched integration lineage"
             )
-        target = "dev"
     else:
         if not ancestor(repo, stable_sha, source_sha):
             raise ValueError("hotfix source must descend from origin/master")
@@ -116,15 +124,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     parser.add_argument("--mode", choices=("next", "hotfix"), required=True)
+    parser.add_argument(
+        "--release-branch",
+        help="explicit vX.Y-dev branch for --mode next (default: dev)",
+    )
     parser.add_argument("--source", required=True)
     parser.add_argument("--baseline", required=True)
     args = parser.parse_args()
     try:
-        print(
-            json.dumps(
-                release_plan(args.repo, args.mode, args.source, args.baseline), indent=2
-            )
+        plan = release_plan(
+            args.repo, args.mode, args.source, args.baseline, args.release_branch
         )
+        print(json.dumps(plan, indent=2))
     except (ValueError, subprocess.CalledProcessError) as error:
         print(f"release plan: {error}", file=sys.stderr)
         return 1
