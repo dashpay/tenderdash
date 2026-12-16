@@ -265,7 +265,9 @@ and `H`; the Tenderdash side of the commitment calls them `H-1` and `H`.
   [dashpay/dips#207](https://github.com/dashpay/dips/pull/207), "Activation and
   ordinary updates", and its Tenderdash side in
   [#1593](https://github.com/dashpay/tenderdash/pull/1593)): it supplies all seven parameter groups and every
-  duration field, and Tenderdash rejects an incomplete one. The application
+  duration field, and explicitly sets `validator.voting_power_threshold`, with
+  `0` selecting the quorum-type default. Tenderdash rejects an incomplete
+  update. The application
   must hold these complete values itself: no ABCI request after `InitChain`
   carries the parameters in force. Its block group
   carries `max_witness_bytes` and `witness_retention`, both positive. Later updates may be
@@ -295,18 +297,18 @@ and `H`; the Tenderdash side of the commitment calls them `H-1` and `H`.
      Tenderdash sends these genesis parameters in `RequestInitChain`, as
      before; it does not fill the proposer liveness pair. A genesis at
      consensus version 3 or higher states `proposer_heartbeat` and `proposer_silence`, as the DIP [dashpay/dips#207](https://github.com/dashpay/dips/pull/207)
-     ("Activation and ordinary updates") requires of such a genesis, and
-     `max_witness_bytes` and `witness_retention`, each positive, as this page
-     requires, so its
-     request is complete;
+     ("Activation and ordinary updates") requires. It also explicitly sets
+     `validator.threshold` and both positive witness limits. Tenderdash
+     includes those values in the request;
   3. then the update the application returns in `ResponseInitChain`, merged
      as `UpdateConsensusParams` merges any update: an absent group keeps its
      value; a present block, evidence, version or ABCI group replaces the
      whole group, so a block group without the witness parameters sets both
      to zero; a present validator group replaces `pub_key_types`, and its
-     `voting_power_threshold` is merged by presence from consensus version 3
-     on, as the DIP [dashpay/dips#207](https://github.com/dashpay/dips/pull/207) defines ("Activation and ordinary updates"; absent
-     keeps the previous value, `0` clears it); synchrony
+     `voting_power_threshold` must be explicit in any supplied update whose
+     effective version is 3 or higher. Zero selects the quorum-type default.
+     Omitting `ResponseInitChain.consensus_params` retains the validated genesis
+     parameters. Synchrony
      and timeout are taken one duration field at a time, with the proposer
      liveness durations (`proposer_heartbeat` and `proposer_silence`) taken
      as a pair under the legacy version 2 rule (below consensus version 3)
@@ -316,8 +318,8 @@ and `H`; the Tenderdash side of the commitment calls them `H-1` and `H`.
      with `proposer_silence > proposer_heartbeat`; setting either to `0` is
      rejected). A response may not lower the genesis consensus
      version. One that raises it from below 3 to 3 or higher is treated as an
-     activation update: it names every parameter group and every duration,
-     the proposer liveness pair included, and Tenderdash validates the
+     activation update: it names every parameter group, every duration and the
+     voting-power threshold. Tenderdash validates the
      genesis parameters merged with it.
 
   Presence of single fields of the other groups is out of scope. The merged
@@ -454,9 +456,10 @@ Changes to [Creating the proposal](../consensus/consensus-happy-path.md#3a-creat
 5. The proposer sends the `Proposal`, the block parts and the
    [witness parts](#consensus-channel). Its own witness parts go through the
    write-ahead log like its own block parts.
-6. A recorded valid block is proposed again only if the proposer also holds
-   its sidecar (`checkValidBlock`). Otherwise the proposer builds a new block,
-   as it does today when the valid block is not timely.
+6. The proposer re-proposes a timely recorded valid block with its `POLRound`
+   even when its sidecar is missing. The proposer prevotes nil until it holds a
+   valid sidecar for that block. It builds a new block if it has verified that
+   this block's sidecar is invalid or if the recorded block is not timely.
 
 ### Receiving the proposal
 
@@ -601,8 +604,9 @@ consensus parameter: the application determines its initial protocol version
 itself in `InitChain`, so an application that took it from the parameters must
 make that migration before Tenderdash is upgraded. Both are deployment
 prerequisites for Dash Platform; a generic application also needs the
-[upgrading notes](../../UPGRADING.md), since `RequestPrepareProposal.version.app`
-is always 0. `P2PProtocol` and `BlockProtocol` keep their values.
+[upgrading notes](../../UPGRADING.md). `RequestPrepareProposal.version.app`
+carries the last committed header's application version, or `0` at the
+initial height. `P2PProtocol` and `BlockProtocol` keep their values.
 `witnesses_omitted` is an assertion by Tenderdash on its own application
 connection; it is not a proof.
 
