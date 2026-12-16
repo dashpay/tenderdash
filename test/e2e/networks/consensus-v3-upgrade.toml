@@ -12,7 +12,8 @@
 # activation.
 #
 # Parameter values (max_witness_bytes, witness_retention) are test values
-# pending final Dash Platform values (plan: segwit-plan-team/plan.md O1).
+# pending final Dash Platform values. See "ConsensusParams" in
+# https://github.com/dashpay/tenderdash/pull/1673.
 
 initial_height = 1
 initial_consensus_version = 2
