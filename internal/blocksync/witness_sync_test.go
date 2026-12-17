@@ -670,7 +670,37 @@ func TestArchiveDialOnlyForVerifiedGap(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, archive.NodeID, id)
 	manager.Disconnected(ctx, id)
+	require.NotContains(t, manager.Peers(), id, "the addressless archive must not occupy peer-store capacity")
 	require.Empty(t, manager.TryDialNext())
+}
+
+func TestAppliedArchivePrefetchExtendsDemand(t *testing.T) {
+	ctx := t.Context()
+	pool, manager, archive := newArchiveSync(t)
+	clock := clockwork.NewFakeClock()
+	pool.clock = clock
+	pool.segwit = true
+	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, true)
+	pool.reportUnavailableSidecar(1)
+	require.Equal(t, archive, manager.TryDialNext())
+	require.NoError(t, manager.Dialed(archive))
+	manager.Ready(ctx, archive.NodeID, nil)
+	clock.Advance(sidecarReportInterval - time.Second)
+	applier, wb, _ := newWitnessApplier(ctx, t)
+	pool.applier = applier
+	pool.pendingToApply[1] = BlockResponse{
+		Height: 1, BlockBytes: wb.served, Commit: wb.commit, WitnessHeader: wb.block.WitnessPartSetHeader,
+	}
+	pool.pendingWitness[1] = WitnessResponse{PeerID: archive.NodeID, Witness: wb.sidecar}
+	_, err := pool.applyBlock(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), pool.height)
+	clock.Advance(2 * time.Second)
+	pool.wakeWitnessRequests()
+	require.NoError(t, pool.produceWitnessJobs(ctx))
+	id, err := manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Empty(t, id)
 }
 
 func TestArchiveWaitsForStatusBeforeRotation(t *testing.T) {
