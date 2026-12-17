@@ -143,17 +143,38 @@ func TestTxMempool_CommittedTxSurvivesCacheReset(t *testing.T) {
 }
 
 // The block containing the transaction is committed while the application
-// checks it; the accepted copy is not installed afterwards.
+// checks it; the accepted copy is not installed afterwards, the callback does
+// not run, and a local caller learns that it is committed.
 func TestTxMempool_CommittedWhileAcceptingCheckTxInFlight(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	txmp, _ := setupScripted(ctx, t, false, accepted())
+	txmp, app := setupScripted(ctx, t, false, accepted())
 	tx := types.Tx("sender=key=1")
 
-	require.NoError(t, txmp.CheckTx(ctx, tx, func(*abci.ResponseCheckTx) {
-		commitTx(ctx, t, txmp, 1, tx, abci.CodeTypeOK)
-	}, TxInfo{}))
+	gate := &scriptedGate{
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
+	}
+	app.setGate(gate)
+
+	type result struct {
+		got *abci.ResponseCheckTx
+		err error
+	}
+	done := make(chan result, 1)
+	go func() {
+		got, err := submit(ctx, txmp, tx, TxInfo{})
+		done <- result{got: got, err: err}
+	}()
+
+	<-gate.entered
+	commitTx(ctx, t, txmp, 1, tx, abci.CodeTypeOK)
+	close(gate.release)
+
+	res := <-done
+	requireCommitted(t, res.err, 1)
+	assert.Nil(t, res.got)
 
 	assert.Zero(t, txmp.Size())
 	assert.Nil(t, txmp.GetTxByHash(tx.Key()))

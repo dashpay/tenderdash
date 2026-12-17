@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/hashicorp/go-multierror"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/dashpay/tenderdash/abci/types"
 	"github.com/dashpay/tenderdash/config"
@@ -237,7 +239,11 @@ func (cli *routedClient) delegate(args ...interface{}) (firstResult any, err err
 
 		zerosReturned, results := cli.call(client, funcName, args...)
 		if ret, err = parseReturned(funcName, results); err != nil {
-			cli.logger.Error("abci client returned error", "client_id", client.ClientID, "err", err)
+			if funcName == "CheckTx" && status.Code(err) == codes.ResourceExhausted {
+				cli.logger.Debug("abci client returned expected CheckTx refusal", "client_id", client.ClientID, "err", err)
+			} else {
+				cli.logger.Error("abci client returned error", "client_id", client.ClientID, "err", err)
+			}
 			return ret, err
 		}
 

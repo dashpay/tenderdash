@@ -3,6 +3,7 @@ package mempool
 import (
 	"context"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,15 +17,39 @@ import (
 	"github.com/dashpay/tenderdash/types"
 )
 
+type scriptedGate struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
 // scriptedApp answers every CheckTx with a configurable response and counts the calls.
+// An optional gate pauses CheckTx while in flight.
 type scriptedApp struct {
 	abci.BaseApplication
 	response atomic.Pointer[abci.ResponseCheckTx]
 	calls    atomic.Int32
+
+	gateMtx sync.Mutex
+	gate    *scriptedGate
+}
+
+func (app *scriptedApp) setGate(g *scriptedGate) {
+	app.gateMtx.Lock()
+	defer app.gateMtx.Unlock()
+	app.gate = g
 }
 
 func (app *scriptedApp) CheckTx(context.Context, *abci.RequestCheckTx) (*abci.ResponseCheckTx, error) {
 	app.calls.Add(1)
+
+	app.gateMtx.Lock()
+	g := app.gate
+	app.gateMtx.Unlock()
+	if g != nil {
+		g.entered <- struct{}{}
+		<-g.release
+	}
+
 	rsp := *app.response.Load()
 	return &rsp, nil
 }
@@ -190,17 +215,29 @@ func TestTxMempool_CommittedWhileCheckTxInFlight(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
-	txmp, _ := setupScripted(ctx, t, true, rejection())
+	txmp, app := setupScripted(ctx, t, true, rejection())
 	tx := types.Tx("sender=key=1")
 
-	commit := func(*abci.ResponseCheckTx) {
-		txmp.Lock()
-		defer txmp.Unlock()
-		err := txmp.Update(ctx, 1, types.Txs{tx}, []*abci.ExecTxResult{{Code: abci.CodeTypeOK}}, nil, nil, false)
-		assert.NoError(t, err)
+	gate := &scriptedGate{
+		entered: make(chan struct{}, 1),
+		release: make(chan struct{}),
 	}
-	require.NoError(t, txmp.CheckTx(ctx, tx, commit, TxInfo{}))
+	app.setGate(gate)
 
+	done := make(chan error, 1)
+	go func() {
+		_, err := submit(ctx, txmp, tx, TxInfo{})
+		done <- err
+	}()
+
+	<-gate.entered
+	txmp.Lock()
+	require.NoError(t, txmp.Update(ctx, 1, types.Txs{tx}, []*abci.ExecTxResult{{Code: abci.CodeTypeOK}}, nil, nil, false))
+	txmp.Unlock()
+	close(gate.release)
+	require.NoError(t, <-done)
+
+	app.setGate(nil)
 	got, err := submit(ctx, txmp, tx, TxInfo{})
 	requireCommitted(t, err, 1)
 	assert.Nil(t, got)

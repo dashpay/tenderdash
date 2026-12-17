@@ -95,6 +95,12 @@ paths:
         already committed", whose `data` is the commit height in decimal, for
         example `"12345"`.
 
+        If the application accepts the transaction but the mempool discards it,
+        the node returns JSON-RPC error -32010, "Tx from the same sender
+        already exists in mempool", when another transaction from the same
+        non-empty sender is already pending, or -32002, "Mempool is full", when
+        the mempool cannot evict enough lower-priority transactions.
+
         See [formatting/encoding rules](../../docs/tenderdash-core/using-tenderdash.html#formatting).
       parameters:
         - in: query
@@ -135,6 +141,12 @@ paths:
         is not checked again: the node returns JSON-RPC error -32006, "Tx
         already committed", whose `data` is the commit height in decimal, for
         example `"12345"`.
+
+        If the application accepts the transaction but the mempool discards it,
+        the node returns JSON-RPC error -32010, "Tx from the same sender
+        already exists in mempool", when another transaction from the same
+        non-empty sender is already pending, or -32002, "Mempool is full", when
+        the mempool cannot evict enough lower-priority transactions.
 
         See [formatting/encoding rules](../../docs/tenderdash-core/using-tenderdash.html#formatting).
       parameters:
@@ -229,6 +241,12 @@ paths:
         is not checked again: the node returns JSON-RPC error -32006, "Tx
         already committed", whose `data` is the commit height in decimal, for
         example `"12345"`.
+
+        If the application accepts the transaction but the mempool discards it,
+        the node returns JSON-RPC error -32010, "Tx from the same sender
+        already exists in mempool", when another transaction from the same
+        non-empty sender is already pending, or -32002, "Mempool is full", when
+        the mempool cannot evict enough lower-priority transactions.
 
         See [formatting/encoding rules](../../docs/tenderdash-core/using-tenderdash.html#formatting).
       parameters:
