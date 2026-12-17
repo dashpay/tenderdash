@@ -497,6 +497,27 @@ func TestPeerManager_OnDemandOverlap(t *testing.T) {
 	require.Equal(t, addr.NodeID, id, "release the archive after quorum protection ends")
 }
 
+func TestPeerManager_OnDemandPendingInboundEviction(t *testing.T) {
+	archive, ordinary := reconnectAddress("a"), reconnectAddress("b")
+	pm := reconnectManager(t, p2p.PeerManagerOptions{
+		OnDemandPeers: []p2p.NodeAddress{archive}, MaxConnected: 2, MaxOutgoingConnections: 2,
+	})
+	addAddressToPeerManager(t, pm, ordinary)
+	require.NoError(t, pm.Dialed(pm.TryDialNext()))
+	inbound := reconnectAddress("c").NodeID
+	require.NoError(t, pm.Accepted(inbound))
+	pm.EvictPeer(inbound)
+	require.True(t, pm.RequestOnDemandPeer(ordinary.NodeID))
+	require.Empty(t, pm.TryDialNext())
+	id, err := pm.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, inbound, id)
+	require.True(t, pm.RequestOnDemandPeer(ordinary.NodeID))
+	require.Empty(t, pm.TryDialNext())
+	pm.Disconnected(t.Context(), id)
+	require.Equal(t, archive, pm.TryDialNext())
+}
+
 func TestPeerManager_OnDemandPendingOutgoingEviction(t *testing.T) {
 	for _, state := range []string{"explicit", "protected failover"} {
 		t.Run(state, func(t *testing.T) {

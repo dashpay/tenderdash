@@ -872,7 +872,10 @@ func (m *PeerManager) RequestOnDemandPeer(candidates ...types.NodeID) bool {
 			return m.rotatePeer(id)
 		}
 		// Quorum protection keeps this connection alive independently of
-		// the request. Allow another archive within the ordinary limits.
+		// the request. Disconnected will no longer track its dial history.
+		if m.onDemandAddress != nil {
+			m.onDemandAddress.DialFailures = 0
+		}
 		m.onDemandID = ""
 		m.onDemandAddress = nil
 		first = true
@@ -880,19 +883,17 @@ func (m *PeerManager) RequestOnDemandPeer(candidates ...types.NodeID) bool {
 	if !m.canDialOnDemandLocked() {
 		return false
 	}
-	// Account for outgoing slots already being freed before scheduling
+	// Account for slots already being freed before scheduling
 	// another rotation. DialNext still counts them until Disconnected.
 	outgoing, leaving := len(m.dialing), 0
 	for id, direction := range m.connected {
-		if direction != peerConnectionOutgoing {
-			continue
-		}
-		outgoing++
 		if m.evict[id] || m.evicting[id] || m.isIdleArchiveLocked(id) {
 			leaving++
+		} else if direction == peerConnectionOutgoing {
+			outgoing++
 		}
 	}
-	if m.options.MaxOutgoingConnections > 0 && outgoing-leaving >= int(m.options.MaxOutgoingConnections) {
+	if m.options.MaxOutgoingConnections > 0 && outgoing >= int(m.options.MaxOutgoingConnections) {
 		if len(candidates) == 0 {
 			// No rotation was attempted. Preserve the caller's report cadence.
 			return false
