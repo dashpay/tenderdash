@@ -336,9 +336,10 @@ func (s *Synchronizer) produceWitnessJobs(ctx context.Context) error {
 	return nil
 }
 
-// reportUnavailableSidecar reports, at most once per sidecarReportInterval, that
-// no peer holds the sidecar of the block to apply, which block sync waits for,
-// and requests an archive connection or rotates a peer without the sidecar.
+// reportUnavailableSidecar requests an archive when no peer holds the sidecar
+// needed to apply the next block. The first request can run immediately.
+// An accepted request or a report starts a new sidecarReportInterval before
+// the next renewal, warning or ordinary peer rotation.
 func (s *Synchronizer) reportUnavailableSidecar(height int64) {
 	if !s.awaitsSidecar(height) {
 		return

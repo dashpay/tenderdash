@@ -174,8 +174,9 @@ func (p *InMemPeerStore) reserve(peer PeerData, height int64) (PeerData, bool) {
 	return p.reserveIf(peer, heightBetweenPeerHeightRange(height))
 }
 
-// reserveWitnessPeer is reservePeer for a peer that reports holding the sidecar
-// of the block at height, preferring one that prefer accepts.
+// reserveWitnessPeer reserves a peer that reports holding the sidecar at height.
+// If prefer accepts any holder, only those holders are eligible, even if all
+// are busy or cooling down.
 func (p *InMemPeerStore) reserveWitnessPeer(height int64, prefer func(PeerData) bool) (PeerData, bool) {
 	peer, found := p.findPeer(witnessHeldBy(height), prefer)
 	if !found {

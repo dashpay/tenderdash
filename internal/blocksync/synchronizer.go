@@ -184,8 +184,8 @@ type (
 		maxWitnessBytes  int64
 		// witnessWake wakes the witness request loop.
 		witnessWake chan struct{}
-		// lastUnavailableReport is when a missing sidecar was last reported. Used
-		// by the witness request loop only.
+		// lastUnavailableReport marks the last missing-sidecar report or
+		// accepted archive request. Only the witness request loop uses it.
 		lastUnavailableReport time.Time
 		// rotator replaces peers while no peer holds a needed sidecar; may be nil.
 		rotator PeerRotator
