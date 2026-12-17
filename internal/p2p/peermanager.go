@@ -390,8 +390,9 @@ type PeerManager struct {
 	onDemand          map[types.NodeID]*peerInfo
 	requested         bool
 	onDemandID        types.NodeID // outgoing dial or connection owned by this request
-	onDemandTemporary bool         // this dial created a peer-store record
-	onDemandSeen      uint64       // connection generation observed on the previous renewal
+	onDemandAddress   *peerAddressInfo
+	onDemandTemporary bool   // this dial created a peer-store record
+	onDemandSeen      uint64 // connection generation observed on the previous renewal
 }
 
 // NewPeerManager creates a new peer manager.
@@ -486,6 +487,16 @@ func (m *PeerManager) Close() error {
 func (m *PeerManager) configurePeers() error {
 	if err := m.store.Delete(m.selfID); err != nil {
 		return err
+	}
+
+	// A shutdown during an on-demand connection can leave its addressless
+	// record behind. Keep any addresses learned independently.
+	for id := range m.onDemand {
+		if peer, ok := m.store.Get(id); ok && len(peer.AddressInfo) == 0 {
+			if err := m.store.Delete(id); err != nil {
+				return err
+			}
+		}
 	}
 
 	configure := map[types.NodeID]bool{}
@@ -845,7 +856,8 @@ func (m *PeerManager) RequestOnDemandPeer(candidates ...types.NodeID) bool {
 				return true
 			}
 		}
-		m.logger.Debug("on-demand connection waiting for an outgoing slot")
+		m.logger.Warn("on-demand connection waiting for an outgoing slot",
+			"max_outgoing_connections", m.options.MaxOutgoingConnections)
 		return true
 	}
 	return first && (m.options.MaxConnected == 0 || len(m.connected)+len(m.dialing) < int(m.options.MaxConnected))
@@ -1149,8 +1161,9 @@ func (m *PeerManager) Dialed(address NodeAddress, peerOpts ...func(*peerInfo)) e
 	if onDemand {
 		m.onDemandTemporary = !ok
 		m.onDemandID = peer.ID
-		if info := m.onDemand[peer.ID].AddressInfo[address]; info != nil {
-			info.DialFailures = 0
+		m.onDemandAddress = m.onDemand[peer.ID].AddressInfo[address]
+		if m.onDemandAddress != nil {
+			m.onDemandAddress.LastDialSuccess = now
 		}
 	}
 
@@ -1368,6 +1381,17 @@ func (m *PeerManager) Disconnected(ctx context.Context, peerID types.NodeID) {
 	case peerConnectionOutgoing:
 		if m.onDemandID == peerID {
 			temporary = m.onDemandTemporary
+			// A full remote can complete the handshake and immediately close.
+			// Back off just as for a failed dial, except on local release.
+			if info := m.onDemandAddress; info != nil {
+				if m.requested && !m.evict[peerID] && !m.evicting[peerID] && time.Since(info.LastDialSuccess) < 5*time.Second {
+					info.LastDialFailure = time.Now().UTC()
+					info.DialFailures++
+				} else {
+					info.DialFailures = 0
+				}
+			}
+			m.onDemandAddress = nil
 			m.onDemandID = ""
 		}
 		m.metrics.PeersConnectedOutgoing.Add(-1)

@@ -1,6 +1,7 @@
 package p2p_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -403,6 +404,68 @@ func TestPeerManager_OnDemandOverlap(t *testing.T) {
 	id, err := pm.TryEvictNext()
 	require.NoError(t, err)
 	require.Empty(t, id, "keep an active quorum connection")
+}
+
+func TestPeerManager_OnDemandReservedSlots(t *testing.T) {
+	a := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("a", 40))}
+	b := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("b", 40))}
+	pm, err := p2p.NewPeerManager(t.Context(), selfID, dbm.NewMemDB(), p2p.PeerManagerOptions{
+		OnDemandPeers: []p2p.NodeAddress{a}, PersistentPeers: []types.NodeID{b.NodeID},
+		MaxConnected: 2, MaxOutgoingConnections: 1,
+	})
+	require.NoError(t, err)
+	var logs bytes.Buffer
+	logger, err := log.NewLogger("info", &logs)
+	require.NoError(t, err)
+	pm.SetLogger(logger)
+	addAddressToPeerManager(t, pm, b)
+	require.NoError(t, pm.Dialed(pm.TryDialNext()))
+	require.True(t, pm.RequestOnDemandPeer(b.NodeID))
+	require.Contains(t, logs.String(), "waiting for an outgoing slot")
+	id, err := pm.TryEvictNext()
+	require.NoError(t, err)
+	require.Empty(t, id)
+}
+
+func TestPeerManager_OnDemandRetryAfterShortConnection(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	a := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("a", 40))}
+	const retry = 10 * time.Millisecond
+	pm, err := p2p.NewPeerManager(ctx, selfID, dbm.NewMemDB(), p2p.PeerManagerOptions{
+		OnDemandPeers: []p2p.NodeAddress{a}, MinRetryTime: retry, MaxRetryTime: 2 * retry,
+	})
+	require.NoError(t, err)
+	pm.RequestOnDemandPeer()
+	require.Equal(t, a, pm.TryDialNext())
+	for _, delay := range []time.Duration{retry, 2 * retry, 2 * retry} {
+		require.NoError(t, pm.Dialed(a))
+		pm.Ready(ctx, a.NodeID, nil)
+		start := time.Now()
+		pm.Disconnected(ctx, a.NodeID)
+		next, err := pm.DialNext(ctx)
+		require.NoError(t, err)
+		require.Equal(t, a, next)
+		require.GreaterOrEqual(t, time.Since(start), delay)
+	}
+}
+
+func TestPeerManager_OnDemandRestart(t *testing.T) {
+	a := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("a", 40))}
+	b := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("b", 40))}
+	db := dbm.NewMemDB()
+	opts := p2p.PeerManagerOptions{OnDemandPeers: []p2p.NodeAddress{a}}
+	pm, err := p2p.NewPeerManager(t.Context(), selfID, db, opts)
+	require.NoError(t, err)
+	pm.RequestOnDemandPeer()
+	require.NoError(t, pm.Dialed(pm.TryDialNext()))
+	addAddressToPeerManager(t, pm, b)
+	require.NoError(t, pm.Close())
+	opts.OnDemandPeers = append(opts.OnDemandPeers, b)
+	restarted, err := p2p.NewPeerManager(t.Context(), selfID, db, opts)
+	require.NoError(t, err)
+	require.Equal(t, []types.NodeID{b.NodeID}, restarted.Peers())
+	require.Equal(t, []p2p.NodeAddress{b}, restarted.Addresses(b.NodeID))
 }
 
 func TestPeerManager_DialNext(t *testing.T) {
