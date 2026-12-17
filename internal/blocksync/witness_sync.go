@@ -264,7 +264,7 @@ func (s *Synchronizer) releaseUnsentWitnessRequest(height int64, requestID uint6
 func (s *Synchronizer) needsArchive() bool {
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
-	if s.archiveUntil.IsZero() || s.anchor.covers(s.height) {
+	if s.archiveDialer == nil || s.archiveUntil.IsZero() || s.anchor.covers(s.height) {
 		return false
 	}
 	now := s.clock.Now()
@@ -277,14 +277,16 @@ func (s *Synchronizer) needsArchive() bool {
 	// Wait for an outstanding request at the verified height to complete
 	// or reach its existing deadline. A status claim alone gets no extension.
 	if witness, ok := s.pendingWitness[s.height]; ok {
-		return s.archivePeers[witness.PeerID]
+		return s.archiveDialer.IsOnDemandPeer(witness.PeerID)
 	}
 	if _, ok := s.witnessInFlight[s.height]; ok {
 		return true
 	}
 	holds := witnessHeldBy(s.height)
+	// Persistent and bootstrap archives remain fallback sources, but their
+	// connections are independent of the on-demand request.
 	for _, peer := range s.peerStore.All() {
-		if s.ordinaryPeer(peer) && holds(peer.peerID, peer) {
+		if !s.archiveDialer.IsOnDemandPeer(peer.peerID) && holds(peer.peerID, peer) {
 			return false
 		}
 	}
