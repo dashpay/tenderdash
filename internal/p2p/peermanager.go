@@ -605,7 +605,6 @@ func (m *PeerManager) SetProtectedPeers(peerIDs []types.NodeID) error {
 		}
 	}
 	m.protectedPeers = protected
-	m.wakeIdleArchiveEvictionLocked()
 
 	// Reconfigure through a copy from the store rather than in place: the store
 	// detects a rank change by comparing the stored peer against the one handed

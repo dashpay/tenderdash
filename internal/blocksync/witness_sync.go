@@ -383,7 +383,8 @@ func (s *Synchronizer) reportUnavailableSidecar(height int64) {
 	}
 	s.lastUnavailableReport = now
 	if len(s.archivePeers) > 0 {
-		s.logger.Warn("sidecar unavailable from configured archives", "height", height, "setting", "witness-archive-peers")
+		s.logger.Warn("no connected peer reports holding the required sidecar",
+			"height", height, "configured_archives", len(s.archivePeers), "setting", "witness-archive-peers")
 	} else {
 		s.logger.Error(errSidecarUnavailable.Error(),
 			"height", height,
