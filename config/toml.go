@@ -365,7 +365,8 @@ persistent-peers = "{{ .P2P.PersistentPeers }}"
 # Block sync tries ordinary peers first. If none holds a required witness
 # sidecar, it can dial one archive node within the normal connection limits.
 # It releases that connection when the gap closes or block sync ends.
-# List a node in persistent-peers as well to keep it connected.
+# Nodes also listed in bootstrap-peers or persistent-peers keep those roles.
+# Block sync dials only the remaining archive nodes on demand.
 witness-archive-peers = "{{ .P2P.WitnessArchivePeers }}"
 
 # Allow only persistent-peers, bootstrap-peers and witness-archive-peers
