@@ -33,6 +33,8 @@ const (
 	broadcastTimeout time.Duration = 60 * time.Second
 )
 
+var errOnDemandReleased = errors.New("on-demand connection no longer needed")
+
 // ErrBroadcastDeadlock is returned by broadcast when a subscriber fails to drain
 // its update channel within broadcastTimeout while the PeerManager mutex is held.
 // This signals a genuine deadlock that must be surfaced, as opposed to a benign
@@ -385,9 +387,10 @@ type PeerManager struct {
 	connIDCounter uint64
 
 	// Keep fallback addresses out of the persistent address book and PEX.
-	onDemand   map[types.NodeID]*peerInfo
-	requested  bool
-	onDemandID types.NodeID // outgoing dial or connection owned by this request
+	onDemand     map[types.NodeID]*peerInfo
+	requested    bool
+	onDemandID   types.NodeID // outgoing dial or connection owned by this request
+	onDemandSeen uint64       // connection generation observed on the previous renewal
 }
 
 // NewPeerManager creates a new peer manager.
@@ -823,7 +826,12 @@ func (m *PeerManager) RequestOnDemandPeer() bool {
 	m.dialWaker.Wake()
 	if id := m.onDemandID; id != "" {
 		if m.ready[id] && m.connected[id] == peerConnectionOutgoing {
-			return m.rotatePeer(id)
+			// Ready can precede status. Give this generation a full renewal
+			// interval to advertise coverage before rotating a silent peer.
+			if m.onDemandSeen == m.connIDs[id] {
+				return m.rotatePeer(id)
+			}
+			m.onDemandSeen = m.connIDs[id]
 		}
 		return true
 	}
@@ -1057,13 +1065,17 @@ func (m *PeerManager) Dialed(address NodeAddress, peerOpts ...func(*peerInfo)) e
 	if onDemand {
 		m.onDemandID = ""
 		if !m.requested {
-			return errors.New("on-demand connection no longer needed")
+			return errOnDemandReleased
 		}
 	}
 	if address.NodeID == m.selfID {
 		return fmt.Errorf("rejecting connection to self (%v)", address.NodeID)
 	}
 	if m.isConnected(address.NodeID) {
+		if onDemand {
+			// An inbound connection won. Await its status before trying another.
+			m.requested = false
+		}
 		return fmt.Errorf("peer %v is already connected", address.NodeID)
 	}
 	if m.options.MaxConnected > 0 && len(m.connected) >= int(m.options.MaxConnected) {

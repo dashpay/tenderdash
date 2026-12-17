@@ -653,13 +653,70 @@ func TestArchiveDialOnlyForVerifiedGap(t *testing.T) {
 	id, err := manager.TryEvictNext()
 	require.NoError(t, err)
 	require.Empty(t, id, "the sidecar must survive until application")
+	pool.pendingWitness[3] = WitnessResponse{PeerID: archive.NodeID}
 	pool.advance(time.Now(), 0)
+	run()
+	id, err = manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Empty(t, id, "the next block body has not arrived yet")
+	require.Contains(t, pool.pendingWitness, int64(3))
+	pool.pendingToApply[2] = pendingWitnessBlock(2, 1, true)
+	run()
+	require.Empty(t, manager.TryDialNext())
+	pool.AddPeer(peerWithWitnessBase("ordinary", 1, 100, 2))
+	pool.pendingWitness[2] = WitnessResponse{PeerID: "ordinary"}
 	run()
 	id, err = manager.TryEvictNext()
 	require.NoError(t, err)
 	require.Equal(t, archive.NodeID, id)
 	manager.Disconnected(ctx, id)
 	require.Empty(t, manager.TryDialNext())
+}
+
+func TestArchiveWaitsForStatusBeforeRotation(t *testing.T) {
+	pool, manager, archive := newArchiveSync(t)
+	clock := clockwork.NewFakeClock()
+	pool.clock = clock
+	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, true)
+	pool.reportUnavailableSidecar(1)
+	require.Equal(t, archive, manager.TryDialNext())
+	clock.Advance(sidecarReportInterval - time.Millisecond)
+	require.NoError(t, manager.Dialed(archive))
+	manager.Ready(t.Context(), archive.NodeID, nil)
+	clock.Advance(time.Millisecond)
+	pool.reportUnavailableSidecar(1)
+	id, err := manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Empty(t, id, "give the new connection a full interval for status")
+	clock.Advance(sidecarReportInterval)
+	pool.reportUnavailableSidecar(1)
+	id, err = manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, archive.NodeID, id, "a silent peer must eventually rotate")
+}
+
+func TestArchivePrefetchCannotKeepConnectionOpen(t *testing.T) {
+	pool, manager, archive := newArchiveSync(t)
+	clock := clockwork.NewFakeClock()
+	pool.clock = clock
+	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, true)
+	pool.reportUnavailableSidecar(1)
+	require.Equal(t, archive, manager.TryDialNext())
+	require.NoError(t, manager.Dialed(archive))
+	manager.Ready(t.Context(), archive.NodeID, nil)
+	pool.advance(clock.Now(), 0)
+	pool.pendingWitness[3] = WitnessResponse{PeerID: archive.NodeID}
+	pool.wakeWitnessRequests()
+	require.NoError(t, pool.produceWitnessJobs(t.Context()))
+	id, err := manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Empty(t, id)
+	clock.Advance(sidecarReportInterval)
+	pool.wakeWitnessRequests()
+	require.NoError(t, pool.produceWitnessJobs(t.Context()))
+	id, err = manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, archive.NodeID, id)
 }
 
 func TestArchiveDialEndsWithBlockSync(t *testing.T) {
