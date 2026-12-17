@@ -14,6 +14,30 @@ import (
 	tmtypes "github.com/dashpay/tenderdash/types"
 )
 
+func TestCanSkipWALRounds(t *testing.T) {
+	propose := newEventDataRoundState(1, 1, types.RoundStepPropose)
+	proposal := newProposalMessage(1, 1)
+	vote := newVoteMessage(1, 1)
+	for _, tc := range []struct {
+		name    string
+		records []any
+		skip    bool
+	}{
+		{"normal round", []any{propose, proposal, vote}, true},
+		{"vote before round", []any{vote, propose, proposal}, false},
+		{"vote before proposal", []any{propose, vote, proposal}, false},
+		{"round jump", []any{newEventDataRoundState(1, 2, types.RoundStepPropose)}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			skip, err := canSkipWALRounds(&mockWALReader{ret: tc.records}, 1)
+			require.NoError(t, err)
+			require.Equal(t, tc.skip, skip)
+		})
+	}
+	_, err := canSkipWALRounds(&mockWALReader{ret: []any{io.ErrUnexpectedEOF}}, 1)
+	require.ErrorIs(t, err, io.ErrUnexpectedEOF)
+}
+
 func TestWalIter_Next(t *testing.T) {
 	testCases := []struct {
 		input []any
