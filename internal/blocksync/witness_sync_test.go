@@ -756,10 +756,16 @@ func TestArchiveReleasedAfterOrdinarySidecarApplied(t *testing.T) {
 }
 
 func TestArchiveUnavailableReport(t *testing.T) {
+	t.Run("full", func(t *testing.T) { testArchiveUnavailableReport(t, 1) })
+	t.Run("spare after release", func(t *testing.T) { testArchiveUnavailableReport(t, 2) })
+}
+
+func testArchiveUnavailableReport(t *testing.T, maxOutgoing uint16) {
+	t.Helper()
 	ctx := t.Context()
 	archive := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("a", 40))}
 	manager, err := p2p.NewPeerManager(ctx, "self", dbm.NewMemDB(), p2p.PeerManagerOptions{
-		OnDemandPeers: []p2p.NodeAddress{archive}, MaxConnected: 2, MaxOutgoingConnections: 1, MinRetryTime: time.Minute,
+		OnDemandPeers: []p2p.NodeAddress{archive}, MaxConnected: 2, MaxOutgoingConnections: maxOutgoing, MinRetryTime: time.Minute,
 	})
 	require.NoError(t, err)
 	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), nil,
@@ -774,6 +780,9 @@ func TestArchiveUnavailableReport(t *testing.T) {
 	pool.reportUnavailableSidecar(1)
 	require.Equal(t, archive, manager.TryDialNext())
 	require.NoError(t, manager.DialFailed(ctx, archive))
+	if maxOutgoing > 1 {
+		pool.releaseArchive()
+	}
 	ordinary := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("b", 40))}
 	_, err = manager.Add(ordinary)
 	require.NoError(t, err)
