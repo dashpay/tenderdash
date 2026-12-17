@@ -24,10 +24,10 @@ refs, published tags/releases, and open release PRs before selecting commits.
 Fetch the necessary refs/tags; do not trust stale local tracking refs or assume
 the GitHub default is the release source.
 
-- **Next release:** use `origin/dev` and record its exact SHA. Freeze that
-  candidate; a later tip is a new candidate requiring review. The helper accepts
-  that reviewed ancestor of the fetched integration tip without substituting
-  newer commits. A temporary release branch can isolate a freeze.
+- **Next release:** use `origin/dev` unless maintainers explicitly designate a
+  `vX.Y-dev` release branch. In that case fetch `origin/vX.Y-dev` and add
+  `--release-branch vX.Y-dev` to the planning command. Record and freeze the
+  reviewed SHA on the selected branch. A later tip requires separate review.
 - **Current-stable hotfix:** start from `origin/master` and its latest published
   tag in a feature branch. Plan the forward-port to dev as part of completion.
 - **Another deployed Platform line:** stop until the supported-deployment
@@ -128,8 +128,9 @@ anything not verified. Signed binary building does not prove consensus or upgrad
 compatibility. Fill every applicable repository PR-template section with the
 compatibility rationale and validation, including AI attribution.
 
-A prerelease preparation PR targets `dev`, a full-release PR promotes the frozen
-candidate to `master`, and a stable patch PR targets `master`. Follow the
+Target the selected integration branch for preparation and prerelease PRs.
+For those PRs run `make lint LINT_BASE=origin/<branch>`. A full-release PR promotes
+the frozen candidate to `master`, and a stable patch PR targets `master`. Follow the
 promotion and branch-protection rules in [RELEASES.md](../../../RELEASES.md#branches-and-release-sources);
 report a protection conflict instead of bypassing it. Stop after the requested
 preparation or PR phase if no release publication was requested.
@@ -141,7 +142,7 @@ resulting tree/version/changelog against the reviewed candidate:
 `git diff REVIEWED_HEAD MERGE_SHA` should be empty. Include any merge-time
 differences in validation. Generate the release notes from the version's
 section of `CHANGELOG.md` in the merged tree, plus a note on release artifacts
-(Docker image, binaries or their absence, tag signing). Do not use a moving `master`/`dev` tip as
+(Docker image, binaries or their absence, tag signing). Do not use a moving branch tip as
 the tag target. Recheck remote tags and release drafts before acting.
 
 For a new version, create the release tag explicitly at that reviewed merge SHA
