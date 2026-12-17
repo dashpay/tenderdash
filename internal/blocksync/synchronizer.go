@@ -958,7 +958,7 @@ func (s *Synchronizer) applyBlock(ctx context.Context) (BlockResponse, error) {
 		if s.archiveDialer != nil && witness.PeerID != "" && resp.WitnessHeader != nil && !s.anchor.covers(resp.Height) {
 			s.mtx.Lock()
 			if s.segwit {
-				if s.archivePeers[witness.PeerID] {
+				if s.archiveDialer.IsOnDemandPeer(witness.PeerID) {
 					s.archiveUntil = s.clock.Now().Add(sidecarReportInterval)
 				} else {
 					s.archiveUntil = time.Time{}

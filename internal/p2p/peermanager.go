@@ -846,6 +846,12 @@ func (m *PeerManager) HasDialedMaxPeers() bool {
 	return stats.outgoing >= m.options.MaxOutgoingConnections
 }
 
+// IsOnDemandPeer reports whether the peer is configured for on-demand dialing.
+// The set of IDs is fixed at construction. Only the peer records change.
+func (m *PeerManager) IsOnDemandPeer(id types.NodeID) bool {
+	return m.onDemand[id] != nil
+}
+
 // RequestOnDemandPeer asks the router for one fallback connection. A renewed
 // request replaces an unhelpful peer. If the outbound limit blocks a dial,
 // only outgoing peers in candidates can make room. False requests ordinary rotation.
