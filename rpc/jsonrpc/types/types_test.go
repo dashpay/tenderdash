@@ -137,3 +137,14 @@ func TestRPCRequestMakeErrorWitnessRefusals(t *testing.T) {
 		assert.Equal(t, tc.err.Error(), resp.Error.Data)
 	}
 }
+
+func TestRPCRequestMakeErrorDuplicateSender(t *testing.T) {
+	pendingKey := types.Tx("pending-tx").Key()
+	dupErr := fmt.Errorf("%w: sender %q, pending tx %X", types.ErrTxDuplicateSender, "alice", pendingKey[:])
+
+	resp := RPCRequest{id: json.RawMessage(`"1"`)}.MakeError(dupErr)
+	require.NotNil(t, resp.Error)
+	assert.Equal(t, -32010, resp.Error.Code)
+	assert.Equal(t, "Tx from the same sender already exists in mempool", resp.Error.Message)
+	assert.Equal(t, fmt.Sprintf("tx from the same sender already exists in mempool: sender %q, pending tx %X", "alice", pendingKey[:]), resp.Error.Data)
+}

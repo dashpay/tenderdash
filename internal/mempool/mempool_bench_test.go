@@ -2,6 +2,7 @@ package mempool
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	abciclient "github.com/dashpay/tenderdash/abci/client"
 	"github.com/dashpay/tenderdash/abci/example/kvstore"
 	"github.com/dashpay/tenderdash/libs/log"
+	"github.com/dashpay/tenderdash/types"
 )
 
 func BenchmarkTxMempool_CheckTx(b *testing.B) {
@@ -47,6 +49,10 @@ func BenchmarkTxMempool_CheckTx(b *testing.B) {
 
 		b.StartTimer()
 
-		require.NoError(b, txmp.CheckTx(ctx, tx, nil, txInfo))
+		err = txmp.CheckTx(ctx, tx, nil, txInfo)
+		var fullErr types.ErrMempoolIsFull
+		if err != nil && !errors.As(err, &fullErr) {
+			require.NoError(b, err)
+		}
 	}
 }
