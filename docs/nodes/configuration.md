@@ -298,6 +298,15 @@ send-rate = 5120000
 # TODO: Remove once MConnConnection is removed.
 recv-rate = 5120000
 
+# Shared memory limit in bytes for assembling incoming messages.
+# From the first shared reservation, a message has one pong timeout plus time
+# to receive the channel maximum at recv-rate (only the timeout at recv-rate = 0).
+# Exceeding either limit closes the entire connection. 0 disables both limits.
+# Each connection also has 2 MiB for channels with a message limit of 1 MiB or less.
+# During growth both buffers count. Allow twice the channel's maximum message
+# size per concurrent sync response to cover peak capacity during copying.
+recv-budget-bytes = 536870912
+
 
 #######################################################
 ###          Mempool Configuration Option          ###

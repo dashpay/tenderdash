@@ -91,6 +91,31 @@ In Go, the mempool returns `types.ErrTxAlreadyCommitted`, which wraps
 **Before you upgrade:** clients that treat -32000 as "this transaction is
 already known" must also handle -32006.
 
+### Receive-path memory is now bounded by default
+
+A new `[p2p]` key, `recv-budget-bytes` (default `536870912`, i.e. 512 MiB),
+caps the total memory held in receive-path message assembly buffers across all
+connections. A message stays counted until the router takes it, and a buffer
+that grows counts both its old and new size while it is copied. Each
+connection may also use 2 MiB of its own for channels whose messages are at
+most 1 MiB (such as consensus, evidence and peer exchange), so those messages
+are still accepted while large ones hold the shared budget, as long as the
+connection's own 2 MiB has room for them (including while a buffer grows).
+
+If you lower the shared limit, allow twice the sync channel's maximum message
+size per concurrent response, plus room for other traffic. This covers both
+buffers during growth, even if the response itself is smaller. A node that
+cannot reserve the next buffer closes the whole connection. This releases
+the peer's reservations but also interrupts traffic on its other channels.
+
+Once an unfinished message first reserves shared memory, it has one pong
+timeout (90 seconds by default) plus the time to receive the channel's
+largest message at `recv-rate`, rounded up to whole seconds. With
+`recv-rate = 0`, only the pong timeout applies. The node disconnects the
+peer if the final fragment misses this deadline, even when the transfer
+is making progress. Set `recv-budget-bytes = 0` to disable both the shared
+limit and this assembly deadline.
+
 ## v2.0.0
 
 ### BREAKING: the `[p2p]` config section is now validated at startup
