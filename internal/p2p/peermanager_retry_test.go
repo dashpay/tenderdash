@@ -71,6 +71,26 @@ func TestPeerManager_DialNext_UpgradeRetryJitter(t *testing.T) {
 	require.Equal(t, persistent, address)
 }
 
+func TestPeerManager_OnDemandProtectedFailoverClearsFailures(t *testing.T) {
+	archives := []NodeAddress{retryAddress("a"), retryAddress("b")}
+	pm := newRetryManager(t, PeerManagerOptions{OnDemandPeers: archives, MinRetryTime: time.Second})
+	require.True(t, pm.RequestOnDemandPeer())
+	first := pm.TryDialNext()
+	info := pm.onDemand[first.NodeID].AddressInfo[first]
+	info.DialFailures = 2
+	require.NoError(t, pm.Dialed(first))
+	pm.Ready(t.Context(), first.NodeID, nil)
+	require.NoError(t, pm.SetProtectedPeers([]types.NodeID{first.NodeID}))
+	require.True(t, pm.RequestOnDemandPeer())
+	require.Equal(t, uint32(2), info.DialFailures, "a short connection can still fail")
+	info.LastDialSuccess = time.Now().Add(-time.Minute)
+	require.True(t, pm.RequestOnDemandPeer())
+	require.Zero(t, info.DialFailures)
+	second := pm.TryDialNext()
+	require.Contains(t, archives, second)
+	require.NotEqual(t, first, second)
+}
+
 func TestPeerManager_OutgoingUpgradeWakeOnDialed(t *testing.T) {
 	ordinary, persistent := retryAddress("a"), retryAddress("b")
 	manager := newRetryManager(t, PeerManagerOptions{
