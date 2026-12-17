@@ -261,9 +261,13 @@ func (s *Synchronizer) releaseUnsentWitnessRequest(height int64, requestID uint6
 // sidecars through that gap for one status interval. Only verified demand
 // extends the deadline, so speculative requests cannot pin an archive.
 func (s *Synchronizer) needsArchive() bool {
+	if s.archiveDialer == nil {
+		return false
+	}
+	owned := s.archiveDialer.OnDemandPeerID()
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
-	if s.archiveDialer == nil || s.archiveUntil.IsZero() || s.anchor.covers(s.height) {
+	if s.archiveUntil.IsZero() || s.anchor.covers(s.height) {
 		return false
 	}
 	now := s.clock.Now()
@@ -276,16 +280,16 @@ func (s *Synchronizer) needsArchive() bool {
 	// Wait for an outstanding request at the verified height to complete
 	// or reach its existing deadline. A status claim alone gets no extension.
 	if witness, ok := s.pendingWitness[s.height]; ok {
-		return s.archiveDialer.IsOnDemandPeer(witness.PeerID)
+		return owned != "" && witness.PeerID == owned
 	}
 	if _, ok := s.witnessInFlight[s.height]; ok {
 		return true
 	}
 	holds := witnessHeldBy(s.height)
-	// Persistent and bootstrap archives remain fallback sources, but their
-	// connections are independent of the on-demand request.
+	// Inbound, persistent and bootstrap archives can supply the sidecar
+	// independently of the connection opened for this request.
 	for _, peer := range s.peerStore.All() {
-		if !s.archiveDialer.IsOnDemandPeer(peer.peerID) && holds(peer.peerID, peer) {
+		if peer.peerID != owned && holds(peer.peerID, peer) {
 			return false
 		}
 	}

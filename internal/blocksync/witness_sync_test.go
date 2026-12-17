@@ -630,7 +630,7 @@ func TestArchivePeerFallbackAfterMissingWitness(t *testing.T) {
 func newArchivePeerManager(t *testing.T, opts p2p.PeerManagerOptions) (*p2p.PeerManager, p2p.NodeAddress) {
 	t.Helper()
 	archive := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("a", 40))}
-	opts.OnDemandPeers = []p2p.NodeAddress{archive}
+	opts.OnDemandPeers = append(opts.OnDemandPeers, archive)
 	manager, err := p2p.NewPeerManager(t.Context(), "self", dbm.NewMemDB(), opts)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, manager.Close()) })
@@ -803,6 +803,45 @@ func TestArchiveReleasedForPersistentArchive(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, archive.NodeID, id)
 	require.Equal(t, p2p.PeerStatusUp, manager.Status(persistent.NodeID))
+}
+
+func TestArchiveReleasedForInboundArchive(t *testing.T) {
+	ctx := t.Context()
+	inbound := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("b", 40))}
+	manager, archive := newArchivePeerManager(t, p2p.PeerManagerOptions{
+		OnDemandPeers: []p2p.NodeAddress{inbound},
+	})
+	applier, wb, _ := newWitnessApplier(ctx, t)
+	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), applier,
+		WithArchivePeers([]types.NodeID{archive.NodeID, inbound.NodeID}, manager))
+	clock := clockwork.NewFakeClock()
+	pool.clock = clock
+	pool.segwit = true
+	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, true)
+	pool.reportUnavailableSidecar(1)
+	require.NoError(t, manager.Accepted(inbound.NodeID))
+	manager.Ready(ctx, inbound.NodeID, nil)
+	pool.AddPeer(peerWithWitnessBase(inbound.NodeID, 1, 100, 2))
+	require.Equal(t, archive, manager.TryDialNext(), "inbound peer lacks the needed sidecar")
+	require.NoError(t, manager.Dialed(archive))
+	manager.Ready(ctx, archive.NodeID, nil)
+
+	pool.AddPeer(peerWithWitnessBase(inbound.NodeID, 1, 101, 1))
+	clock.Advance(sidecarReportInterval)
+	require.False(t, pool.needsArchive(), "the inbound peer now covers the gap")
+	pool.pendingWitness[1] = WitnessResponse{PeerID: inbound.NodeID, Witness: wb.sidecar}
+	require.False(t, pool.needsArchive())
+	pool.pendingToApply[1] = BlockResponse{
+		Height: 1, BlockBytes: wb.served, Commit: wb.commit, WitnessHeader: wb.block.WitnessPartSetHeader,
+	}
+	_, err := pool.applyBlock(ctx)
+	require.NoError(t, err)
+	pool.wakeWitnessRequests()
+	require.NoError(t, pool.produceWitnessJobs(ctx))
+	id, err := manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, archive.NodeID, id)
+	require.Equal(t, p2p.PeerStatusUp, manager.Status(inbound.NodeID))
 }
 
 func TestArchiveUnavailableReport(t *testing.T) {

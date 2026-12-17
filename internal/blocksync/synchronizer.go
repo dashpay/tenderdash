@@ -956,9 +956,10 @@ func (s *Synchronizer) applyBlock(ctx context.Context) (BlockResponse, error) {
 		// A prefetched sidecar can be verified and applied without ever
 		// setting sidecarNeeded. Count it only after successful application.
 		if s.archiveDialer != nil && witness.PeerID != "" && resp.WitnessHeader != nil && !s.anchor.covers(resp.Height) {
+			owned := s.archiveDialer.OnDemandPeerID()
 			s.mtx.Lock()
 			if s.segwit {
-				if s.archiveDialer.IsOnDemandPeer(witness.PeerID) {
+				if witness.PeerID == owned {
 					s.archiveUntil = s.clock.Now().Add(sidecarReportInterval)
 				} else {
 					s.archiveUntil = time.Time{}

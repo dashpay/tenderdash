@@ -846,10 +846,15 @@ func (m *PeerManager) HasDialedMaxPeers() bool {
 	return stats.outgoing >= m.options.MaxOutgoingConnections
 }
 
-// IsOnDemandPeer reports whether the peer is configured for on-demand dialing.
-// The set of IDs is fixed at construction. Only the peer records change.
-func (m *PeerManager) IsOnDemandPeer(id types.NodeID) bool {
-	return m.onDemand[id] != nil
+// OnDemandPeerID returns the outgoing connection owned by the current request.
+// An inbound connection can win the race with a pending dial to the same ID.
+func (m *PeerManager) OnDemandPeerID() types.NodeID {
+	m.mtx.Lock()
+	defer m.mtx.Unlock()
+	if m.connected[m.onDemandID] == peerConnectionOutgoing {
+		return m.onDemandID
+	}
+	return ""
 }
 
 // RequestOnDemandPeer asks the router for one fallback connection. A renewed

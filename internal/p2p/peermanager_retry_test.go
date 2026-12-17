@@ -83,7 +83,6 @@ func TestPeerManager_OnDemandProtectedFailoverClearsFailures(t *testing.T) {
 	require.NoError(t, pm.SetProtectedPeers([]types.NodeID{first.NodeID}))
 	require.True(t, pm.RequestOnDemandPeer())
 	require.Equal(t, uint32(2), info.DialFailures, "a short connection can still fail")
-	info.LastDialSuccess = time.Now().Add(-time.Minute)
 	require.True(t, pm.RequestOnDemandPeer())
 	require.Zero(t, info.DialFailures)
 	second := pm.TryDialNext()
