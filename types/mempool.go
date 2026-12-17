@@ -10,6 +10,10 @@ import (
 // ErrTxInCache is returned to the client if we saw tx earlier
 var ErrTxInCache = errors.New("tx already exists in cache")
 
+// ErrTxDuplicateSender is returned when another transaction with the same
+// non-empty sender is already pending in the mempool.
+var ErrTxDuplicateSender = errors.New("tx from the same sender already exists in mempool")
+
 // ErrTxAlreadyCommitted is returned to a local caller that submits a
 // transaction committed at Height. It wraps ErrTxInCache, as the transaction
 // is a duplicate.

@@ -3,11 +3,16 @@ package mempool
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
+	"sync"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 	"github.com/stretchr/testify/require"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	abcitypes "github.com/dashpay/tenderdash/abci/types"
 	"github.com/dashpay/tenderdash/config"
@@ -142,4 +147,158 @@ func TestMempoolP2PMessageHandlerWitnesses(t *testing.T) {
 		require.ErrorContains(t, err, "witnesses")
 		checker.AssertNotCalled(t, "CheckTx", mock.Anything, mock.Anything, mock.Anything, mock.Anything)
 	})
+}
+
+type p2pLogEntry struct {
+	level   string
+	msg     string
+	keyVals []interface{}
+}
+
+type p2pRecordingLogger struct {
+	mtx     *sync.Mutex
+	entries *[]p2pLogEntry
+}
+
+func newP2PRecordingLogger() *p2pRecordingLogger {
+	return &p2pRecordingLogger{
+		mtx:     &sync.Mutex{},
+		entries: &[]p2pLogEntry{},
+	}
+}
+
+func (l *p2pRecordingLogger) record(level, msg string, keyVals ...interface{}) {
+	l.mtx.Lock()
+	defer l.mtx.Unlock()
+	*l.entries = append(*l.entries, p2pLogEntry{level: level, msg: msg, keyVals: keyVals})
+}
+
+func (l *p2pRecordingLogger) Trace(msg string, keyVals ...interface{}) {
+	l.record("trace", msg, keyVals...)
+}
+func (l *p2pRecordingLogger) Debug(msg string, keyVals ...interface{}) {
+	l.record("debug", msg, keyVals...)
+}
+func (l *p2pRecordingLogger) Info(msg string, keyVals ...interface{}) {
+	l.record("info", msg, keyVals...)
+}
+func (l *p2pRecordingLogger) Warn(msg string, keyVals ...interface{}) {
+	l.record("warn", msg, keyVals...)
+}
+func (l *p2pRecordingLogger) Error(msg string, keyVals ...interface{}) {
+	l.record("error", msg, keyVals...)
+}
+func (l *p2pRecordingLogger) With(...interface{}) log.Logger { return l }
+func (l *p2pRecordingLogger) Close() error                   { return nil }
+
+func (l *p2pRecordingLogger) entriesByLevel(level string) []p2pLogEntry {
+	l.mtx.Lock()
+	defer l.mtx.Unlock()
+	var out []p2pLogEntry
+	for _, e := range *l.entries {
+		if e.level == level {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func TestMempoolP2PMessageHandler_AdmissionErrors(t *testing.T) {
+	ctx := context.Background()
+	cfg := config.DefaultMempoolConfig()
+	peerID := types.NodeID("peer1")
+	ids := NewMempoolIDs()
+	ids.ReserveForPeer(peerID)
+	tx := []byte{1, 2, 3, 4}
+
+	testCases := []struct {
+		name           string
+		checkErr       error
+		wantErrors     int
+		wantDropDebug  bool
+		wantDroppedVal int
+		wantFailedVal  int
+	}{
+		{
+			name:           "duplicate sender is dropped without error log",
+			checkErr:       fmt.Errorf("%w: sender %q, pending tx %X", types.ErrTxDuplicateSender, "alice", types.Tx("p").Hash()),
+			wantErrors:     0,
+			wantDropDebug:  true,
+			wantDroppedVal: 1,
+			wantFailedVal:  0,
+		},
+		{
+			name:           "mempool full is dropped without error log or duplicate debug log",
+			checkErr:       types.ErrMempoolIsFull{NumTxs: 1, MaxTxs: 1, TxsBytes: 10, MaxTxsBytes: 10},
+			wantErrors:     0,
+			wantDropDebug:  false,
+			wantDroppedVal: 1,
+			wantFailedVal:  0,
+		},
+		{
+			name:           "gRPC ResourceExhausted is dropped without error log",
+			checkErr:       status.Error(codes.ResourceExhausted, "identity nonce cooling down"),
+			wantErrors:     0,
+			wantDropDebug:  true,
+			wantDroppedVal: 1,
+			wantFailedVal:  0,
+		},
+		{
+			name:           "unknown error still logs at Error",
+			checkErr:       errors.New("unexpected backend error"),
+			wantErrors:     1,
+			wantDropDebug:  false,
+			wantDroppedVal: 0,
+			wantFailedVal:  1,
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			logger := newP2PRecordingLogger()
+			checker := newMockTxChecker(t)
+			checker.On("CheckTx", mock.Anything, types.Tx(tx), mock.Anything, mock.Anything).
+				Once().
+				Return(tc.checkErr)
+
+			hd := mempoolP2PMessageHandler{
+				logger:  logger,
+				checker: checker,
+				ids:     ids,
+				config:  cfg,
+			}
+
+			env := &p2p.Envelope{
+				From:    peerID,
+				Message: &protomem.Txs{Txs: [][]byte{tx}},
+			}
+			require.NoError(t, hd.Handle(ctx, nil, env))
+
+			assert.Len(t, logger.entriesByLevel("error"), tc.wantErrors)
+
+			debugEntries := logger.entriesByLevel("debug")
+			var sawDropDebug bool
+			var summaryEntry *p2pLogEntry
+			for i := range debugEntries {
+				e := &debugEntries[i]
+				if e.msg == "tx not added to mempool" {
+					sawDropDebug = true
+				}
+				if e.msg == "processed txs from peer" {
+					summaryEntry = e
+				}
+			}
+			assert.Equal(t, tc.wantDropDebug, sawDropDebug)
+			require.NotNil(t, summaryEntry)
+
+			kv := make(map[string]interface{})
+			for i := 0; i+1 < len(summaryEntry.keyVals); i += 2 {
+				if k, ok := summaryEntry.keyVals[i].(string); ok {
+					kv[k] = summaryEntry.keyVals[i+1]
+				}
+			}
+			assert.Equal(t, tc.wantDroppedVal, kv["dropped"])
+			assert.Equal(t, tc.wantFailedVal, kv["failed"])
+		})
+	}
 }
