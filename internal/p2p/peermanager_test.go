@@ -404,6 +404,10 @@ func TestPeerManager_OnDemandOverlap(t *testing.T) {
 	id, err := pm.TryEvictNext()
 	require.NoError(t, err)
 	require.Empty(t, id, "keep an active quorum connection")
+	require.NoError(t, pm.SetProtectedPeers(nil))
+	id, err = pm.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, addr.NodeID, id, "release the archive after quorum protection ends")
 }
 
 func TestPeerManager_OnDemandReservedSlots(t *testing.T) {
