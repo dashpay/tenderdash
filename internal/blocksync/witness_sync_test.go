@@ -613,6 +613,10 @@ func TestArchivePeerFallbackAfterMissingWitness(t *testing.T) {
 		}
 		pool.AddPeer(peer)
 	}
+	pool.peerStore.Update("other", AddNumPending(maxPendingRequestsPerPeer))
+	_, available := pool.peerStore.reserveWitnessPeer(10, pool.ordinaryPeer)
+	require.False(t, available, "wait for the ordinary holder to have capacity")
+	pool.peerStore.Update("other", AddNumPending(-maxPendingRequestsPerPeer))
 	peer, ok := pool.peerStore.reserveWitnessPeer(10, pool.ordinaryPeer)
 	require.True(t, ok)
 	require.Equal(t, types.NodeID("other"), peer.peerID)

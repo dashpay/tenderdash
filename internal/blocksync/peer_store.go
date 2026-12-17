@@ -1,6 +1,8 @@
 package blocksync
 
 import (
+	"slices"
+
 	"github.com/jonboulle/clockwork"
 	"golang.org/x/exp/constraints"
 
@@ -136,20 +138,22 @@ func (p *InMemPeerStore) FindPeer(height int64) (PeerData, bool) {
 	return p.findPeer(heightBetweenPeerHeightRange(height), nil)
 }
 
-// findPeer is FindPeer for the peers that match holds. A preferred peer
-// takes precedence over any fallback, even one due for a recovery probe.
+// Choose the source class before checking capacity. A busy or cooling
+// ordinary holder still covers the sidecar, so wait for it to recover.
 func (p *InMemPeerStore) findPeer(
 	holds store.QueryFunc[types.NodeID, PeerData],
 	prefer func(PeerData) bool,
 ) (PeerData, bool) {
-	peers := p.Query(store.AndX(peerNumPendingCond(maxPendingRequestsPerPeer, "<"), holds), 0)
+	peers := p.Query(holds, 0)
+	preferred := prefer != nil && slices.ContainsFunc(peers, prefer)
 	var selected PeerData
-	priority, preferred := 0, false
+	priority := 0
 	for _, peer := range peers {
-		next := peer.service.priority(peer.numPending, false)
-		nextPreferred := next > 0 && prefer != nil && prefer(peer)
-		if (nextPreferred && !preferred) || (nextPreferred == preferred && next > priority) {
-			selected, priority, preferred = peer, next, nextPreferred
+		if peer.numPending >= maxPendingRequestsPerPeer || (preferred && !prefer(peer)) {
+			continue
+		}
+		if next := peer.service.priority(peer.numPending, false); next > priority {
+			selected, priority = peer, next
 		}
 	}
 	return selected, priority > 0
@@ -249,19 +253,6 @@ func (p *InMemPeerStore) Len() int {
 // IsZero returns true if the store doesn't have a peer yet otherwise false
 func (p *InMemPeerStore) IsZero() bool {
 	return p.store.IsZero()
-}
-
-// TODO with fixed worker pool size this condition is not needed anymore
-func peerNumPendingCond(val int32, op string) store.QueryFunc[types.NodeID, PeerData] {
-	return func(peerID types.NodeID, peer PeerData) bool {
-		switch op {
-		case "<":
-			return peer.numPending < val
-		case ">":
-			return peer.numPending > val
-		}
-		panic("unsupported operation")
-	}
 }
 
 func heightBetweenPeerHeightRange(height int64) store.QueryFunc[types.NodeID, PeerData] {
