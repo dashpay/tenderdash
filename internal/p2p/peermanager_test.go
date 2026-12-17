@@ -327,6 +327,54 @@ func TestPeerManager_Add(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestPeerManager_OnDemand(t *testing.T) {
+	ctx := t.Context()
+	a := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("a", 40))}
+	b := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("b", 40))}
+	pm, err := p2p.NewPeerManager(ctx, selfID, dbm.NewMemDB(), p2p.PeerManagerOptions{
+		OnDemandPeers:          []p2p.NodeAddress{a, b},
+		MaxConnected:           2,
+		MaxOutgoingConnections: 1,
+		MaxConnectedUpgrade:    1,
+	})
+	require.NoError(t, err)
+	addAddressToPeerManager(t, pm, a)
+	require.Empty(t, pm.TryDialNext(), "a stored address cannot trigger a dial")
+	ordinary := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("c", 40))}
+	addAddressToPeerManager(t, pm, ordinary)
+	require.Equal(t, ordinary, pm.TryDialNext())
+	require.NoError(t, pm.Dialed(ordinary))
+	require.False(t, pm.RequestOnDemandPeer())
+	require.Empty(t, pm.TryDialNext(), "the outbound slot is occupied")
+	require.True(t, pm.RotatePeer(ordinary.NodeID))
+	pm.Disconnected(ctx, ordinary.NodeID)
+	first := pm.TryDialNext()
+	require.NotEmpty(t, first)
+	require.Empty(t, pm.TryDialNext())
+	require.NoError(t, pm.DialFailed(ctx, first))
+	next := pm.TryDialNext()
+	require.NotEmpty(t, next)
+	require.NotEqual(t, first, next)
+	pm.ReleaseOnDemandPeer()
+	require.Error(t, pm.Dialed(next), "the dial completed after release")
+	require.Empty(t, pm.TryDialNext())
+	pm.RequestOnDemandPeer()
+	require.Equal(t, next, pm.TryDialNext())
+	require.NoError(t, pm.Dialed(next))
+	pm.ReleaseOnDemandPeer()
+	pm.Ready(ctx, next.NodeID, nil)
+	id, err := pm.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, next.NodeID, id)
+	pm.Disconnected(ctx, id)
+	require.NoError(t, pm.Accepted(id))
+	pm.Ready(ctx, id, nil)
+	pm.ReleaseOnDemandPeer()
+	id, err = pm.TryEvictNext()
+	require.NoError(t, err)
+	require.Empty(t, id, "a replacement inbound connection stays up")
+}
+
 func TestPeerManager_DialNext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()

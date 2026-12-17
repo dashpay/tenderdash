@@ -24,6 +24,7 @@ import (
 	"github.com/dashpay/tenderdash/internal/state/mocks"
 	"github.com/dashpay/tenderdash/internal/store"
 	"github.com/dashpay/tenderdash/internal/test/factory"
+	dbm "github.com/dashpay/tenderdash/libs/db"
 	"github.com/dashpay/tenderdash/libs/log"
 	"github.com/dashpay/tenderdash/libs/promise"
 	"github.com/dashpay/tenderdash/libs/workerpool"
@@ -597,11 +598,10 @@ func TestUnavailableSidecarRotatesAPeerWithoutIt(t *testing.T) {
 	require.NotEmpty(t, rotated)
 }
 
-// A listed archive peer whose witness base is the initial height is preferred
-// for history; one with another witness base is not.
-func TestArchivePeerPreferredForHistory(t *testing.T) {
+func TestArchivePeerFallbackAfterMissingWitness(t *testing.T) {
 	applier := newBlockApplier(mocks.NewExecutor(t), mocks.NewBlockStore(t))
-	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), applier, WithArchivePeers([]types.NodeID{"archive", "partial"}))
+	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), applier,
+		WithArchivePeers([]types.NodeID{"archive", "partial"}, nil))
 	pool.initialHeight.Store(1)
 	for _, peer := range []PeerData{
 		peerWithWitnessBase("other", 1, 100, 1),
@@ -610,16 +610,71 @@ func TestArchivePeerPreferredForHistory(t *testing.T) {
 	} {
 		pool.AddPeer(peer)
 	}
-	for range 5 {
-		peer, ok := pool.peerStore.reserveWitnessPeer(10, pool.preferredForHistory)
-		require.True(t, ok)
-		require.Equal(t, types.NodeID("archive"), peer.peerID)
-		pool.peerStore.Update(peer.peerID, AddNumPending(-1))
-	}
-	pool.peerStore.Delete("archive")
-	peer, ok := pool.peerStore.reserveWitnessPeer(10, pool.preferredForHistory)
+	peer, ok := pool.peerStore.reserveWitnessPeer(10, pool.ordinaryPeer)
 	require.True(t, ok)
-	require.Contains(t, []types.NodeID{"other", "partial"}, peer.peerID)
+	require.Equal(t, types.NodeID("other"), peer.peerID)
+	pool.peerStore.RecordMissingWitness(peer.peerID, 10)
+	pool.AddPeer(peerWithWitnessBase("other", 1, 101, 1))
+	peer, ok = pool.peerStore.reserveWitnessPeer(10, pool.ordinaryPeer)
+	require.True(t, ok)
+	require.Contains(t, []types.NodeID{"archive", "partial"}, peer.peerID)
+}
+
+func newArchiveSync(t *testing.T) (*Synchronizer, *p2p.PeerManager, p2p.NodeAddress) {
+	t.Helper()
+	archive := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("a", 40))}
+	manager, err := p2p.NewPeerManager(t.Context(), "self", dbm.NewMemDB(), p2p.PeerManagerOptions{
+		OnDemandPeers: []p2p.NodeAddress{archive},
+	})
+	require.NoError(t, err)
+	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), nil,
+		WithArchivePeers([]types.NodeID{archive.NodeID}, manager))
+	return pool, manager, archive
+}
+
+func TestArchiveDialOnlyForVerifiedGap(t *testing.T) {
+	ctx := t.Context()
+	pool, manager, archive := newArchiveSync(t)
+	pool.segwit = true
+	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, false)
+	run := func() {
+		pool.wakeWitnessRequests()
+		require.NoError(t, pool.produceWitnessJobs(ctx))
+	}
+	run()
+	require.Empty(t, manager.TryDialNext())
+	pool.markSidecarNeeded(pool.pendingToApply[1])
+	run()
+	require.Equal(t, archive, manager.TryDialNext())
+	require.NoError(t, manager.Dialed(archive))
+	manager.Ready(ctx, archive.NodeID, nil)
+	pool.pendingWitness[1] = WitnessResponse{PeerID: archive.NodeID}
+	run()
+	id, err := manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Empty(t, id, "the sidecar must survive until application")
+	pool.advance(time.Now(), 0)
+	run()
+	id, err = manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, archive.NodeID, id)
+	manager.Disconnected(ctx, id)
+	require.Empty(t, manager.TryDialNext())
+}
+
+func TestArchiveDialEndsWithBlockSync(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	pool, manager, _ := newArchiveSync(t)
+	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, true)
+	pool.wakeWitnessRequests()
+	require.NoError(t, pool.Start(ctx))
+	address, err := manager.DialNext(ctx)
+	require.NoError(t, err)
+	pool.Stop()
+	pool.Wait()
+	require.Error(t, manager.Dialed(address))
+	require.Empty(t, manager.TryDialNext())
 }
 
 // A listed archive peer whose witness base is not the initial height is
@@ -630,7 +685,7 @@ func TestArchivePeerWithAnotherWitnessBaseIsReported(t *testing.T) {
 	require.NoError(t, err)
 	applier := newBlockApplier(mocks.NewExecutor(t), mocks.NewBlockStore(t))
 	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), applier, WithLogger(logger),
-		WithArchivePeers([]types.NodeID{"archive"}))
+		WithArchivePeers([]types.NodeID{"archive"}, nil))
 	pool.initialHeight.Store(1)
 
 	pool.AddPeer(peerWithWitnessBase("archive", 1, 100, 0))

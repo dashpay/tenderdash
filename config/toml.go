@@ -361,13 +361,14 @@ bootstrap-peers = "{{ .P2P.BootstrapPeers }}"
 # Comma separated list of nodes to keep persistent connections to
 persistent-peers = "{{ .P2P.PersistentPeers }}"
 
-# Comma separated list of archive nodes, in the format of persistent-peers,
-# that block sync asks for witness sidecars older than its other peers keep.
-# An archive node keeps every sidecar from the chain's initial height. The
-# listed peers are persistent peers, each with a reserved connection slot.
+# Comma-separated archive nodes in the format of persistent-peers.
+# Block sync tries ordinary peers first. If none holds a required witness
+# sidecar, it can dial one archive node within the normal connection limits.
+# It releases that connection when the gap closes or block sync ends.
+# List a node in persistent-peers as well to keep it connected.
 witness-archive-peers = "{{ .P2P.WitnessArchivePeers }}"
 
-# If true, only peers from persistent-peers and bootstrap-peers are allowed
+# Allow only persistent-peers, bootstrap-peers and witness-archive-peers
 # to connect (inbound and outbound).
 allowlist-only = {{ .P2P.AllowlistOnly }}
 

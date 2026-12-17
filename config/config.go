@@ -762,12 +762,12 @@ type P2PConfig struct { //nolint: maligned
 	// Comma separated list of nodes to keep persistent connections to
 	PersistentPeers string `mapstructure:"persistent-peers"`
 
-	// Comma separated list of archive nodes, in the format of PersistentPeers,
-	// that block sync asks for witness sidecars older than its other peers keep.
-	// They are persistent peers.
+	// Comma-separated fallback nodes in the format of PersistentPeers. Block
+	// sync dials one on demand for a missing witness sidecar and releases it
+	// when no longer needed. This setting reserves no connection slots.
 	WitnessArchivePeers string `mapstructure:"witness-archive-peers"`
 
-	// If true, only peers from persistent-peers and bootstrap-peers are allowed
+	// Allow only persistent-peers, bootstrap-peers and witness-archive-peers
 	// to connect (inbound and outbound).
 	AllowlistOnly bool `mapstructure:"allowlist-only"`
 

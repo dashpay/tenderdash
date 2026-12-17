@@ -413,7 +413,7 @@ func makeNode(
 		eventBus,
 		blocksync.WithSynchronizerOptions(
 			blocksync.WithPeerRotator(peerManager),
-			blocksync.WithArchivePeers(archivePeers),
+			blocksync.WithArchivePeers(archivePeers, peerManager),
 		),
 		blocksync.WithSynchronizerOptions(anchorOpts...),
 	)
@@ -941,7 +941,7 @@ func buildAllowlist(conf *config.Config) (map[types.NodeID]struct{}, error) {
 		return nil
 	}
 
-	for _, p := range persistentPeerAddresses(conf.P2P) {
+	for _, p := range tmstrings.SplitAndTrimEmpty(conf.P2P.PersistentPeers+","+conf.P2P.WitnessArchivePeers, ",", " ") {
 		if err := addPeer(p); err != nil {
 			return nil, err
 		}

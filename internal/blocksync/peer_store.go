@@ -136,8 +136,8 @@ func (p *InMemPeerStore) FindPeer(height int64) (PeerData, bool) {
 	return p.findPeer(heightBetweenPeerHeightRange(height), nil)
 }
 
-// findPeer is FindPeer for the peers that match holds. Among peers of the same
-// service priority, one that prefer accepts goes first; prefer may be nil.
+// findPeer is FindPeer for the peers that match holds. A preferred peer
+// takes precedence over any fallback, even one due for a recovery probe.
 func (p *InMemPeerStore) findPeer(
 	holds store.QueryFunc[types.NodeID, PeerData],
 	prefer func(PeerData) bool,
@@ -148,7 +148,7 @@ func (p *InMemPeerStore) findPeer(
 	for _, peer := range peers {
 		next := peer.service.priority(peer.numPending, false)
 		nextPreferred := next > 0 && prefer != nil && prefer(peer)
-		if next > priority || (next == priority && nextPreferred && !preferred) {
+		if (nextPreferred && !preferred) || (nextPreferred == preferred && next > priority) {
 			selected, priority, preferred = peer, next, nextPreferred
 		}
 	}
