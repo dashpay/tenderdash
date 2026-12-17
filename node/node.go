@@ -828,6 +828,7 @@ func getRouterConfig(conf *config.Config, appClient abciclient.Client) (p2p.Rout
 		DialTimeout:                   conf.P2P.DialTimeout,
 		IncomingConnectionWindow:      conf.P2P.IncomingConnectionWindow,
 		MaxIncomingConnectionAttempts: conf.P2P.MaxIncomingConnectionAttempts,
+		RecvQueueBytesDisabled:        conf.P2P.RecvBudgetBytes == 0,
 	}
 
 	var filterByID func(context.Context, types.NodeID) error

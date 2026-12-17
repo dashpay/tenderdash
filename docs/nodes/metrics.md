@@ -77,6 +77,8 @@ The following metrics are available:
 | p2p_router_channel_queue_send           | Histogram |                 | The time taken to send on a p2p channel's queue which will later be consumed by the corresponding service                                  |
 | p2p_router_channel_queue_dropped_msgs   | Counter   | ch_id           | The number of messages dropped from a peer's queue for a specific p2p channel                                                              |
 | p2p_peer_queue_msg_size                 | Gauge     | ch_id           | The size of messages sent over a peer's queue for a specific p2p channel                                                                   |
+| p2p_router_channel_recv_bytes           | Gauge     | ch_id           | Bytes the router accounts for inbound messages held for a channel until its reactor takes them (accounted bytes, not heap)                 |
+| p2p_router_channel_recv_bytes_dropped_msgs | Counter | ch_id           | Inbound messages dropped because the channel's inbound byte cap was full                                                                   |
 | mempool_size                            | Gauge     |                 | Number of uncommitted transactions                                                                                                         |
 | mempool_tx_size_bytes                   | Histogram |                 | transaction sizes in bytes                                                                                                                 |
 | mempool_failed_txs                      | Counter   |                 | number of failed transactions                                                                                                              |

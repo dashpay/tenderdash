@@ -85,7 +85,7 @@ func TestPQSchedulerPeerQueueIsBoundedWithoutBlocking(t *testing.T) {
 	// frees an enqueue slot and is admitted once draining makes room.
 	ceiling := queueBufferDefault*simpleQueueCapacityMultiplier + cap(q.enqueueCh) + cap(q.dequeueCh) + 1
 	require.LessOrEqual(t, held, ceiling)
-	simple := newSimplePriorityQueue(ctx, queueBufferDefault, NopMetrics(), func(ChannelID) uint { return 0 })
+	simple := newSimplePriorityQueue(ctx, queueBufferDefault, NopMetrics(), func(ChannelID) uint { return 0 }, overflowDrop)
 	defer simple.close()
 	require.LessOrEqual(t, ceiling, simple.maxSize+cap(simple.input)+cap(simple.output),
 		"the peer queue may hold more than a simple-priority peer queue")

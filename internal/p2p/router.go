@@ -8,6 +8,7 @@ import (
 	"net"
 	"reflect"
 	"runtime"
+	"strconv"
 	"time"
 
 	sync "github.com/sasha-s/go-deadlock"
@@ -72,6 +73,10 @@ type RouterOptions struct {
 	// are used to dial peers. This defaults to the value of
 	// runtime.NumCPU.
 	NumConcurrentDials func() int
+
+	// RecvQueueBytesDisabled turns off the per-channel inbound byte caps
+	// (ChannelDescriptor.RecvQueueBytes).
+	RecvQueueBytesDisabled bool
 }
 
 const (
@@ -179,6 +184,8 @@ type Router struct {
 	channelMtx    sync.RWMutex
 	ctx           context.Context
 	channelQueues map[ChannelID]queue // inbound messages from all peers to a single channel
+	// inbound bytes held per channel; no entry when the caps are disabled
+	channelRecvBudgets map[ChannelID]*channelRecvBudget
 }
 
 type deliverySet struct {
@@ -221,6 +228,8 @@ func NewRouter(
 		channelQueues: map[ChannelID]queue{},
 		peerQueues:    map[types.NodeID]queue{},
 		peerChannels:  make(map[types.NodeID]ChannelIDSet),
+
+		channelRecvBudgets: map[ChannelID]*channelRecvBudget{},
 	}
 
 	router.BaseService = service.NewBaseService(logger, "router", router)
@@ -249,8 +258,8 @@ func (r *Router) createQueueFactory(ctx context.Context) (func(size int, overflo
 		}, nil
 
 	case queueTypeSimplePriority:
-		return func(size int, _ queueOverflow) queue {
-			return newSimplePriorityQueue(ctx, size, r.metrics, r.channelPriority)
+		return func(size int, overflow queueOverflow) queue {
+			return newSimplePriorityQueue(ctx, size, r.metrics, r.channelPriority, overflow)
 		}, nil
 
 	default:
@@ -298,6 +307,17 @@ func (r *Router) OpenChannel(ctx context.Context, chDesc *ChannelDescriptor) (Ch
 	if _, ok := r.channelQueues[id]; ok {
 		return nil, fmt.Errorf("channel %v already exists", id)
 	}
+	recvBytes, err := resolveRecvQueueBytes(*chDesc)
+	if err != nil {
+		return nil, err
+	}
+	r.logger.Debug("opening channel", "channel", chDesc.Name, "ch_id", id,
+		"recv_queue_bytes", recvBytes, "recv_queue_bytes_disabled", r.options.RecvQueueBytesDisabled)
+	var recvBudget *channelRecvBudget
+	if !r.options.RecvQueueBytesDisabled {
+		recvBudget = newChannelRecvBudget(recvBytes, r.metrics.RouterChannelRecvBytes.With("ch_id", strconv.Itoa(int(id))))
+		r.channelRecvBudgets[id] = recvBudget
+	}
 	r.chDescs[id] = chDesc
 
 	queue := r.queueFactory(chDesc.RecvBufferCapacity, overflowWait)
@@ -320,6 +340,11 @@ func (r *Router) OpenChannel(ctx context.Context, chDesc *ChannelDescriptor) (Ch
 		defer func() {
 			r.channelMtx.Lock()
 			delete(r.channelQueues, id)
+			delete(r.channelRecvBudgets, id)
+			// Retired before a reopened channel can publish under the same ch_id.
+			if recvBudget != nil {
+				recvBudget.retire()
+			}
 			r.channelMtx.Unlock()
 			queue.close()
 			<-queue.closed()
@@ -330,6 +355,7 @@ func (r *Router) OpenChannel(ctx context.Context, chDesc *ChannelDescriptor) (Ch
 		stopCancel()
 		cancel()
 		delete(r.channelQueues, id)
+		delete(r.channelRecvBudgets, id)
 		abandoned = queue
 		return nil, errors.New("router is stopping")
 	}
@@ -983,6 +1009,7 @@ func (r *Router) receivePeer(ctx, ioCtx context.Context, peerID types.NodeID, co
 		r.channelMtx.RLock()
 		queue, queueOk := r.channelQueues[chID]
 		chDesc, chDescOk := r.chDescs[chID]
+		recvBudget := r.channelRecvBudgets[chID]
 		r.channelMtx.RUnlock()
 
 		if !queueOk || !chDescOk {
@@ -992,8 +1019,16 @@ func (r *Router) receivePeer(ctx, ioCtx context.Context, peerID types.NodeID, co
 			continue
 		}
 
+		// Charged before decoding, so a full channel costs no decode work.
+		charge, ok := recvBudget.charge(recvChargeBytes(cap(bz), len(bz)))
+		if !ok {
+			r.metrics.RouterChannelRecvBytesDroppedMsgs.With("ch_id", strconv.Itoa(int(chID))).Add(1)
+			continue
+		}
+
 		var protoEnvelope p2p.Envelope
 		if err := proto.Unmarshal(bz, &protoEnvelope); err != nil {
+			charge.release()
 			// Authenticated frames must contain valid protobuf, even with unknown fields.
 			err = fmt.Errorf("%w: undecodable message: %w", ErrInvalidData, err)
 			r.reportPeerError(ctx, PeerError{NodeID: peerID, Err: err, ConnID: connID})
@@ -1001,6 +1036,7 @@ func (r *Router) receivePeer(ctx, ioCtx context.Context, peerID types.NodeID, co
 		}
 		envelope, err := EnvelopeFromProto(protoEnvelope)
 		if err != nil {
+			charge.release()
 			if errors.Is(err, ErrTooManyEnvelopeAttributes) || errors.Is(err, ErrEnvelopeAttributesTooLarge) {
 				err = fmt.Errorf("%w: %w", ErrInvalidData, err)
 				r.reportPeerError(ctx, PeerError{NodeID: peerID, Err: err, ConnID: connID})
@@ -1019,6 +1055,7 @@ func (r *Router) receivePeer(ctx, ioCtx context.Context, peerID types.NodeID, co
 		// Stamp the connection generation before the envelope enters the shared
 		// per-channel queue, where it loses all connection identity but its NodeID.
 		envelope.ConnID = connID
+		envelope.recvCharge = charge
 
 		// stop previous timeout counter and drain the timeout channel
 		timeout.Stop()
@@ -1034,6 +1071,11 @@ func (r *Router) receivePeer(ctx, ioCtx context.Context, peerID types.NodeID, co
 
 		select {
 		case queue.enqueue() <- envelope:
+			// A buffered send can succeed after the worker drains its input.
+			// Overlapping releases share the same idempotent charge.
+			if q, ok := queue.(*simpleQueue); ok && q.draining.Load() {
+				envelope.releaseRecvCharge()
+			}
 			// len(bz) is the exact wire size we just read. Deriving it with
 			// proto.Size means walking the whole decoded message again, which for a
 			// block-sized message is a full extra pass on the receive hot path.
@@ -1045,9 +1087,11 @@ func (r *Router) receivePeer(ctx, ioCtx context.Context, peerID types.NodeID, co
 			// r.logger.Debug("received message", "peer", peerID, "msg", msg)
 
 		case <-queue.closed():
+			envelope.releaseRecvCharge()
 			r.logger.Debug("channel closed, dropping message", "peer", peerID, "channel", chID)
 
 		case <-timeout.C:
+			envelope.releaseRecvCharge()
 			r.logger.Debug("dropping message from peer due to enqueue timeout",
 				"peer", peerID,
 				"channel", chID,
@@ -1058,6 +1102,7 @@ func (r *Router) receivePeer(ctx, ioCtx context.Context, peerID types.NodeID, co
 			)
 
 		case <-ioCtx.Done():
+			envelope.releaseRecvCharge()
 			r.logger.Debug("receivePeer: ctx is done", "peer", peerID, "channel", chID)
 			return nil
 		}

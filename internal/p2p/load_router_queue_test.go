@@ -27,7 +27,7 @@ func TestLoadRouterSharedQueueOccupancyAndDrops(t *testing.T) {
 
 	// Use a small queue to reach its ceiling quickly.
 	const capacity = 8
-	q := newSimplePriorityQueue(ctx, capacity, NopMetrics(), func(ChannelID) uint { return 0 })
+	q := newSimplePriorityQueue(ctx, capacity, NopMetrics(), func(ChannelID) uint { return 0 }, overflowDrop)
 	// The queue holds envelopes in three places: waiting in the input buffer,
 	// in the heap, and popped into the output buffer. The heap is trimmed to
 	// maxSize on every push. The run loop holds one envelope in none of these
