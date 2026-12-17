@@ -608,6 +608,9 @@ func TestArchivePeerFallbackAfterMissingWitness(t *testing.T) {
 		peerWithWitnessBase("partial", 1, 100, 5),
 		peerWithWitnessBase("archive", 1, 100, 1),
 	} {
+		if peer.peerID == "archive" {
+			peer.service.probation = true // a recovery probe is due
+		}
 		pool.AddPeer(peer)
 	}
 	peer, ok := pool.peerStore.reserveWitnessPeer(10, pool.ordinaryPeer)
@@ -664,7 +667,19 @@ func TestArchiveDialOnlyForVerifiedGap(t *testing.T) {
 	run()
 	require.Empty(t, manager.TryDialNext())
 	pool.AddPeer(peerWithWitnessBase("ordinary", 1, 100, 2))
+	require.True(t, pool.needsArchive(), "advertised coverage may be stale")
+	peer, ok := pool.peerStore.reserveWitnessPeer(2, pool.ordinaryPeer)
+	require.True(t, ok)
+	pool.peerStore.RecordMissingWitness(peer.peerID, 2)
+	pool.AddPeer(peerWithWitnessBase("ordinary", 1, 101, 2))
+	run()
+	id, err = manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Empty(t, id, "a stale status must not trigger archive turnover")
 	pool.pendingWitness[2] = WitnessResponse{PeerID: "ordinary"}
+	require.True(t, pool.needsArchive(), "the sidecar has not been applied")
+	clock := clockwork.NewFakeClockAt(time.Now().Add(2 * sidecarReportInterval))
+	pool.clock = clock
 	run()
 	id, err = manager.TryEvictNext()
 	require.NoError(t, err)
@@ -701,6 +716,30 @@ func TestAppliedArchivePrefetchExtendsDemand(t *testing.T) {
 	id, err := manager.TryEvictNext()
 	require.NoError(t, err)
 	require.Empty(t, id)
+}
+
+func TestArchiveReleasedAfterOrdinarySidecarApplied(t *testing.T) {
+	ctx := t.Context()
+	pool, manager, archive := newArchiveSync(t)
+	pool.segwit = true
+	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, true)
+	pool.reportUnavailableSidecar(1)
+	require.Equal(t, archive, manager.TryDialNext())
+	require.NoError(t, manager.Dialed(archive))
+	manager.Ready(ctx, archive.NodeID, nil)
+	applier, wb, _ := newWitnessApplier(ctx, t)
+	pool.applier = applier
+	pool.pendingToApply[1] = BlockResponse{
+		Height: 1, BlockBytes: wb.served, Commit: wb.commit, WitnessHeader: wb.block.WitnessPartSetHeader,
+	}
+	pool.pendingWitness[1] = WitnessResponse{PeerID: "ordinary", Witness: wb.sidecar}
+	_, err := pool.applyBlock(ctx)
+	require.NoError(t, err)
+	pool.wakeWitnessRequests()
+	require.NoError(t, pool.produceWitnessJobs(ctx))
+	id, err := manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, archive.NodeID, id)
 }
 
 func TestArchiveUnavailableReport(t *testing.T) {

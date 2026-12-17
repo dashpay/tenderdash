@@ -1744,6 +1744,15 @@ func TestWitnessArchivePeersAreOnDemand(t *testing.T) {
 	require.NoError(t, err)
 	require.NoError(t, opts.FilterPeerByID(ctx, archive))
 
+	cfg.P2P.BootstrapPeers = cfg.P2P.WitnessArchivePeers
+	bootstrap, closeBootstrap, err := createPeerManager(ctx, cfg, memDB,
+		types.NodeID(strings.Repeat("ff", 20)), p2p.NopMetrics(), log.NewNopLogger())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, closeBootstrap()) }()
+	require.False(t, bootstrap.RequestOnDemandPeer())
+	require.Equal(t, archive, bootstrap.TryDialNext().NodeID)
+	cfg.P2P.BootstrapPeers = ""
+
 	cfg.P2P.PersistentPeers = cfg.P2P.WitnessArchivePeers
 	persistent, closePersistent, err := createPeerManager(ctx, cfg, memDB,
 		types.NodeID(strings.Repeat("ff", 20)), p2p.NopMetrics(), log.NewNopLogger())

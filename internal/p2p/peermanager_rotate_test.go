@@ -92,6 +92,39 @@ func TestPeerManagerRotationDelayDoubles(t *testing.T) {
 	}
 }
 
+func TestPeerManagerArchiveRotationDelayDoubles(t *testing.T) {
+	ctx := t.Context()
+	archive := rotationAddress("a")
+	m, err := NewPeerManager(ctx, rotationAddress("f").NodeID, dbm.NewMemDB(), PeerManagerOptions{
+		OnDemandPeers: []NodeAddress{archive},
+	})
+	require.NoError(t, err)
+	m.RequestOnDemandPeer()
+	for _, want := range []time.Duration{time.Minute, 2 * time.Minute} {
+		require.Equal(t, archive, m.TryDialNext())
+		require.NoError(t, m.Dialed(archive))
+		m.Ready(ctx, archive.NodeID, nil)
+		m.RequestOnDemandPeer()
+		start := time.Now()
+		m.RequestOnDemandPeer()
+		id, err := m.TryEvictNext()
+		require.NoError(t, err)
+		require.Equal(t, archive.NodeID, id)
+		m.Disconnected(ctx, id)
+		rotation := m.rotated[id]
+		require.InDelta(t, want.Seconds(), rotation.until.Sub(start).Seconds(), 1)
+		rotation.until = time.Now()
+		m.rotated[id] = rotation
+		if want == time.Minute {
+			// Another rotation prunes history while the archive has no store entry.
+			other := rotationAddress("b")
+			connect(ctx, t, m, other)
+			require.True(t, m.RotatePeer(other.NodeID))
+			m.Disconnected(ctx, other.NodeID)
+		}
+	}
+}
+
 func TestPeerManagerRotationForgetsOnlyExpiredPrunedPeers(t *testing.T) {
 	ctx := t.Context()
 	m, err := NewPeerManager(ctx, rotationAddress("f").NodeID, dbm.NewMemDB(), PeerManagerOptions{})
