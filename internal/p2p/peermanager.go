@@ -981,20 +981,44 @@ func (m *PeerManager) tryDialNext() (NodeAddress, time.Duration) {
 	}
 
 	ranked := m.store.Ranked()
+	firstArchive := -1
 	if m.requested && m.onDemandID == "" && !outgoingFull &&
 		(m.options.MaxConnected == 0 || len(m.connected)+len(m.dialing) < int(m.options.MaxConnected)) {
+		// Let persistent and quorum peers reconnect before using a spare
+		// slot for an archive. Preserve the store's ranking within each group.
 		candidates := make([]*peerInfo, 0, len(m.onDemand)+len(ranked))
+		for _, peer := range ranked {
+			if peer.hasReservedSlot() {
+				candidates = append(candidates, peer)
+			}
+		}
+		firstArchive = len(candidates)
 		for id, peer := range m.onDemand {
 			if stored, ok := m.store.Get(id); ok {
 				peer.LastDisconnected = stored.LastDisconnected
 			}
 			candidates = append(candidates, peer)
 		}
-		ranked = append(candidates, ranked...)
+		for _, peer := range ranked {
+			if !peer.hasReservedSlot() {
+				candidates = append(candidates, peer)
+			}
+		}
+		ranked = candidates
 	}
-	for _, peer := range ranked {
+	skipArchive := false
+	for i, peer := range ranked {
+		// Without upgrades a reserved peer waiting for a retry cannot
+		// reclaim the last slot from an archive once connected.
+		if i == firstArchive && nextRetry != retryNever && m.options.MaxConnectedUpgrade == 0 {
+			skipArchive = outgoing+1 == int(m.options.MaxOutgoingConnections) ||
+				len(m.connected)+len(m.dialing)+1 == int(m.options.MaxConnected)
+		}
 		// A matching address from a previous run or PEX must not start a dial.
 		fallback := m.onDemand[peer.ID]
+		if skipArchive && peer == fallback {
+			continue
+		}
 		if fallback != nil && fallback != peer && !peer.hasReservedSlot() {
 			continue
 		}

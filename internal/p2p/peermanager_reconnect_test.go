@@ -27,6 +27,33 @@ func reconnectManager(t *testing.T, options p2p.PeerManagerOptions) *p2p.PeerMan
 	return manager
 }
 
+func TestPeerManager_OnDemandReservedReconnect(t *testing.T) {
+	archive, reserved := reconnectAddress("a"), reconnectAddress("b")
+	for _, tc := range []struct {
+		name     string
+		upgrades uint16
+	}{{"no upgrades", 0}, {"upgrade available", 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			pm := reconnectManager(t, p2p.PeerManagerOptions{
+				OnDemandPeers: []p2p.NodeAddress{archive},
+				MaxConnected:  2, MaxOutgoingConnections: 1, MaxConnectedUpgrade: tc.upgrades,
+				DisconnectCooldownPeriod: time.Minute,
+			})
+			require.NoError(t, pm.SetProtectedPeers([]types.NodeID{reserved.NodeID}))
+			addAddressToPeerManager(t, pm, reserved)
+			pm.RequestOnDemandPeer()
+			require.Equal(t, reserved, pm.TryDialNext())
+			require.NoError(t, pm.Dialed(reserved))
+			pm.Disconnected(t.Context(), reserved.NodeID)
+			if tc.upgrades == 0 {
+				require.Empty(t, pm.TryDialNext(), "keep the only slot available for the reserved peer")
+			} else {
+				require.Equal(t, archive, pm.TryDialNext(), "use the slot during cooldown when upgrades can reclaim it")
+			}
+		})
+	}
+}
+
 func TestPeerManager_PersistentReconnect(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

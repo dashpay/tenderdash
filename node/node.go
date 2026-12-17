@@ -951,7 +951,7 @@ func buildAllowlist(conf *config.Config) (map[types.NodeID]struct{}, error) {
 	if len(allowedIDs) == 0 {
 		return nil, fmt.Errorf(
 			"allowlist-only enabled but no NodeIDs found in persistent-peers, bootstrap-peers or witness-archive-peers, "+
-				"include NodeID@host:port entries or disable allowlist-only "+
+				"include a NodeID@host:port entry in persistent-peers or bootstrap-peers or disable allowlist-only "+
 				"(persistent-peers=%q bootstrap-peers=%q witness-archive-peers=%q)",
 			conf.P2P.PersistentPeers,
 			conf.P2P.BootstrapPeers,

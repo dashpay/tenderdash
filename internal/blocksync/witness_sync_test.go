@@ -802,6 +802,8 @@ func TestArchiveBlockedByReservedSlotStillRotatesInboundPeer(t *testing.T) {
 	manager.Disconnected(ctx, id)
 	require.Empty(t, manager.TryDialNext(), "the persistent peer still occupies the outgoing slot")
 	manager.Disconnected(ctx, persistent.NodeID)
+	require.Equal(t, persistent, manager.TryDialNext(), "the persistent peer reconnects first")
+	require.NoError(t, manager.DialFailed(ctx, persistent))
 	require.Equal(t, archive, manager.TryDialNext(), "the archive request remains pending")
 }
 
