@@ -192,10 +192,10 @@ type (
 		// archivePeers are the peers listed in witness-archive-peers, set before
 		// the synchronizer starts, and initialHeight the chain's initial height,
 		// which an archive peer's witness base is.
-		archivePeers     map[types.NodeID]bool
-		archiveDialer    *p2p.PeerManager
-		archiveRequested bool // owned by the witness request loop
-		initialHeight    atomic.Int64
+		archivePeers  map[types.NodeID]bool
+		archiveDialer *p2p.PeerManager
+		archiveUntil  time.Time // idle deadline owned by the witness request loop
+		initialHeight atomic.Int64
 		// archiveWarned holds the witness base last reported for a listed peer
 		// whose witness base is not initialHeight. Guarded by mtx.
 		archiveWarned map[types.NodeID]int64

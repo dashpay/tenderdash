@@ -375,6 +375,31 @@ func TestPeerManager_OnDemand(t *testing.T) {
 	require.Empty(t, id, "a replacement inbound connection stays up")
 }
 
+func TestPeerManager_OnDemandOverlap(t *testing.T) {
+	ctx := t.Context()
+	a := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("a", 40))}
+	b := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("b", 40))}
+	pm, err := p2p.NewPeerManager(ctx, selfID, dbm.NewMemDB(), p2p.PeerManagerOptions{
+		OnDemandPeers: []p2p.NodeAddress{a, b},
+	})
+	require.NoError(t, err)
+	pm.RequestOnDemandPeer()
+	addr := pm.TryDialNext()
+	require.NoError(t, pm.Accepted(addr.NodeID))
+	require.Error(t, pm.Dialed(addr))
+	require.Empty(t, pm.TryDialNext(), "wait for status when an inbound connection won")
+	pm.Disconnected(ctx, addr.NodeID)
+	pm.RequestOnDemandPeer()
+	addr = pm.TryDialNext()
+	require.NoError(t, pm.Dialed(addr))
+	pm.Ready(ctx, addr.NodeID, nil)
+	require.NoError(t, pm.SetProtectedPeers([]types.NodeID{addr.NodeID}))
+	pm.ReleaseOnDemandPeer()
+	id, err := pm.TryEvictNext()
+	require.NoError(t, err)
+	require.Empty(t, id, "keep an active quorum connection")
+}
+
 func TestPeerManager_DialNext(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
