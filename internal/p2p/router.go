@@ -258,8 +258,8 @@ func (r *Router) createQueueFactory(ctx context.Context) (func(size int, overflo
 		}, nil
 
 	case queueTypeSimplePriority:
-		return func(size int, _ queueOverflow) queue {
-			return newSimplePriorityQueue(ctx, size, r.metrics, r.channelPriority)
+		return func(size int, overflow queueOverflow) queue {
+			return newSimplePriorityQueue(ctx, size, r.metrics, r.channelPriority, overflow)
 		}, nil
 
 	default:

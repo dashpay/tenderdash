@@ -473,7 +473,7 @@ func TestReceivePeerReleasesRecvChargeOnDrop(t *testing.T) {
 			q := newFIFOQueue(0) // never read, so a valid message cannot be queued
 			if tc.trim {
 				// With no heap space every accepted envelope is trimmed.
-				q = newSimplePriorityQueue(ctx, 0, NopMetrics(), f.router.channelPriority)
+				q = newSimplePriorityQueue(ctx, 0, NopMetrics(), f.router.channelPriority, overflowWait)
 			}
 			if tc.closed {
 				q.close()
@@ -521,7 +521,7 @@ func TestSimpleQueueCloseReleasesRecvCharge(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	b := newChannelRecvBudget(1000, discard.NewGauge())
-	q := newSimplePriorityQueue(ctx, 2, NopMetrics(), func(ChannelID) uint { return 0 })
+	q := newSimplePriorityQueue(ctx, 2, NopMetrics(), func(ChannelID) uint { return 0 }, overflowWait)
 	q.output <- chargedEnvelope(t, b, 10)
 	enqueueSimpleQueue(t, ctx, q, chargedEnvelope(t, b, 20))
 	waitSimpleQueueInput(t, ctx, q)
@@ -537,7 +537,7 @@ func TestSimpleQueueLateEnqueueReleasesRecvCharge(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	f := newPunishFixture(ctx, t, 10)
-	q := newSimplePriorityQueue(ctx, 2, NopMetrics(), f.router.channelPriority)
+	q := newSimplePriorityQueue(ctx, 2, NopMetrics(), f.router.channelPriority, overflowWait)
 	b := newChannelRecvBudget(1<<20, discard.NewGauge())
 	f.router.chDescs[1] = &ChannelDescriptor{ID: 1, Name: "test"}
 	f.router.channelQueues[1] = q

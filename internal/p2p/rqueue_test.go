@@ -22,7 +22,7 @@ func TestSimpleQueue(t *testing.T) {
 		offered        = 100
 	)
 	// Offer every envelope before draining the queue to exercise eviction.
-	sq := newSimplePriorityQueue(ctx, queueSize, NopMetrics(), func(ChannelID) uint { return 0 })
+	sq := newSimplePriorityQueue(ctx, queueSize, NopMetrics(), func(ChannelID) uint { return 0 }, overflowDrop)
 	dropped := make(chan struct{}, offered)
 	for i := 0; i < offered; i++ {
 		e := Envelope{From: "merlin"}
@@ -46,4 +46,16 @@ func TestSimpleQueue(t *testing.T) {
 	// The pending send is still in the heap. Any in-flight input is pushed
 	// and the heap is trimmed before the worker can send again.
 	require.LessOrEqual(t, seen, maxDelivered, "retained envelopes exceed the heap, input and output bounds")
+}
+
+func TestSimpleQueuePeerCloseKeepsBufferedOutput(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	r := simpleQueueTestRouter(t, ctx, NopMetrics())
+	q := r.getOrMakeQueue("peer", ChannelIDSet{1: {}}).(*simpleQueue)
+	enqueueSimpleQueue(t, ctx, q, Envelope{ChannelID: 1})
+	require.Eventually(t, func() bool { return len(q.output) == 1 }, time.Second, time.Millisecond)
+	q.close()
+	<-q.closed()
+	require.Len(t, q.output, 1, "the peer's buffered output must remain available to sendPeer")
 }
