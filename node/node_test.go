@@ -1721,9 +1721,7 @@ func TestSeedNodeWithoutPrivateValidator(t *testing.T) {
 	}
 }
 
-// Peers listed in witness-archive-peers are persistent peers, allowed under
-// allowlist-only, and passed to block sync.
-func TestWitnessArchivePeersArePersistentPeers(t *testing.T) {
+func TestWitnessArchivePeersAreOnDemand(t *testing.T) {
 	ctx := t.Context()
 	cfg := config.TestConfig()
 	archive := types.NodeID(strings.Repeat("a", 40))
@@ -1734,7 +1732,8 @@ func TestWitnessArchivePeersArePersistentPeers(t *testing.T) {
 		types.NodeID(strings.Repeat("ff", 20)), p2p.NopMetrics(), log.NewNopLogger())
 	require.NoError(t, err)
 	defer func() { require.NoError(t, closePeerManager()) }()
-	require.Equal(t, p2p.PeerScorePersistent, peerManager.Scores()[archive])
+	require.NotEqual(t, p2p.PeerScorePersistent, peerManager.Scores()[archive])
+	require.Empty(t, peerManager.TryDialNext())
 
 	ids, err := witnessArchivePeerIDs(cfg.P2P)
 	require.NoError(t, err)
@@ -1744,6 +1743,17 @@ func TestWitnessArchivePeersArePersistentPeers(t *testing.T) {
 	opts, err := getRouterConfig(cfg, nil)
 	require.NoError(t, err)
 	require.NoError(t, opts.FilterPeerByID(ctx, archive))
+
+	cfg.P2P.PersistentPeers = cfg.P2P.WitnessArchivePeers
+	persistent, closePersistent, err := createPeerManager(ctx, cfg, memDB,
+		types.NodeID(strings.Repeat("ff", 20)), p2p.NopMetrics(), log.NewNopLogger())
+	require.NoError(t, err)
+	defer func() { require.NoError(t, closePersistent()) }()
+	require.Equal(t, p2p.PeerScorePersistent, persistent.Scores()[archive])
+	address := persistent.TryDialNext()
+	require.Equal(t, archive, address.NodeID)
+	persistent.ReleaseOnDemandPeer()
+	require.NoError(t, persistent.Dialed(address))
 
 	cfg.P2P.WitnessArchivePeers = "not an address"
 	_, closer, err := createPeerManager(ctx, cfg, memDB,

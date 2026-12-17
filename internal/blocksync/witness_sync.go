@@ -48,8 +48,11 @@ func WithPeerRotator(rotator PeerRotator) OptionFunc {
 }
 
 // WithArchivePeers sets the peers listed in witness-archive-peers.
-func WithArchivePeers(peerIDs []types.NodeID) OptionFunc {
+func WithArchivePeers(peerIDs []types.NodeID, dialer *p2p.PeerManager) OptionFunc {
 	return func(s *Synchronizer) {
+		if len(peerIDs) > 0 {
+			s.archiveDialer = dialer
+		}
 		s.archivePeers = make(map[types.NodeID]bool, len(peerIDs))
 		for _, peerID := range peerIDs {
 			s.archivePeers[peerID] = true
@@ -57,15 +60,12 @@ func WithArchivePeers(peerIDs []types.NodeID) OptionFunc {
 	}
 }
 
-// preferredForHistory says peer is a listed archive peer that holds every
-// sidecar from the initial height.
-func (s *Synchronizer) preferredForHistory(peer PeerData) bool {
-	return s.archivePeers[peer.peerID] && peer.witnessBase == s.initialHeight.Load()
+func (s *Synchronizer) ordinaryPeer(peer PeerData) bool {
+	return !s.archivePeers[peer.peerID]
 }
 
 // checkArchivePeer reports, once per witness base, a listed archive peer whose
-// witness base is not the initial height. It stays a persistent peer and is not
-// preferred for history.
+// witness base is not the initial height.
 func (s *Synchronizer) checkArchivePeer(peer PeerData) {
 	if !s.archivePeers[peer.peerID] {
 		return
@@ -83,7 +83,7 @@ func (s *Synchronizer) checkArchivePeer(peer PeerData) {
 	if ok && warned == peer.witnessBase {
 		return
 	}
-	s.logger.Warn("listed archive peer does not hold every sidecar, not preferring it for history",
+	s.logger.Warn("listed archive peer does not hold every sidecar",
 		"peer", peer.peerID,
 		"witness_base", peer.witnessBase,
 		"initial_height", initialHeight,
@@ -230,7 +230,7 @@ func (s *Synchronizer) reserveWitnessJob(
 	if !s.canRequestWitnessLocked(height) {
 		return witnessAssignment{}, nil, nil, false
 	}
-	peer, ok := s.peerStore.reserveWitnessPeer(height, s.preferredForHistory)
+	peer, ok := s.peerStore.reserveWitnessPeer(height, s.ordinaryPeer)
 	if !ok {
 		return witnessAssignment{}, nil, nil, true
 	}
@@ -257,6 +257,36 @@ func (s *Synchronizer) releaseUnsentWitnessRequest(height int64, requestID uint6
 	s.peerStore.Update(req.peerID, AddNumPending(-1))
 }
 
+// Keep the connection through application. Disconnecting its provider
+// invalidates both a pending sidecar and an in-flight request.
+func (s *Synchronizer) needsArchive() bool {
+	s.mtx.RLock()
+	defer s.mtx.RUnlock()
+	if witness, ok := s.pendingWitness[s.height]; ok {
+		return s.archivePeers[witness.PeerID]
+	}
+	if req, ok := s.witnessInFlight[s.height]; ok {
+		return s.archivePeers[req.peerID]
+	}
+	if !s.pendingToApply[s.height].sidecarNeeded || s.anchor.covers(s.height) {
+		return false
+	}
+	holds := witnessHeldBy(s.height)
+	for _, peer := range s.peerStore.All() {
+		if s.ordinaryPeer(peer) && holds(peer.peerID, peer) {
+			return false
+		}
+	}
+	return true
+}
+
+func (s *Synchronizer) releaseArchive() {
+	if s.archiveRequested {
+		s.archiveDialer.ReleaseOnDemandPeer()
+		s.archiveRequested = false
+	}
+}
+
 // produceWitnessJobs requests, once woken or once a second, the sidecars
 // witnessHeights allows from peers that report holding them.
 func (s *Synchronizer) produceWitnessJobs(ctx context.Context) error {
@@ -265,6 +295,9 @@ func (s *Synchronizer) produceWitnessJobs(ctx context.Context) error {
 		return ctx.Err()
 	case <-s.witnessWake:
 	case <-s.clock.After(time.Second):
+	}
+	if s.archiveRequested && !s.needsArchive() {
+		s.releaseArchive()
 	}
 	for _, height := range s.witnessHeights() {
 		assignment, reqCtx, cancel, unavailable := s.reserveWitnessJob(ctx, height)
@@ -294,13 +327,14 @@ func (s *Synchronizer) produceWitnessJobs(ctx context.Context) error {
 
 // reportUnavailableSidecar reports, at most once per sidecarReportInterval, that
 // no peer holds the sidecar of the block to apply, which block sync waits for,
-// and each time rotates out one peer, none of which holds it.
+// and requests an archive connection or rotates a peer without the sidecar.
 func (s *Synchronizer) reportUnavailableSidecar(height int64) {
 	if !s.awaitsSidecar(height) {
 		return
 	}
 	now := s.clock.Now()
-	if now.Sub(s.lastUnavailableReport) < sidecarReportInterval {
+	report := now.Sub(s.lastUnavailableReport) >= sidecarReportInterval
+	if !report && (s.archiveDialer == nil || s.archiveRequested) {
 		return
 	}
 	// Choose from the same snapshot so a holder joining during the report
@@ -311,6 +345,16 @@ func (s *Synchronizer) reportUnavailableSidecar(height int64) {
 		if holds(peer.peerID, peer) {
 			return
 		}
+	}
+	if s.archiveDialer != nil {
+		s.archiveRequested = true
+		if s.archiveDialer.RequestOnDemandPeer() {
+			s.lastUnavailableReport = now
+			return
+		}
+	}
+	if !report {
+		return
 	}
 	s.lastUnavailableReport = now
 	s.logger.Error(errSidecarUnavailable.Error(),

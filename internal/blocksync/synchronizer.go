@@ -192,8 +192,10 @@ type (
 		// archivePeers are the peers listed in witness-archive-peers, set before
 		// the synchronizer starts, and initialHeight the chain's initial height,
 		// which an archive peer's witness base is.
-		archivePeers  map[types.NodeID]bool
-		initialHeight atomic.Int64
+		archivePeers     map[types.NodeID]bool
+		archiveDialer    *p2p.PeerManager
+		archiveRequested bool // owned by the witness request loop
+		initialHeight    atomic.Int64
 		// archiveWarned holds the witness base last reported for a listed peer
 		// whose witness base is not initialHeight. Guarded by mtx.
 		archiveWarned map[types.NodeID]int64
@@ -311,7 +313,10 @@ func (s *Synchronizer) OnStart(ctx context.Context) error {
 	s.workerPool.Run(s.ctx)
 	s.Go(ctx, func(ctx context.Context) { s.runHandler(ctx, s.produceJob) })
 	s.Go(ctx, func(ctx context.Context) { s.runHandler(ctx, s.askEveryPeer) })
-	s.Go(ctx, func(ctx context.Context) { s.runHandler(ctx, s.produceWitnessJobs) })
+	s.Go(ctx, func(ctx context.Context) {
+		defer s.releaseArchive()
+		s.runHandler(ctx, s.produceWitnessJobs)
+	})
 	s.Go(ctx, func(ctx context.Context) {
 		s.runHandler(ctx, func(handlerCtx context.Context) error {
 			// Handover cancels consumer I/O; parent cancellation also stops application.
