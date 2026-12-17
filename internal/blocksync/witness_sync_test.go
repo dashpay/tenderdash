@@ -773,6 +773,37 @@ func TestArchiveUnavailableReport(t *testing.T) {
 	require.NotContains(t, logs.String(), "list archive nodes")
 }
 
+func TestArchiveEarlyRequestKeepsRotationCadence(t *testing.T) {
+	pool, _, archive := newArchiveSync(t)
+	ctx := t.Context()
+	manager, err := p2p.NewPeerManager(ctx, "self", dbm.NewMemDB(), p2p.PeerManagerOptions{
+		OnDemandPeers: []p2p.NodeAddress{archive}, MaxConnected: 2, MaxOutgoingConnections: 1,
+	})
+	require.NoError(t, err)
+	pool.archiveDialer = manager
+	var logs bytes.Buffer
+	logger, err := log.NewLogger(config.DefaultLogLevel, &logs)
+	require.NoError(t, err)
+	manager.SetLogger(logger)
+	ordinary := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("b", 40))}
+	_, err = manager.Add(ordinary)
+	require.NoError(t, err)
+	require.NoError(t, manager.Dialed(manager.TryDialNext()))
+	pool.AddPeer(peerWithWitnessBase(ordinary.NodeID, 1, 100, 2))
+	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, true)
+	clock := clockwork.NewFakeClock()
+	pool.clock = clock
+	pool.lastUnavailableReport = clock.Now()
+	clock.Advance(sidecarReportInterval - time.Millisecond)
+	pool.reportUnavailableSidecar(1)
+	require.NotContains(t, logs.String(), "waiting for an outgoing slot")
+	clock.Advance(time.Millisecond)
+	pool.reportUnavailableSidecar(1)
+	id, err := manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, ordinary.NodeID, id)
+}
+
 func TestArchiveWaitsForStatusBeforeRotation(t *testing.T) {
 	pool, manager, archive := newArchiveSync(t)
 	clock := clockwork.NewFakeClock()

@@ -410,6 +410,40 @@ func TestPeerManager_OnDemandOverlap(t *testing.T) {
 	require.Equal(t, addr.NodeID, id, "release the archive after quorum protection ends")
 }
 
+func TestPeerManager_OnDemandProtectedFailover(t *testing.T) {
+	ctx := t.Context()
+	a := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("a", 40))}
+	b := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("b", 40))}
+	pm, err := p2p.NewPeerManager(ctx, selfID, dbm.NewMemDB(), p2p.PeerManagerOptions{
+		OnDemandPeers: []p2p.NodeAddress{a, b}, MaxConnected: 2, MaxOutgoingConnections: 2,
+	})
+	require.NoError(t, err)
+	pm.RequestOnDemandPeer()
+	first := pm.TryDialNext()
+	require.NoError(t, pm.Dialed(first))
+	pm.Ready(ctx, first.NodeID, nil)
+	require.NoError(t, pm.SetProtectedPeers([]types.NodeID{first.NodeID}))
+	pm.RequestOnDemandPeer()
+	pm.RequestOnDemandPeer()
+	second := pm.TryDialNext()
+	require.NotEmpty(t, second)
+	require.NotEqual(t, first, second)
+	require.NoError(t, pm.Dialed(second))
+	pm.Ready(ctx, second.NodeID, nil)
+	pm.ReleaseOnDemandPeer()
+	id, err := pm.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, second.NodeID, id)
+	pm.Disconnected(ctx, id)
+	require.Equal(t, p2p.PeerStatusUp, pm.Status(first.NodeID))
+	require.NoError(t, pm.SetProtectedPeers(nil))
+	id, err = pm.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, first.NodeID, id)
+	pm.Disconnected(ctx, id)
+	require.Empty(t, pm.Peers())
+}
+
 func TestPeerManager_OnDemandReservedSlots(t *testing.T) {
 	a := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("a", 40))}
 	b := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("b", 40))}
