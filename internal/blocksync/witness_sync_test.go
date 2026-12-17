@@ -773,6 +773,38 @@ func TestArchiveUnavailableReport(t *testing.T) {
 	require.NotContains(t, logs.String(), "list archive nodes")
 }
 
+func TestArchiveBlockedByReservedSlotStillRotatesInboundPeer(t *testing.T) {
+	ctx := t.Context()
+	archive := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("a", 40))}
+	persistent := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("b", 40))}
+	inbound := types.NodeID(strings.Repeat("c", 40))
+	manager, err := p2p.NewPeerManager(ctx, "self", dbm.NewMemDB(), p2p.PeerManagerOptions{
+		OnDemandPeers: []p2p.NodeAddress{archive}, PersistentPeers: []types.NodeID{persistent.NodeID},
+		MaxConnected: 2, MaxOutgoingConnections: 1,
+	})
+	require.NoError(t, err)
+	_, err = manager.Add(persistent)
+	require.NoError(t, err)
+	require.NoError(t, manager.Dialed(manager.TryDialNext()))
+	require.NoError(t, manager.Accepted(inbound))
+	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), nil,
+		WithArchivePeers([]types.NodeID{archive.NodeID}, manager), WithPeerRotator(manager))
+	for _, id := range []types.NodeID{persistent.NodeID, inbound} {
+		manager.Ready(ctx, id, nil)
+		pool.AddPeer(peerWithWitnessBase(id, 1, 100, 2))
+	}
+	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, true)
+	pool.wakeWitnessRequests()
+	require.NoError(t, pool.produceWitnessJobs(ctx))
+	id, err := manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, inbound, id)
+	manager.Disconnected(ctx, id)
+	require.Empty(t, manager.TryDialNext(), "the persistent peer still occupies the outgoing slot")
+	manager.Disconnected(ctx, persistent.NodeID)
+	require.Equal(t, archive, manager.TryDialNext(), "the archive request remains pending")
+}
+
 func TestArchiveEarlyRequestKeepsRotationCadence(t *testing.T) {
 	pool, _, archive := newArchiveSync(t)
 	ctx := t.Context()
