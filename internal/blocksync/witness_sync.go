@@ -274,13 +274,13 @@ func (s *Synchronizer) needsArchive() bool {
 	if !s.pendingToApply[s.height].sidecarNeeded {
 		return false
 	}
-	// A status advertisement or an ordinary fetch can be stale. Let them
-	// exhaust the grace period, but only renew for a verified archive gap.
+	// Wait for an outstanding request at the verified height to complete
+	// or reach its existing deadline. A status claim alone gets no extension.
 	if witness, ok := s.pendingWitness[s.height]; ok {
 		return s.archivePeers[witness.PeerID]
 	}
-	if req, ok := s.witnessInFlight[s.height]; ok {
-		return s.archivePeers[req.peerID]
+	if _, ok := s.witnessInFlight[s.height]; ok {
+		return true
 	}
 	holds := witnessHeldBy(s.height)
 	for _, peer := range s.peerStore.All() {
