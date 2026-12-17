@@ -627,13 +627,19 @@ func TestArchivePeerFallbackAfterMissingWitness(t *testing.T) {
 	require.Contains(t, []types.NodeID{"archive", "partial"}, peer.peerID)
 }
 
-func newArchiveSync(t *testing.T) (*Synchronizer, *p2p.PeerManager, p2p.NodeAddress) {
+func newArchivePeerManager(t *testing.T, opts p2p.PeerManagerOptions) (*p2p.PeerManager, p2p.NodeAddress) {
 	t.Helper()
 	archive := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("a", 40))}
-	manager, err := p2p.NewPeerManager(t.Context(), "self", dbm.NewMemDB(), p2p.PeerManagerOptions{
-		OnDemandPeers: []p2p.NodeAddress{archive},
-	})
+	opts.OnDemandPeers = []p2p.NodeAddress{archive}
+	manager, err := p2p.NewPeerManager(t.Context(), "self", dbm.NewMemDB(), opts)
 	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, manager.Close()) })
+	return manager, archive
+}
+
+func newArchiveSync(t *testing.T) (*Synchronizer, *p2p.PeerManager, p2p.NodeAddress) {
+	t.Helper()
+	manager, archive := newArchivePeerManager(t, p2p.PeerManagerOptions{})
 	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), nil,
 		WithArchivePeers([]types.NodeID{archive.NodeID}, manager))
 	return pool, manager, archive
@@ -757,13 +763,10 @@ func TestArchiveReleasedAfterOrdinarySidecarApplied(t *testing.T) {
 
 func TestArchiveReleasedForPersistentArchive(t *testing.T) {
 	ctx := t.Context()
-	archive := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("a", 40))}
 	persistent := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("b", 40))}
-	manager, err := p2p.NewPeerManager(ctx, "self", dbm.NewMemDB(), p2p.PeerManagerOptions{
-		OnDemandPeers: []p2p.NodeAddress{archive}, PersistentPeers: []types.NodeID{persistent.NodeID},
+	manager, archive := newArchivePeerManager(t, p2p.PeerManagerOptions{
+		PersistentPeers: []types.NodeID{persistent.NodeID},
 	})
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, manager.Close()) })
 	applier, wb, _ := newWitnessApplier(ctx, t)
 	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), applier,
 		WithArchivePeers([]types.NodeID{archive.NodeID, persistent.NodeID}, manager))
@@ -776,7 +779,7 @@ func TestArchiveReleasedForPersistentArchive(t *testing.T) {
 	require.NoError(t, manager.Dialed(archive))
 	manager.Ready(ctx, archive.NodeID, nil)
 
-	_, err = manager.Add(persistent)
+	_, err := manager.Add(persistent)
 	require.NoError(t, err)
 	require.Equal(t, persistent, manager.TryDialNext())
 	require.NoError(t, manager.Dialed(persistent))
@@ -810,11 +813,9 @@ func TestArchiveUnavailableReport(t *testing.T) {
 func testArchiveUnavailableReport(t *testing.T, maxOutgoing uint16) {
 	t.Helper()
 	ctx := t.Context()
-	archive := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("a", 40))}
-	manager, err := p2p.NewPeerManager(ctx, "self", dbm.NewMemDB(), p2p.PeerManagerOptions{
-		OnDemandPeers: []p2p.NodeAddress{archive}, MaxConnected: 2, MaxOutgoingConnections: maxOutgoing, MinRetryTime: time.Minute,
+	manager, archive := newArchivePeerManager(t, p2p.PeerManagerOptions{
+		MaxConnected: 2, MaxOutgoingConnections: maxOutgoing, MinRetryTime: time.Minute,
 	})
-	require.NoError(t, err)
 	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), nil,
 		WithArchivePeers([]types.NodeID{archive.NodeID}, manager), WithPeerRotator(manager))
 	var logs bytes.Buffer
@@ -846,15 +847,13 @@ func testArchiveUnavailableReport(t *testing.T, maxOutgoing uint16) {
 
 func TestArchiveBlockedByReservedSlotStillRotatesInboundPeer(t *testing.T) {
 	ctx := t.Context()
-	archive := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("a", 40))}
 	persistent := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("b", 40))}
 	inbound := types.NodeID(strings.Repeat("c", 40))
-	manager, err := p2p.NewPeerManager(ctx, "self", dbm.NewMemDB(), p2p.PeerManagerOptions{
-		OnDemandPeers: []p2p.NodeAddress{archive}, PersistentPeers: []types.NodeID{persistent.NodeID},
-		MaxConnected: 2, MaxOutgoingConnections: 1,
+	manager, archive := newArchivePeerManager(t, p2p.PeerManagerOptions{
+		PersistentPeers: []types.NodeID{persistent.NodeID},
+		MaxConnected:    2, MaxOutgoingConnections: 1,
 	})
-	require.NoError(t, err)
-	_, err = manager.Add(persistent)
+	_, err := manager.Add(persistent)
 	require.NoError(t, err)
 	require.NoError(t, manager.Dialed(manager.TryDialNext()))
 	require.NoError(t, manager.Accepted(inbound))
@@ -879,13 +878,11 @@ func TestArchiveBlockedByReservedSlotStillRotatesInboundPeer(t *testing.T) {
 }
 
 func TestArchiveEarlyRequestKeepsRotationCadence(t *testing.T) {
-	pool, _, archive := newArchiveSync(t)
-	ctx := t.Context()
-	manager, err := p2p.NewPeerManager(ctx, "self", dbm.NewMemDB(), p2p.PeerManagerOptions{
-		OnDemandPeers: []p2p.NodeAddress{archive}, MaxConnected: 2, MaxOutgoingConnections: 1,
+	manager, archive := newArchivePeerManager(t, p2p.PeerManagerOptions{
+		MaxConnected: 2, MaxOutgoingConnections: 1,
 	})
-	require.NoError(t, err)
-	pool.archiveDialer = manager
+	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), nil,
+		WithArchivePeers([]types.NodeID{archive.NodeID}, manager))
 	var logs bytes.Buffer
 	logger, err := log.NewLogger(config.DefaultLogLevel, &logs)
 	require.NoError(t, err)
