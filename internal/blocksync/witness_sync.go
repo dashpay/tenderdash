@@ -264,15 +264,18 @@ func (s *Synchronizer) releaseUnsentWitnessRequest(height int64, requestID uint6
 func (s *Synchronizer) needsArchive() bool {
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
-	if s.anchor.covers(s.height) {
+	if s.archiveUntil.IsZero() || s.anchor.covers(s.height) {
 		return false
 	}
 	now := s.clock.Now()
-	if s.pendingToApply[s.height].sidecarNeeded {
-		s.archiveUntil = now.Add(sidecarReportInterval)
-	} else if !now.Before(s.archiveUntil) && now.Sub(s.lastArchiveUse) >= sidecarReportInterval {
+	if now.Before(s.archiveUntil) {
+		return true
+	}
+	if !s.pendingToApply[s.height].sidecarNeeded {
 		return false
 	}
+	// A status advertisement or an ordinary fetch can be stale. Let them
+	// exhaust the grace period, but only renew for a verified archive gap.
 	if witness, ok := s.pendingWitness[s.height]; ok {
 		return s.archivePeers[witness.PeerID]
 	}
@@ -285,13 +288,14 @@ func (s *Synchronizer) needsArchive() bool {
 			return false
 		}
 	}
+	s.archiveUntil = now.Add(sidecarReportInterval)
 	return true
 }
 
 func (s *Synchronizer) releaseArchive() {
-	if !s.archiveUntil.IsZero() {
+	if s.archiveRequested {
 		s.archiveDialer.ReleaseOnDemandPeer()
-		s.archiveUntil = time.Time{}
+		s.archiveRequested = false
 	}
 }
 
@@ -304,7 +308,7 @@ func (s *Synchronizer) produceWitnessJobs(ctx context.Context) error {
 	case <-s.witnessWake:
 	case <-s.clock.After(time.Second):
 	}
-	if !s.archiveUntil.IsZero() && !s.needsArchive() {
+	if s.archiveRequested && !s.needsArchive() {
 		s.releaseArchive()
 	}
 	for _, height := range s.witnessHeights() {
@@ -342,7 +346,7 @@ func (s *Synchronizer) reportUnavailableSidecar(height int64) {
 	}
 	now := s.clock.Now()
 	report := now.Sub(s.lastUnavailableReport) >= sidecarReportInterval
-	if !report && (s.archiveDialer == nil || !s.archiveUntil.IsZero()) {
+	if !report && (s.archiveDialer == nil || s.archiveRequested) {
 		return
 	}
 	// Choose from the same snapshot so a holder joining during the report
@@ -359,7 +363,10 @@ func (s *Synchronizer) reportUnavailableSidecar(height int64) {
 		}
 	}
 	if s.archiveDialer != nil {
+		s.archiveRequested = true
+		s.mtx.Lock()
 		s.archiveUntil = now.Add(sidecarReportInterval)
+		s.mtx.Unlock()
 		if s.archiveDialer.RequestOnDemandPeer(candidates...) {
 			s.lastUnavailableReport = now
 			return

@@ -2403,7 +2403,7 @@ func (m *PeerManager) rotatePeer(peerID types.NodeID) bool {
 	// for known peers so their next delay can double.
 	now := time.Now()
 	for id, previous := range m.rotated {
-		if !previous.until.After(now) && !m.store.Has(id) {
+		if !previous.until.After(now) && !m.store.Has(id) && m.onDemand[id] == nil {
 			delete(m.rotated, id)
 		}
 	}
