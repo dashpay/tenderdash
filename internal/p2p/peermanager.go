@@ -394,8 +394,9 @@ type PeerManager struct {
 	onDemandAddress *peerAddressInfo
 	// Owned outgoing connections, including those retained by quorum
 	// protection. The value indicates a temporary addressless record.
-	onDemandOwned map[types.NodeID]bool
-	onDemandSeen  uint64 // connection generation observed on the previous renewal
+	onDemandOwned     map[types.NodeID]bool
+	onDemandSeen      uint64 // connection generation observed on the previous renewal
+	onDemandReleasing bool   // EvictNext claimed onDemandID for an idle release
 }
 
 // NewPeerManager creates a new peer manager.
@@ -1459,6 +1460,9 @@ func (m *PeerManager) tryEvictNextConn() (types.NodeID, uint64, error) {
 	// without canceling an explicit rotation, upgrade or peer error.
 	if id := m.idleArchiveLocked(); id != "" {
 		m.evicting[id] = true
+		if id == m.onDemandID {
+			m.onDemandReleasing = true
+		}
 		return id, m.connIDs[id], nil
 	}
 
@@ -1488,7 +1492,7 @@ func (m *PeerManager) Disconnected(ctx context.Context, peerID types.NodeID) {
 	m.mtx.Lock()
 	defer m.mtx.Unlock()
 
-	temporary := false
+	temporary, renewed := false, false
 	switch m.connected[peerID] {
 	case peerConnectionIncoming:
 		m.metrics.PeersConnectedIncoming.Add(-1)
@@ -1496,6 +1500,8 @@ func (m *PeerManager) Disconnected(ctx context.Context, peerID types.NodeID) {
 		temporary = m.onDemandOwned[peerID]
 		delete(m.onDemandOwned, peerID)
 		if m.onDemandID == peerID {
+			renewed = m.onDemandReleasing && m.requested && !m.evict[peerID]
+			m.onDemandReleasing = false
 			// A full remote can complete the handshake and immediately close.
 			// Back off just as for a failed dial, except on local release.
 			if info := m.onDemandAddress; info != nil {
@@ -1523,7 +1529,11 @@ func (m *PeerManager) Disconnected(ctx context.Context, peerID types.NodeID) {
 
 	peer, ok := m.store.Get(peerID)
 	if ok {
-		peer.LastDisconnected = time.Now()
+		// If demand returned during a local idle release, let the archive
+		// reclaim its slot before another ordinary dial fills it.
+		if !renewed {
+			peer.LastDisconnected = time.Now()
+		}
 		if temporary && len(peer.AddressInfo) == 0 {
 			m.onDemand[peerID].LastDisconnected = peer.LastDisconnected
 			if err := m.store.Delete(peerID); err != nil {

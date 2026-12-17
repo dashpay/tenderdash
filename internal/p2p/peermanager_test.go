@@ -436,18 +436,36 @@ func TestPeerManager_OnDemandRenewalBeforeRelease(t *testing.T) {
 }
 
 func TestPeerManager_OnDemandRenewalDuringRelease(t *testing.T) {
-	archive := reconnectAddress("a")
-	pm := reconnectManager(t, p2p.PeerManagerOptions{OnDemandPeers: []p2p.NodeAddress{archive}})
-	pm.RequestOnDemandPeer()
-	require.NoError(t, pm.Dialed(pm.TryDialNext()))
-	pm.Ready(t.Context(), archive.NodeID, nil)
-	pm.ReleaseOnDemandPeer()
-	id, err := pm.TryEvictNext()
-	require.NoError(t, err)
-	require.Equal(t, archive.NodeID, id)
-	require.True(t, pm.RequestOnDemandPeer())
-	pm.Disconnected(t.Context(), id)
-	require.Equal(t, archive, pm.TryDialNext())
+	archive, ordinary := reconnectAddress("a"), reconnectAddress("b")
+	for _, state := range []string{"temporary", "stored", "explicit eviction"} {
+		t.Run(state, func(t *testing.T) {
+			pm := reconnectManager(t, p2p.PeerManagerOptions{
+				OnDemandPeers: []p2p.NodeAddress{archive}, MaxConnected: 2, MaxOutgoingConnections: 1,
+				DisconnectCooldownPeriod: time.Minute,
+			})
+			if state == "stored" {
+				addAddressToPeerManager(t, pm, archive)
+			}
+			addAddressToPeerManager(t, pm, ordinary)
+			require.True(t, pm.RequestOnDemandPeer())
+			require.Equal(t, archive, pm.TryDialNext())
+			require.NoError(t, pm.Dialed(archive))
+			pm.Ready(t.Context(), archive.NodeID, nil)
+			pm.ReleaseOnDemandPeer()
+			want := archive
+			if state == "explicit eviction" {
+				pm.EvictPeer(archive.NodeID)
+				want = ordinary
+			}
+			id, err := pm.TryEvictNext()
+			require.NoError(t, err)
+			require.Equal(t, archive.NodeID, id)
+			require.True(t, pm.RequestOnDemandPeer())
+			require.Empty(t, pm.TryDialNext())
+			pm.Disconnected(t.Context(), id)
+			require.Equal(t, want, pm.TryDialNext())
+		})
+	}
 }
 
 func TestPeerManager_OnDemandOverlap(t *testing.T) {
