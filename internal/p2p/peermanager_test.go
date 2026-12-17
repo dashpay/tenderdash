@@ -458,12 +458,14 @@ func TestPeerManager_OnDemandRestart(t *testing.T) {
 	a := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("a", 40))}
 	b := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("b", 40))}
 	db := dbm.NewMemDB()
-	opts := p2p.PeerManagerOptions{OnDemandPeers: []p2p.NodeAddress{a}}
+	opts := p2p.PeerManagerOptions{OnDemandPeers: []p2p.NodeAddress{a}, MaxConnected: 1, MaxPeers: 1}
 	pm, err := p2p.NewPeerManager(t.Context(), selfID, db, opts)
 	require.NoError(t, err)
 	pm.RequestOnDemandPeer()
 	require.NoError(t, pm.Dialed(pm.TryDialNext()))
+	require.Zero(t, pm.PeerRatio(), "temporary archives consume no address-book capacity")
 	addAddressToPeerManager(t, pm, b)
+	require.Equal(t, []p2p.NodeAddress{b}, pm.Addresses(b.NodeID))
 	require.NoError(t, pm.Close())
 	opts.OnDemandPeers = append(opts.OnDemandPeers, b)
 	restarted, err := p2p.NewPeerManager(t.Context(), selfID, db, opts)

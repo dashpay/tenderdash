@@ -668,9 +668,19 @@ func TestArchiveDialOnlyForVerifiedGap(t *testing.T) {
 	require.Empty(t, manager.TryDialNext())
 	pool.AddPeer(peerWithWitnessBase("ordinary", 1, 100, 2))
 	require.True(t, pool.needsArchive(), "advertised coverage may be stale")
-	peer, ok := pool.peerStore.reserveWitnessPeer(2, pool.ordinaryPeer)
-	require.True(t, ok)
-	pool.peerStore.RecordMissingWitness(peer.peerID, 2)
+	assignment, _, cancel, unavailable := pool.reserveWitnessJob(ctx, 2)
+	require.False(t, unavailable)
+	require.Equal(t, types.NodeID("ordinary"), assignment.peer.peerID)
+	defer cancel()
+	clock := clockwork.NewFakeClockAt(time.Now().Add(2 * sidecarReportInterval))
+	pool.clock = clock
+	run()
+	id, err = manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Empty(t, id, "wait for the ordinary request even after grace expires")
+	pool.consumeWitnessError(ctx, &errWitnessFetch{
+		peerID: assignment.peer.peerID, height: 2, requestID: assignment.id, err: &client.ErrWitnessNotFound{Height: 2},
+	})
 	pool.AddPeer(peerWithWitnessBase("ordinary", 1, 101, 2))
 	run()
 	id, err = manager.TryEvictNext()
@@ -678,8 +688,7 @@ func TestArchiveDialOnlyForVerifiedGap(t *testing.T) {
 	require.Empty(t, id, "a stale status must not trigger archive turnover")
 	pool.pendingWitness[2] = WitnessResponse{PeerID: "ordinary"}
 	require.True(t, pool.needsArchive(), "the sidecar has not been applied")
-	clock := clockwork.NewFakeClockAt(time.Now().Add(2 * sidecarReportInterval))
-	pool.clock = clock
+	clock.Advance(2 * sidecarReportInterval)
 	run()
 	id, err = manager.TryEvictNext()
 	require.NoError(t, err)

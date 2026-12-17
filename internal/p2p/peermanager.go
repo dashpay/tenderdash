@@ -695,10 +695,19 @@ func (m *PeerManager) newPeerInfo(id types.NodeID) peerInfo {
 	return m.configurePeer(peerInfo)
 }
 
+// storedPeerCount excludes the single addressless record held only for
+// an on-demand connection. The caller holds mtx.
+func (m *PeerManager) storedPeerCount() int {
+	if m.onDemandTemporary {
+		return m.store.Size() - 1
+	}
+	return m.store.Size()
+}
+
 // prunePeers removes low-scored peers from the peer store if it contains more
 // than MaxPeers peers. The caller must hold the mutex lock.
 func (m *PeerManager) prunePeers() error {
-	if m.options.MaxPeers == 0 || m.store.Size() <= int(m.options.MaxPeers) {
+	if m.options.MaxPeers == 0 || m.storedPeerCount() <= int(m.options.MaxPeers) {
 		return nil
 	}
 
@@ -707,7 +716,7 @@ func (m *PeerManager) prunePeers() error {
 		peerID := ranked[i].ID
 
 		switch {
-		case m.store.Size() <= int(m.options.MaxPeers):
+		case m.storedPeerCount() <= int(m.options.MaxPeers):
 			return nil
 		case m.dialing[peerID]:
 		case m.isConnected(peerID):
@@ -776,6 +785,9 @@ func (m *PeerManager) Add(address NodeAddress) (bool, error) {
 		return false, err
 	}
 
+	if address.NodeID == m.onDemandID {
+		m.onDemandTemporary = false
+	}
 	m.metrics.PeersStored.Add(1)
 	if err := m.prunePeers(); err != nil {
 		return true, err
@@ -793,7 +805,7 @@ func (m *PeerManager) PeerRatio() float64 {
 		return 0
 	}
 
-	return float64(m.store.Size()) / float64(m.options.MaxPeers)
+	return float64(m.storedPeerCount()) / float64(m.options.MaxPeers)
 }
 
 // ShouldDisconnectOnError reports whether an error reported against a peer
@@ -1382,6 +1394,7 @@ func (m *PeerManager) Disconnected(ctx context.Context, peerID types.NodeID) {
 	case peerConnectionOutgoing:
 		if m.onDemandID == peerID {
 			temporary = m.onDemandTemporary
+			m.onDemandTemporary = false
 			// A full remote can complete the handshake and immediately close.
 			// Back off just as for a failed dial, except on local release.
 			if info := m.onDemandAddress; info != nil {
