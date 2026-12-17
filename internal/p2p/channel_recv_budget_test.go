@@ -35,7 +35,7 @@ import (
 	"github.com/dashpay/tenderdash/types"
 )
 
-var recvBudgetQueueTypes = []string{queueTypeFifo, queueTypePriority}
+var recvBudgetQueueTypes = []string{queueTypeFifo, queueTypePriority, queueTypeSimplePriority}
 
 // recvCost is the documented charge of an inbound message: its backing array,
 // its decoded copy and a flat 1 KiB overhead.
@@ -440,8 +440,7 @@ func TestRouterRecvQueueBytesDisabled(t *testing.T) {
 	require.Zero(t, m.dropped(t, chID))
 }
 
-// TestReceivePeerReleasesRecvChargeOnDrop covers every receivePeer path that
-// drops a charged message instead of queueing it.
+// TestReceivePeerReleasesRecvChargeOnDrop covers drops before and during enqueue.
 func TestReceivePeerReleasesRecvChargeOnDrop(t *testing.T) {
 	valid := mempoolPayload(t, 100)
 	tooManyAttributes := map[string]string{}
@@ -457,6 +456,7 @@ func TestReceivePeerReleasesRecvChargeOnDrop(t *testing.T) {
 		timeout  time.Duration
 		closed   bool
 		ioCancel bool
+		trim     bool
 	}{
 		{name: "undecodable bytes", payload: []byte{0xff, 0xff, 0xff, 0xff}},
 		{name: "too many attributes", payload: attributes},
@@ -464,12 +464,17 @@ func TestReceivePeerReleasesRecvChargeOnDrop(t *testing.T) {
 		{name: "enqueue timeout", payload: valid, timeout: time.Millisecond},
 		{name: "queue closed", payload: valid, closed: true},
 		{name: "connection closing", payload: valid, ioCancel: true},
+		{name: "simple-priority trim", payload: valid, trim: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			f := newPunishFixture(ctx, t, 10)
 			q := newFIFOQueue(0) // never read, so a valid message cannot be queued
+			if tc.trim {
+				// With no heap space every accepted envelope is trimmed.
+				q = newSimplePriorityQueue(ctx, 0, NopMetrics(), f.router.channelPriority)
+			}
 			if tc.closed {
 				q.close()
 			}
@@ -485,6 +490,8 @@ func TestReceivePeerReleasesRecvChargeOnDrop(t *testing.T) {
 				ioCancel()
 			}
 			_ = f.router.receivePeer(ctx, ioCtx, f.peerID, &fakeConn{payloads: [][]byte{tc.payload}}, f.connID)
+			q.close()
+			<-q.closed()
 			require.Zero(t, b.used(), "a dropped message must release its charge")
 		})
 	}
@@ -495,6 +502,59 @@ func chargedEnvelope(t *testing.T, b *channelRecvBudget, n int64) Envelope {
 	charge, ok := b.charge(n)
 	require.True(t, ok)
 	return Envelope{ChannelID: 1, Message: &testMessage{Value: "foo"}, recvCharge: charge}
+}
+
+func TestSimpleQueueTrimReleasesRecvCharge(t *testing.T) {
+	b := newChannelRecvBudget(1000, discard.NewGauge())
+	q := simpleQueue{maxSize: 1, metrics: NopMetrics()}
+	pq := q.trim(priorityQueue{
+		{envelope: chargedEnvelope(t, b, 10), priority: 1},
+		{envelope: chargedEnvelope(t, b, 20), priority: 2},
+	})
+	require.Len(t, pq, 1)
+	require.Equal(t, int64(20), b.used(), "only the retained message should remain charged")
+	pq[0].envelope.releaseRecvCharge()
+	require.Zero(t, b.used())
+}
+
+func TestSimpleQueueCloseReleasesRecvCharge(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	b := newChannelRecvBudget(1000, discard.NewGauge())
+	q := newSimplePriorityQueue(ctx, 2, NopMetrics(), func(ChannelID) uint { return 0 })
+	q.output <- chargedEnvelope(t, b, 10)
+	enqueueSimpleQueue(t, ctx, q, chargedEnvelope(t, b, 20))
+	waitSimpleQueueInput(t, ctx, q)
+	for range cap(q.input) {
+		enqueueSimpleQueue(t, ctx, q, chargedEnvelope(t, b, 30))
+	}
+	q.close()
+	<-q.closed()
+	require.Zero(t, b.used(), "shutdown must release the heap and both buffers")
+}
+
+func TestSimpleQueueLateEnqueueReleasesRecvCharge(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	f := newPunishFixture(ctx, t, 10)
+	q := newSimplePriorityQueue(ctx, 2, NopMetrics(), f.router.channelPriority)
+	b := newChannelRecvBudget(1<<20, discard.NewGauge())
+	f.router.chDescs[1] = &ChannelDescriptor{ID: 1, Name: "test"}
+	f.router.channelQueues[1] = q
+	f.router.channelRecvBudgets = map[ChannelID]*channelRecvBudget{1: b}
+
+	// Pause shutdown while releasing the output, after the input drain
+	// and before closed() signals the sender.
+	out := newChannelRecvBudget(1000, discard.NewGauge())
+	q.output <- chargedEnvelope(t, out, 10)
+	out.gaugeMtx.Lock()
+	defer func() { out.gaugeMtx.Unlock(); <-q.closed() }()
+	q.close()
+	require.Eventually(t, func() bool { return out.used() == 0 }, time.Second, time.Millisecond)
+
+	peer := &fakeConn{payloads: [][]byte{mempoolPayload(t, 100)}}
+	require.ErrorIs(t, f.router.receivePeer(ctx, ctx, f.peerID, peer, f.connID), io.EOF)
+	require.Zero(t, b.used(), "an enqueue after the input drain must release its charge")
 }
 
 func TestPQSchedulerDropsReleaseRecvCharge(t *testing.T) {

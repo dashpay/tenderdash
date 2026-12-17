@@ -1071,6 +1071,11 @@ func (r *Router) receivePeer(ctx, ioCtx context.Context, peerID types.NodeID, co
 
 		select {
 		case queue.enqueue() <- envelope:
+			// A buffered send can succeed after the worker drains its input.
+			// Overlapping releases share the same idempotent charge.
+			if q, ok := queue.(*simpleQueue); ok && q.draining.Load() {
+				envelope.releaseRecvCharge()
+			}
 			// len(bz) is the exact wire size we just read. Deriving it with
 			// proto.Size means walking the whole decoded message again, which for a
 			// block-sized message is a full extra pass on the receive hot path.
