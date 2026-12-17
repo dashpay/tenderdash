@@ -369,10 +369,14 @@ func (s *Synchronizer) reportUnavailableSidecar(height int64) {
 		return
 	}
 	s.lastUnavailableReport = now
-	s.logger.Error(errSidecarUnavailable.Error(),
-		"height", height,
-		"setting", "witness-archive-peers",
-		"hint", "list archive nodes, whose witness base is the initial height, in witness-archive-peers")
+	if len(s.archivePeers) > 0 {
+		s.logger.Warn("sidecar unavailable from configured archives", "height", height, "setting", "witness-archive-peers")
+	} else {
+		s.logger.Error(errSidecarUnavailable.Error(),
+			"height", height,
+			"setting", "witness-archive-peers",
+			"hint", "list archive nodes, whose witness base is the initial height, in witness-archive-peers")
+	}
 	if s.rotator == nil {
 		return
 	}

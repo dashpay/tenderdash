@@ -703,6 +703,24 @@ func TestAppliedArchivePrefetchExtendsDemand(t *testing.T) {
 	require.Empty(t, id)
 }
 
+func TestArchiveUnavailableReport(t *testing.T) {
+	pool, manager, archive := newArchiveSync(t)
+	var logs bytes.Buffer
+	logger, err := log.NewLogger(config.DefaultLogLevel, &logs)
+	require.NoError(t, err)
+	pool.logger = logger
+	clock := clockwork.NewFakeClock()
+	pool.clock = clock
+	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, true)
+	pool.reportUnavailableSidecar(1)
+	require.Equal(t, archive, manager.TryDialNext())
+	require.NoError(t, manager.DialFailed(t.Context(), archive))
+	clock.Advance(sidecarReportInterval)
+	pool.reportUnavailableSidecar(1)
+	require.Contains(t, logs.String(), "configured archives")
+	require.NotContains(t, logs.String(), "list archive nodes")
+}
+
 func TestArchiveWaitsForStatusBeforeRotation(t *testing.T) {
 	pool, manager, archive := newArchiveSync(t)
 	clock := clockwork.NewFakeClock()
