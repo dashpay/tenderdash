@@ -192,10 +192,11 @@ type (
 		// archivePeers are the peers listed in witness-archive-peers, set before
 		// the synchronizer starts, and initialHeight the chain's initial height,
 		// which an archive peer's witness base is.
-		archivePeers  map[types.NodeID]bool
-		archiveDialer *p2p.PeerManager
-		archiveUntil  time.Time // idle deadline owned by the witness request loop
-		initialHeight atomic.Int64
+		archivePeers   map[types.NodeID]bool
+		archiveDialer  *p2p.PeerManager
+		archiveUntil   time.Time // idle deadline owned by the witness request loop
+		lastArchiveUse time.Time // last verified archive sidecar applied, guarded by mtx
+		initialHeight  atomic.Int64
 		// archiveWarned holds the witness base last reported for a listed peer
 		// whose witness base is not initialHeight. Guarded by mtx.
 		archiveWarned map[types.NodeID]int64
@@ -967,6 +968,15 @@ func (s *Synchronizer) applyBlock(ctx context.Context) (BlockResponse, error) {
 				fmt.Errorf("cannot apply block: %w", err)
 		case err != nil:
 			return resp, fmt.Errorf("cannot apply block: %w", err)
+		}
+		// A prefetched sidecar can be verified and applied without ever
+		// setting sidecarNeeded. Count it only after successful application.
+		if s.archivePeers[witness.PeerID] && resp.WitnessHeader != nil && !s.anchor.covers(resp.Height) {
+			s.mtx.Lock()
+			if s.segwit {
+				s.lastArchiveUse = s.clock.Now()
+			}
+			s.mtx.Unlock()
 		}
 		state := s.applier.State()
 		s.advance(state.LastBlockTime, state.ConsensusParams.Synchrony.SynchronyParamsOrDefaults().Precision)

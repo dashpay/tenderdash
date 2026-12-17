@@ -270,7 +270,7 @@ func (s *Synchronizer) needsArchive() bool {
 	now := s.clock.Now()
 	if s.pendingToApply[s.height].sidecarNeeded {
 		s.archiveUntil = now.Add(sidecarReportInterval)
-	} else if !now.Before(s.archiveUntil) {
+	} else if !now.Before(s.archiveUntil) && now.Sub(s.lastArchiveUse) >= sidecarReportInterval {
 		return false
 	}
 	if witness, ok := s.pendingWitness[s.height]; ok {
@@ -349,14 +349,18 @@ func (s *Synchronizer) reportUnavailableSidecar(height int64) {
 	// cannot be rotated out before we ask it.
 	peers := s.peerStore.All()
 	holds := witnessHeldBy(height)
+	var candidates []types.NodeID
 	for _, peer := range peers {
 		if holds(peer.peerID, peer) {
 			return
 		}
+		if report && s.archiveDialer != nil {
+			candidates = append(candidates, peer.peerID)
+		}
 	}
 	if s.archiveDialer != nil {
 		s.archiveUntil = now.Add(sidecarReportInterval)
-		if s.archiveDialer.RequestOnDemandPeer() {
+		if s.archiveDialer.RequestOnDemandPeer(candidates...) {
 			s.lastUnavailableReport = now
 			return
 		}
