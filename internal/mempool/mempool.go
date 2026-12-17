@@ -2,6 +2,7 @@ package mempool
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime"
 	"sort"
@@ -66,6 +67,9 @@ type TxMempool struct {
 	recheckCancel   context.CancelFunc
 	rechecksStopped bool
 	recheckWorkers  stdsync.WaitGroup
+
+	// test hook invoked with no lock held between RUnlock and Lock in addNewTransaction; nil outside tests
+	beforeWriteLockHook func()
 }
 
 // NewTxMempool constructs a new, empty priority mempool at the specified
@@ -202,22 +206,35 @@ func (txmp *TxMempool) TxsAvailable() <-chan struct{} {
 // - The transaction already exists in the mempool or the cache.
 // - The proxy connection to the application fails.
 //
-// If tx passes all of the above conditions, it is passed (asynchronously) to
-// the application's ABCI CheckTx method and this CheckTx method returns nil.
-// If cb != nil, it is called when the ABCI request completes to report the
-// application response.
+// If tx passes all of the above conditions, it is passed to the application's
+// ABCI CheckTx method. CheckTx then attempts to install the transaction in the
+// mempool and returns an error if install is refused: the transaction is a
+// duplicate or already committed, a post-check hook failed, another transaction
+// from the same non-empty sender is already pending (types.ErrTxDuplicateSender),
+// or the mempool is full with no evictable lower-priority transactions
+// (types.ErrMempoolIsFull).
+//
+// If cb != nil, it is invoked only after install succeeds (or after the
+// application rejects the transaction with a non-zero ABCI code and no error
+// is returned). When cb runs with Code == OK, the transaction has already been
+// inserted into the mempool by this call.
 //
 // If the application accepts the transaction and the mempool is full, the
-// mempool evicts one or more of the lowest-priority transaction whose priority
+// mempool evicts one or more of the lowest-priority transactions whose priority
 // is (strictly) lower than the priority of tx and whose size together exceeds
 // the size of tx, and adds tx instead. If no such transactions exist, tx is
-// discarded.
+// removed from the cache and types.ErrMempoolIsFull is returned.
 func (txmp *TxMempool) CheckTx(
 	ctx context.Context,
 	tx types.Tx,
 	cb func(*abci.ResponseCheckTx),
 	txInfo TxInfo,
 ) error {
+	// A local caller (e.g. RPC) learns why the transaction was rejected;
+	// peers only need to know that it is a duplicate. A peer without a
+	// reserved ID also has UnknownPeerID, so check its node ID too.
+	local := txInfo.SenderID == UnknownPeerID && txInfo.SenderNodeID == ""
+
 	// During the initial phase of CheckTx, we do not need to modify any state.
 	// A transaction will not actually be added to the mempool until it survives
 	// a call to the ABCI CheckTx method and size constraint checks.
@@ -243,10 +260,6 @@ func (txmp *TxMempool) CheckTx(
 		}
 
 		txKey := tx.Key()
-		// A local caller (e.g. RPC) learns why the transaction was rejected;
-		// peers only need to know that it is a duplicate. A peer without a
-		// reserved ID also has UnknownPeerID, so check its node ID too.
-		local := txInfo.SenderID == UnknownPeerID && txInfo.SenderNodeID == ""
 
 		if height, ok := txmp.committed.Height(txKey); ok {
 			if local {
@@ -298,10 +311,17 @@ func (txmp *TxMempool) CheckTx(
 		height:    height,
 	}
 	wtx.SetPeer(txInfo.SenderID)
+	err = txmp.addNewTransaction(wtx, rsp)
+	if err != nil {
+		if !local && errors.Is(err, types.ErrTxInCache) {
+			return types.ErrTxInCache
+		}
+		return err
+	}
 	if cb != nil {
 		cb(rsp)
 	}
-	return txmp.addNewTransaction(wtx, rsp)
+	return nil
 }
 
 // GetTxByHash returns transaction by key from the mempool. If the transaction
@@ -525,17 +545,49 @@ func (txmp *TxMempool) Update(
 	return nil
 }
 
+// rejectDuplicateSenderLocked checks for an existing pending transaction from
+// the same non-empty sender, and if found removes wtx from the cache and
+// returns a wrapped ErrTxDuplicateSender. The caller must hold txmp.mtx
+// (read or write) and must have already passed dropIfDuplicate under the same
+// lock hold.
+func (txmp *TxMempool) rejectDuplicateSenderLocked(wtx *WrappedTx, sender string) error {
+	if sender == "" {
+		return nil
+	}
+	elt, ok := txmp.txBySender[sender]
+	if !ok {
+		return nil
+	}
+	w := elt.Value.(*WrappedTx)
+	txmp.logger.Debug(
+		"rejected valid incoming transaction; tx already exists for sender",
+		"tx", fmt.Sprintf("%X", w.hash[:]),
+		"sender", sender,
+	)
+	txmp.metrics.RejectedTxs.Add(1)
+	txmp.cache.Remove(wtx.tx)
+	return fmt.Errorf("%w: sender %q, pending tx %X", types.ErrTxDuplicateSender, sender, w.hash[:])
+}
+
 // addNewTransaction handles the ABCI CheckTx response for the first time a
 // transaction is added to the mempool.  A recheck after a block is committed
 // goes to handleRecheckResult.
 //
+// A duplicate is discarded; if the application accepted it, the error is
+// types.ErrTxInCache, or types.ErrTxAlreadyCommitted if a block committed it
+// meanwhile.
+//
 // If either the application rejected the transaction or a post-check hook is
 // defined and rejects the transaction, it is discarded.
 //
+// If another transaction with the same non-empty sender is already pending,
+// this transaction is removed from the cache and types.ErrTxDuplicateSender is
+// returned.
+//
 // Otherwise, if the mempool is full, check for lower-priority transactions
 // that can be evicted to make room for the new one. If no such transactions
-// exist, this transaction is logged and dropped; otherwise the selected
-// transactions are evicted.
+// exist, this transaction is removed from the cache and types.ErrMempoolIsFull
+// is returned; otherwise the selected transactions are evicted.
 //
 // Finally, the new transaction is added and size stats updated.
 //
@@ -564,8 +616,11 @@ func (txmp *TxMempool) addNewTransaction(wtx *WrappedTx, checkTxRes *abci.Respon
 	// A concurrent CheckTx of the same transaction may have inserted it after
 	// the check in CheckTx, if the cache dropped it in between, or a block may
 	// have committed it.
-	if txmp.dropIfDuplicate(wtx) {
-		return nil
+	if err := txmp.dropIfDuplicate(wtx); err != nil {
+		if checkTxRes.Code != abci.CodeTypeOK && errors.Is(err, types.ErrTxInCache) {
+			return nil
+		}
+		return err
 	}
 
 	if txmp.postCheck != nil {
@@ -607,21 +662,25 @@ func (txmp *TxMempool) addNewTransaction(wtx *WrappedTx, checkTxRes *abci.Respon
 	// Disallow multiple concurrent transactions from the same sender assigned
 	// by the ABCI application. As a special case, an empty sender is not
 	// restricted.
-	if sender != "" {
-		elt, ok := txmp.txBySender[sender]
-		if ok {
-			w := elt.Value.(*WrappedTx)
-			txmp.logger.Debug(
-				"rejected valid incoming transaction; tx already exists for sender",
-				"tx", fmt.Sprintf("%X", w.hash),
-				"sender", sender,
-			)
-			txmp.metrics.RejectedTxs.Add(1)
-			// TODO(creachadair): Report an error for a duplicate sender.
-			// This is an API change, unfortunately, but should be made safe if it isn't.
-			// fmt.Errorf("transaction rejected: tx already exists for sender %q (%X)", sender, w.hash)
-			return nil
+	if err := txmp.rejectDuplicateSenderLocked(wtx, sender); err != nil {
+		return err
+	}
+
+	// upgradeToWriteLock transitions from the read lock to the exclusive write
+	// lock and repeats duplicate and sender checks before any mutation
+	// (eviction or insertion) because RUnlock -> Lock is not atomic.
+	upgradeToWriteLock := func() error {
+		hook := txmp.beforeWriteLockHook
+		txmp.mtx.RUnlock()
+		if hook != nil {
+			hook()
 		}
+		txmp.mtx.Lock()
+		rlocked = false
+		if err := txmp.dropIfDuplicate(wtx); err != nil {
+			return err
+		}
+		return txmp.rejectDuplicateSenderLocked(wtx, sender)
 	}
 
 	// At this point the application has ruled the transaction valid, but the
@@ -657,23 +716,15 @@ func (txmp *TxMempool) addNewTransaction(wtx *WrappedTx, checkTxRes *abci.Respon
 				return iw.Priority() < jw.Priority()
 			})
 
+			// Upgrade to the write lock and re-verify duplicate and sender rules
+			// before evicting any victims.
+			if conflictErr := upgradeToWriteLock(); conflictErr != nil {
+				return conflictErr
+			}
+
 			txmp.logger.Debug("evicting lower-priority transactions",
 				"new_tx", tmstrings.LazySprintf("%X", wtx.hash),
 				"new_priority", priority)
-
-			// Evict as many of the victims as necessary to make room.
-			// We need to drop RLock and Lock here, as from now on, we will be modifying the mempool.
-			// This introduces race condition which we handle inside evict()
-			if rlocked {
-				txmp.mtx.RUnlock()
-				txmp.mtx.Lock()
-				rlocked = false
-			}
-			// Another response for the same transaction may have inserted it
-			// while no lock was held.
-			if txmp.dropIfDuplicate(wtx) {
-				return nil
-			}
 
 			haveSpace = txmp.evict(wtx.Size(), victims)
 
@@ -687,16 +738,13 @@ func (txmp *TxMempool) addNewTransaction(wtx *WrappedTx, checkTxRes *abci.Respon
 		// drop the new one.
 		if !haveSpace {
 			txmp.cache.Remove(wtx.tx)
-			txmp.logger.Error(
+			txmp.logger.Debug(
 				"rejected valid incoming transaction; mempool is full",
-				"tx", fmt.Sprintf("%X", wtx.hash),
+				"tx", fmt.Sprintf("%X", wtx.hash[:]),
 				"err", err.Error(),
 			)
 			txmp.metrics.RejectedTxs.Add(1)
-			// TODO(creachadair): Report an error for a full mempool.
-			// This is an API change, unfortunately, but should be made safe if it isn't.
-			// fmt.Errorf("transaction rejected: mempool is full (%X)", wtx.hash)
-			return nil
+			return err
 		}
 	}
 
@@ -704,16 +752,12 @@ func (txmp *TxMempool) addNewTransaction(wtx *WrappedTx, checkTxRes *abci.Respon
 	wtx.SetPriority(priority)
 	wtx.SetSender(sender)
 
-	// Ensure we have writable lock
+	// Ensure we have the exclusive write lock and re-verify duplicate and
+	// sender rules before inserting.
 	if rlocked {
-		txmp.mtx.RUnlock()
-		txmp.mtx.Lock()
-		rlocked = false
-	}
-
-	// The same race, while no lock was held.
-	if txmp.dropIfDuplicate(wtx) {
-		return nil
+		if conflictErr := upgradeToWriteLock(); conflictErr != nil {
+			return conflictErr
+		}
 	}
 
 	txmp.insertTx(wtx)
@@ -768,20 +812,20 @@ func (txmp *TxMempool) evict(size int64, victims []*clist.CElement) bool {
 	return false
 }
 
-// dropIfDuplicate reports whether wtx's transaction must not be inserted:
+// dropIfDuplicate returns why wtx's transaction must not be inserted, or nil:
 // it was committed while it was checked, or the mempool already holds it, in
 // which case wtx's senders are recorded on the held copy. The caller must hold
 // txmp.mtx.
-func (txmp *TxMempool) dropIfDuplicate(wtx *WrappedTx) bool {
+func (txmp *TxMempool) dropIfDuplicate(wtx *WrappedTx) error {
 	key := wtx.tx.Key()
-	if _, ok := txmp.committed.Height(key); ok {
+	if height, ok := txmp.committed.Height(key); ok {
 		txmp.logger.Debug("dropped transaction committed while it was checked",
 			"tx", tmstrings.LazySprintf("%X", wtx.hash))
-		return true
+		return types.ErrTxAlreadyCommitted{Height: height}
 	}
 	elt, ok := txmp.txByKey[key]
 	if !ok {
-		return false
+		return nil
 	}
 	held := elt.Value.(*WrappedTx)
 	for peer := range wtx.peers {
@@ -789,7 +833,7 @@ func (txmp *TxMempool) dropIfDuplicate(wtx *WrappedTx) bool {
 	}
 	txmp.logger.Debug("dropped transaction already in the mempool",
 		"tx", tmstrings.LazySprintf("%X", wtx.hash))
-	return true
+	return types.ErrTxInCache
 }
 
 func (txmp *TxMempool) insertTx(wtx *WrappedTx) {

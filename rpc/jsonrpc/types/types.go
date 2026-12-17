@@ -41,6 +41,8 @@ const (
 	CodeTooManyRequests                  ErrorCode = -32004
 	CodeBroadcastConfirmationNotReceived ErrorCode = -32005
 	CodeTxAlreadyCommitted               ErrorCode = -32006
+	// Codes -32007 through -32009 are reserved for witness errors on newer protocol lines.
+	CodeTxDuplicateSender ErrorCode = -32010
 )
 
 var errorCodeString = map[ErrorCode]string{
@@ -56,6 +58,7 @@ var errorCodeString = map[ErrorCode]string{
 	CodeTooManyRequests:                  "Too many requests",
 	CodeBroadcastConfirmationNotReceived: "Broadcast confirmation not received",
 	CodeTxAlreadyCommitted:               "Tx already committed",
+	CodeTxDuplicateSender:                "Tx from the same sender already exists in mempool",
 }
 
 //----------------------------------------
@@ -188,6 +191,8 @@ func rpcErrorCodeFor(err error) ErrorCode {
 		return CodeTxAlreadyCommitted
 	case errors.Is(err, types.ErrTxInCache):
 		return CodeTxAlreadyExists
+	case errors.Is(err, types.ErrTxDuplicateSender):
+		return CodeTxDuplicateSender
 	case isErrTxTooLarge(err):
 		return CodeTxTooLarge
 	case isErrMempoolFull(err):

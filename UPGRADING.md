@@ -4,6 +4,34 @@ This guide provides instructions for upgrading to specific versions of Tenderdas
 
 ## Unreleased
 
+### RPC: `broadcast_tx*` now returns errors when the mempool drops an accepted transaction
+
+Previously the mempool reported a dropped transaction as accepted:
+`broadcast_tx` and `broadcast_tx_sync` answered `code 0`, and
+`broadcast_tx_commit` waited for a commit that never came, even when the
+mempool discarded the transaction because another transaction from the same
+sender was already pending or because the mempool was full with no
+lower-priority victims to evict. A duplicate-sender drop also left the
+discarded hash in the seen cache.
+
+- `broadcast_tx`, `broadcast_tx_sync`, and `broadcast_tx_commit` now return a
+  JSON-RPC error instead of reporting acceptance when the mempool does not
+  admit the transaction:
+  - `-32010` (`Tx from the same sender already exists in mempool`) when another
+    transaction with the same non-empty sender is already pending. The
+    discarded transaction is removed from the seen cache so resubmission can
+    succeed once the pending transaction leaves the mempool.
+  - `-32002` (`Mempool is full`) when the mempool is full and cannot evict
+    enough lower-priority transactions.
+
+**Mixed-version behavior (`rs-dapi` releases without the `-32010` / `-32002`
+mappings):** Pairing this Tenderdash release with `rs-dapi` releases without
+the `-32010` / `-32002` mappings causes `-32010` to surface as gRPC `Internal`
+and `-32002` to surface as `ResourceExhausted` without a `ratelimit-reset`
+header; both can trigger `rs-dapi-client`'s retry and ban policy (or evict
+the address from rotation when banning is disabled), depending on client
+settings.
+
 ### Service lifecycle
 
 `WSRPCConnection` implementations must provide `Go(func(context.Context)) bool`
