@@ -311,7 +311,7 @@ func (r *Router) OpenChannel(ctx context.Context, chDesc *ChannelDescriptor) (Ch
 	if err != nil {
 		return nil, err
 	}
-	r.logger.Info("opening channel", "channel", chDesc.Name, "ch_id", id,
+	r.logger.Debug("opening channel", "channel", chDesc.Name, "ch_id", id,
 		"recv_queue_bytes", recvBytes, "recv_queue_bytes_disabled", r.options.RecvQueueBytesDisabled)
 	var recvBudget *channelRecvBudget
 	if !r.options.RecvQueueBytesDisabled {
