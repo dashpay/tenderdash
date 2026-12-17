@@ -381,6 +381,50 @@ func TestPeerManager_OnDemand(t *testing.T) {
 	require.Empty(t, id, "a replacement inbound connection stays up")
 }
 
+func TestPeerManager_OnDemandUnavailable(t *testing.T) {
+	archive, ordinary := reconnectAddress("a"), reconnectAddress("b")
+	for _, state := range []string{"inbound", "rotated", "cooldown"} {
+		t.Run(state, func(t *testing.T) {
+			opts := p2p.PeerManagerOptions{
+				OnDemandPeers: []p2p.NodeAddress{archive}, MaxConnected: 2, MaxOutgoingConnections: 1,
+			}
+			if state == "cooldown" {
+				opts.DisconnectCooldownPeriod = time.Minute
+			}
+			pm := reconnectManager(t, opts)
+			addAddressToPeerManager(t, pm, ordinary)
+			require.NoError(t, pm.Dialed(pm.TryDialNext()))
+			require.NoError(t, pm.Accepted(archive.NodeID))
+			if state == "rotated" {
+				require.True(t, pm.RotatePeer(archive.NodeID))
+			}
+			if state != "inbound" {
+				pm.Disconnected(t.Context(), archive.NodeID)
+			}
+			require.False(t, pm.RequestOnDemandPeer(ordinary.NodeID))
+			id, err := pm.TryEvictNext()
+			require.NoError(t, err)
+			require.Empty(t, id)
+		})
+	}
+}
+
+func TestPeerManager_OnDemandRenewalDuringRelease(t *testing.T) {
+	archive := reconnectAddress("a")
+	pm := reconnectManager(t, p2p.PeerManagerOptions{OnDemandPeers: []p2p.NodeAddress{archive}})
+	pm.RequestOnDemandPeer()
+	require.NoError(t, pm.Dialed(pm.TryDialNext()))
+	pm.Ready(t.Context(), archive.NodeID, nil)
+	pm.ReleaseOnDemandPeer()
+	require.True(t, pm.RequestOnDemandPeer())
+	id, err := pm.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, archive.NodeID, id)
+	require.True(t, pm.RequestOnDemandPeer())
+	pm.Disconnected(t.Context(), id)
+	require.Equal(t, archive, pm.TryDialNext())
+}
+
 func TestPeerManager_OnDemandOverlap(t *testing.T) {
 	ctx := t.Context()
 	a := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("a", 40))}
