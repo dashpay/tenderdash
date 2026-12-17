@@ -756,7 +756,14 @@ func TestArchiveReleasedAfterOrdinarySidecarApplied(t *testing.T) {
 }
 
 func TestArchiveUnavailableReport(t *testing.T) {
-	pool, manager, archive := newArchiveSync(t)
+	ctx := t.Context()
+	archive := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("a", 40))}
+	manager, err := p2p.NewPeerManager(ctx, "self", dbm.NewMemDB(), p2p.PeerManagerOptions{
+		OnDemandPeers: []p2p.NodeAddress{archive}, MaxConnected: 2, MaxOutgoingConnections: 1, MinRetryTime: time.Minute,
+	})
+	require.NoError(t, err)
+	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), nil,
+		WithArchivePeers([]types.NodeID{archive.NodeID}, manager), WithPeerRotator(manager))
 	var logs bytes.Buffer
 	logger, err := log.NewLogger(config.DefaultLogLevel, &logs)
 	require.NoError(t, err)
@@ -766,11 +773,19 @@ func TestArchiveUnavailableReport(t *testing.T) {
 	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, true)
 	pool.reportUnavailableSidecar(1)
 	require.Equal(t, archive, manager.TryDialNext())
-	require.NoError(t, manager.DialFailed(t.Context(), archive))
+	require.NoError(t, manager.DialFailed(ctx, archive))
+	ordinary := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("b", 40))}
+	_, err = manager.Add(ordinary)
+	require.NoError(t, err)
+	require.NoError(t, manager.Dialed(manager.TryDialNext()))
+	pool.AddPeer(peerWithWitnessBase(ordinary.NodeID, 1, 100, 2))
 	clock.Advance(sidecarReportInterval)
 	pool.reportUnavailableSidecar(1)
 	require.Contains(t, logs.String(), "configured archives")
 	require.NotContains(t, logs.String(), "list archive nodes")
+	id, err := manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, ordinary.NodeID, id)
 }
 
 func TestArchiveBlockedByReservedSlotStillRotatesInboundPeer(t *testing.T) {

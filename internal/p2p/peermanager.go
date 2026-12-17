@@ -858,7 +858,7 @@ func (m *PeerManager) RequestOnDemandPeer(candidates ...types.NodeID) bool {
 	m.requested = true
 	m.dialWaker.Wake()
 	if id := m.onDemandID; id != "" {
-		if !m.ready[id] || m.connected[id] != peerConnectionOutgoing {
+		if !m.ready[id] || m.connected[id] != peerConnectionOutgoing || m.evict[id] || m.evicting[id] {
 			return true
 		}
 		// Ready can precede status. Give this generation a full renewal
@@ -878,7 +878,7 @@ func (m *PeerManager) RequestOnDemandPeer(candidates ...types.NodeID) bool {
 	}
 	outgoing := int(m.getConnectedInfo().outgoing) + len(m.dialing)
 	if m.options.MaxOutgoingConnections > 0 && outgoing >= int(m.options.MaxOutgoingConnections) {
-		if len(candidates) == 0 {
+		if len(candidates) == 0 || !m.canDialOnDemandLocked() {
 			// No rotation was attempted. Preserve the caller's report cadence.
 			return false
 		}
@@ -993,10 +993,7 @@ func (m *PeerManager) tryDialNext() (NodeAddress, time.Duration) {
 			}
 		}
 		firstArchive = len(candidates)
-		for id, peer := range m.onDemand {
-			if stored, ok := m.store.Get(id); ok {
-				peer.LastDisconnected = stored.LastDisconnected
-			}
+		for _, peer := range m.onDemand {
 			candidates = append(candidates, peer)
 		}
 		for _, peer := range ranked {
@@ -1039,43 +1036,71 @@ func (m *PeerManager) tryDialNext() (NodeAddress, time.Duration) {
 			}
 		}
 
-		if delay := m.rotationDelay(peer.ID); delay > 0 {
-			nextRetry = min(nextRetry, delay)
+		address, retry := m.dialAddressLocked(peer)
+		nextRetry = min(nextRetry, retry)
+		if address == (NodeAddress{}) {
+			continue
+		}
+		if upgradeFromPeer != "" {
+			m.upgrading[upgradeFromPeer] = peer.ID
+		}
+		if peer == fallback {
+			m.onDemandID = peer.ID
+		}
+		m.dialing[peer.ID] = true
+		return address, nextRetry
+	}
+	return NodeAddress{}, nextRetry
+}
+
+// Only make room for an archive if it could use the slot now.
+func (m *PeerManager) canDialOnDemandLocked() bool {
+	for _, peer := range m.onDemand {
+		if m.dialing[peer.ID] || m.isConnected(peer.ID) {
+			continue
+		}
+		if address, _ := m.dialAddressLocked(peer); address != (NodeAddress{}) {
+			return true
+		}
+	}
+	return false
+}
+
+// dialAddressLocked finds an eligible address for a disconnected peer.
+// The caller holds mtx and checks connection limits and pending dials.
+func (m *PeerManager) dialAddressLocked(peer *peerInfo) (NodeAddress, time.Duration) {
+	if m.onDemand[peer.ID] == peer {
+		if stored, ok := m.store.Get(peer.ID); ok && stored.LastDisconnected.After(peer.LastDisconnected) {
+			peer.LastDisconnected = stored.LastDisconnected
+		}
+	}
+	nextRetry := retryNever
+	if delay := m.rotationDelay(peer.ID); delay > 0 {
+		return NodeAddress{}, delay
+	}
+
+	if delay := time.Until(peer.LastDisconnected.Add(m.options.DisconnectCooldownPeriod)); delay > 0 {
+		m.logger.Trace("peer within disconnect cooldown period, skipping", "peer", peer, "cooldown_period", m.options.DisconnectCooldownPeriod)
+		return NodeAddress{}, delay
+	}
+
+	for _, addressInfo := range peer.AddressInfo {
+		delay := m.retryDelay(addressInfo.DialFailures, peer.hasReservedSlot())
+		if delay == retryNever {
+			continue
+		}
+		if remaining := time.Until(addressInfo.LastDialFailure.Add(delay)); remaining > 0 {
+			nextRetry = min(nextRetry, remaining)
+			m.logger.Trace("not dialing peer due to retry delay", "peer", peer, "delay", delay, "last_failure", addressInfo.LastDialFailure)
 			continue
 		}
 
-		if delay := time.Until(peer.LastDisconnected.Add(m.options.DisconnectCooldownPeriod)); delay > 0 {
-			nextRetry = min(nextRetry, delay)
-			m.logger.Trace("peer within disconnect cooldown period, skipping", "peer", peer, "cooldown_period", m.options.DisconnectCooldownPeriod)
+		if id, ok := m.store.Resolve(addressInfo.Address); ok && (m.isConnected(id) || m.dialing[id]) {
+			m.logger.Trace("peer address already dialing", "peer", peer, "address", addressInfo.Address.String())
 			continue
 		}
 
-		for _, addressInfo := range peer.AddressInfo {
-			delay := m.retryDelay(addressInfo.DialFailures, peer.hasReservedSlot())
-			if delay == retryNever {
-				continue
-			}
-			if remaining := time.Until(addressInfo.LastDialFailure.Add(delay)); remaining > 0 {
-				nextRetry = min(nextRetry, remaining)
-				m.logger.Trace("not dialing peer due to retry delay", "peer", peer, "delay", delay, "last_failure", addressInfo.LastDialFailure)
-				continue
-			}
-
-			if id, ok := m.store.Resolve(addressInfo.Address); ok && (m.isConnected(id) || m.dialing[id]) {
-				m.logger.Trace("peer address already dialing", "peer", peer, "address", addressInfo.Address.String())
-				continue
-			}
-
-			if upgradeFromPeer != "" {
-				m.upgrading[upgradeFromPeer] = peer.ID
-			}
-
-			if peer == fallback {
-				m.onDemandID = peer.ID
-			}
-			m.dialing[peer.ID] = true
-			return addressInfo.Address, nextRetry
-		}
+		return addressInfo.Address, nextRetry
 	}
 	return NodeAddress{}, nextRetry
 }
