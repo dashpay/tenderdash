@@ -386,7 +386,8 @@ type PeerManager struct {
 	// connection it replaced (see PeerUpdate.ConnID / Envelope.ConnID).
 	connIDCounter uint64
 
-	// Keep fallback addresses out of the persistent address book and PEX.
+	// Configured fallback addresses are separate from the peer store, which
+	// can retain addresses for the same IDs learned through other paths.
 	onDemand          map[types.NodeID]*peerInfo
 	requested         bool
 	onDemandID        types.NodeID // outgoing dial or connection owned by this request
@@ -600,6 +601,7 @@ func (m *PeerManager) SetProtectedPeers(peerIDs []types.NodeID) error {
 		}
 	}
 	m.protectedPeers = protected
+	m.releaseOnDemandLocked()
 
 	// Reconfigure through a copy from the store rather than in place: the store
 	// detects a rank change by comparing the stored peer against the one handed
@@ -1071,8 +1073,6 @@ func (m *PeerManager) Dialed(address NodeAddress, peerOpts ...func(*peerInfo)) e
 	defer m.mtx.Unlock()
 	defer m.dialWaker.Wake()
 
-	m.metrics.PeersConnectedSuccess.Add(1)
-
 	delete(m.dialing, address.NodeID)
 
 	var upgradeFromPeer types.NodeID
@@ -1091,6 +1091,7 @@ func (m *PeerManager) Dialed(address NodeAddress, peerOpts ...func(*peerInfo)) e
 			return errOnDemandReleased
 		}
 	}
+	m.metrics.PeersConnectedSuccess.Add(1)
 	if address.NodeID == m.selfID {
 		return fmt.Errorf("rejecting connection to self (%v)", address.NodeID)
 	}
