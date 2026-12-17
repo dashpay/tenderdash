@@ -458,7 +458,7 @@ func TestPeerManager_OnDemandReservedSlots(t *testing.T) {
 	pm.SetLogger(logger)
 	addAddressToPeerManager(t, pm, b)
 	require.NoError(t, pm.Dialed(pm.TryDialNext()))
-	require.True(t, pm.RequestOnDemandPeer(b.NodeID))
+	require.False(t, pm.RequestOnDemandPeer(b.NodeID))
 	require.Contains(t, logs.String(), "waiting for an outgoing slot")
 	id, err := pm.TryEvictNext()
 	require.NoError(t, err)

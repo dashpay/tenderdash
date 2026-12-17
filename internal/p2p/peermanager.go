@@ -890,7 +890,7 @@ func (m *PeerManager) RequestOnDemandPeer(candidates ...types.NodeID) bool {
 		}
 		m.logger.Warn("on-demand connection waiting for an outgoing slot",
 			"max_outgoing_connections", m.options.MaxOutgoingConnections)
-		return true
+		return false
 	}
 	return first && (m.options.MaxConnected == 0 || len(m.connected)+len(m.dialing) < int(m.options.MaxConnected))
 }
