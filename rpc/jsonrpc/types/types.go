@@ -43,6 +43,8 @@ const (
 	CodeTxAlreadyCommitted               ErrorCode = -32006
 	CodeTxMalformed                      ErrorCode = -32007
 	CodeWitnessesForbidden               ErrorCode = -32008
+	// Code -32009 is reserved for witness-not-held errors.
+	CodeTxDuplicateSender ErrorCode = -32010
 )
 
 var errorCodeString = map[ErrorCode]string{
@@ -60,6 +62,7 @@ var errorCodeString = map[ErrorCode]string{
 	CodeTxAlreadyCommitted:               "Tx already committed",
 	CodeTxMalformed:                      "Tx malformed",
 	CodeWitnessesForbidden:               "Witnesses forbidden",
+	CodeTxDuplicateSender:                "Tx from the same sender already exists in mempool",
 }
 
 //----------------------------------------
@@ -192,6 +195,8 @@ func rpcErrorCodeFor(err error) ErrorCode {
 		return CodeTxAlreadyCommitted
 	case errors.Is(err, types.ErrTxInCache):
 		return CodeTxAlreadyExists
+	case errors.Is(err, types.ErrTxDuplicateSender):
+		return CodeTxDuplicateSender
 	case errors.Is(err, types.ErrMalformedWitnessPair):
 		return CodeTxMalformed
 	case errors.Is(err, types.ErrWitnessesForbidden):
