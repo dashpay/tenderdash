@@ -604,7 +604,7 @@ func (m *PeerManager) SetProtectedPeers(peerIDs []types.NodeID) error {
 		}
 	}
 	m.protectedPeers = protected
-	m.releaseOnDemandLocked()
+	m.wakeIdleArchiveEvictionLocked()
 
 	// Reconfigure through a copy from the store rather than in place: the store
 	// detects a rank change by comparing the stored peer against the one handed
@@ -861,9 +861,9 @@ func (m *PeerManager) RequestOnDemandPeer(candidates ...types.NodeID) bool {
 		if !m.ready[id] || m.connected[id] != peerConnectionOutgoing || m.evict[id] || m.evicting[id] {
 			return true
 		}
-		// Ready can precede status. Give this generation a full renewal
-		// interval to advertise coverage before rotating a silent peer.
-		if !first && m.onDemandSeen != m.connIDs[id] {
+		// Ready can precede status. Give a new or reused connection one
+		// renewal interval to advertise coverage before rotating it.
+		if first || m.onDemandSeen != m.connIDs[id] {
 			m.onDemandSeen = m.connIDs[id]
 			return true
 		}
@@ -876,9 +876,23 @@ func (m *PeerManager) RequestOnDemandPeer(candidates ...types.NodeID) bool {
 		m.onDemandAddress = nil
 		first = true
 	}
-	outgoing := int(m.getConnectedInfo().outgoing) + len(m.dialing)
-	if m.options.MaxOutgoingConnections > 0 && outgoing >= int(m.options.MaxOutgoingConnections) {
-		if len(candidates) == 0 || !m.canDialOnDemandLocked() {
+	if !m.canDialOnDemandLocked() {
+		return false
+	}
+	// Account for outgoing slots already being freed before scheduling
+	// another rotation. DialNext still counts them until Disconnected.
+	outgoing, leaving := len(m.dialing), 0
+	for id, direction := range m.connected {
+		if direction != peerConnectionOutgoing {
+			continue
+		}
+		outgoing++
+		if m.evict[id] || m.evicting[id] || m.isIdleArchiveLocked(id) {
+			leaving++
+		}
+	}
+	if m.options.MaxOutgoingConnections > 0 && outgoing-leaving >= int(m.options.MaxOutgoingConnections) {
+		if len(candidates) == 0 {
 			// No rotation was attempted. Preserve the caller's report cadence.
 			return false
 		}
@@ -892,7 +906,8 @@ func (m *PeerManager) RequestOnDemandPeer(candidates ...types.NodeID) bool {
 			"max_outgoing_connections", m.options.MaxOutgoingConnections)
 		return false
 	}
-	return first && (m.options.MaxConnected == 0 || len(m.connected)+len(m.dialing) < int(m.options.MaxConnected))
+	room := m.options.MaxConnected == 0 || len(m.connected)+len(m.dialing)-leaving < int(m.options.MaxConnected)
+	return (first || leaving > 0) && room
 }
 
 // ReleaseOnDemandPeer stops retries and disconnects only the requested outbound
@@ -901,17 +916,27 @@ func (m *PeerManager) ReleaseOnDemandPeer() {
 	m.mtx.Lock()
 	defer m.mtx.Unlock()
 	m.requested = false
-	m.releaseOnDemandLocked()
+	m.wakeIdleArchiveEvictionLocked()
 }
 
-func (m *PeerManager) releaseOnDemandLocked() {
-	for id := range m.onDemandOwned {
-		if (m.requested && id == m.onDemandID) || !m.ready[id] || m.protectedPeers[id] {
-			continue
-		}
-		m.evict[id] = true
+func (m *PeerManager) wakeIdleArchiveEvictionLocked() {
+	if m.idleArchiveLocked() != "" {
 		m.evictWaker.Wake()
 	}
+}
+
+func (m *PeerManager) idleArchiveLocked() types.NodeID {
+	for id := range m.onDemandOwned {
+		if m.isIdleArchiveLocked(id) {
+			return id
+		}
+	}
+	return ""
+}
+
+func (m *PeerManager) isIdleArchiveLocked(id types.NodeID) bool {
+	_, owned := m.onDemandOwned[id]
+	return owned && (!m.requested || id != m.onDemandID) && m.ready[id] && !m.protectedPeers[id] && !m.evicting[id]
 }
 
 // DialNext finds an appropriate peer address to dial, and marks it as dialing.
@@ -1352,7 +1377,7 @@ func (m *PeerManager) Ready(ctx context.Context, peerID types.NodeID, channels C
 		m.connIDCounter++
 		connID := m.connIDCounter
 		m.connIDs[peerID] = connID
-		m.releaseOnDemandLocked()
+		m.wakeIdleArchiveEvictionLocked()
 		pu := PeerUpdate{
 			NodeID:   peerID,
 			Status:   PeerStatusUp,
@@ -1428,6 +1453,13 @@ func (m *PeerManager) tryEvictNextConn() (types.NodeID, uint64, error) {
 			m.evicting[peerID] = true
 			return peerID, m.connIDs[peerID], nil
 		}
+	}
+
+	// Recheck idle releases here so renewed demand can keep an archive
+	// without canceling an explicit rotation, upgrade or peer error.
+	if id := m.idleArchiveLocked(); id != "" {
+		m.evicting[id] = true
+		return id, m.connIDs[id], nil
 	}
 
 	// If we're below capacity, we don't need to evict anything.
