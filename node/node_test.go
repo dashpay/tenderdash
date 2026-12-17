@@ -1729,6 +1729,9 @@ func TestWitnessArchivePeersAreOnDemand(t *testing.T) {
 	require.Equal(t, []types.NodeID{archive}, ids)
 
 	cfg.P2P.AllowlistOnly = true
+	require.ErrorContains(t, cfg.P2P.ValidateBasic(), "persistent-peers or bootstrap-peers")
+	cfg.P2P.BootstrapPeers = fmt.Sprintf("tcp://%s@127.0.0.2:26656", strings.Repeat("b", 40))
+	require.NoError(t, cfg.P2P.ValidateBasic())
 	opts, err := getRouterConfig(cfg, nil)
 	require.NoError(t, err)
 	require.NoError(t, opts.FilterPeerByID(ctx, archive))

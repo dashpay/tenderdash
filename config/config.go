@@ -768,7 +768,8 @@ type P2PConfig struct { //nolint: maligned
 	WitnessArchivePeers string `mapstructure:"witness-archive-peers"`
 
 	// Allow only persistent-peers, bootstrap-peers and witness-archive-peers
-	// to connect (inbound and outbound).
+	// to connect (inbound and outbound). Startup requires at least one entry
+	// in persistent-peers or bootstrap-peers for peer discovery.
 	AllowlistOnly bool `mapstructure:"allowlist-only"`
 
 	// UPNP port forwarding

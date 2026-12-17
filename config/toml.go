@@ -369,7 +369,8 @@ persistent-peers = "{{ .P2P.PersistentPeers }}"
 witness-archive-peers = "{{ .P2P.WitnessArchivePeers }}"
 
 # Allow only persistent-peers, bootstrap-peers and witness-archive-peers
-# to connect (inbound and outbound).
+# to connect (inbound and outbound). Startup requires at least one entry
+# in persistent-peers or bootstrap-peers for peer discovery.
 allowlist-only = {{ .P2P.AllowlistOnly }}
 
 # UPNP port forwarding
