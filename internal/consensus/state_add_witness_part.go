@@ -63,6 +63,7 @@ func (c *AddWitnessPartAction) addWitnessPart(
 	part := msg.Part
 	w := stateData.ProposalWitness
 	if stateData.Height != msg.Height || !w.Collecting() {
+		c.blockParts.metrics.WitnessGossipPartsReceived.With("matches_current", "false").Add(1)
 		c.logger.Debug("received a witness part when we are not expecting any",
 			"height", stateData.Height, "msg_height", msg.Height, "msg_round", msg.Round,
 			"index", part.Index, "peer", peerID)
@@ -81,6 +82,7 @@ func (c *AddWitnessPartAction) addWitnessPart(
 	}
 	if err := types.VerifyWitnessPart(w.Header, part); err != nil {
 		budget.chargeFailure(peerID, fromReplay, partSize)
+		c.blockParts.metrics.WitnessGossipPartsReceived.With("matches_current", "false").Add(1)
 		return false, err
 	}
 	// A part that passes check 1 and breaks the fixed cut shows that the
@@ -110,6 +112,7 @@ func (c *AddWitnessPartAction) addWitnessPart(
 		return false, nil
 	}
 	budget.accepted(peerID, fromReplay, partSize)
+	c.blockParts.metrics.WitnessGossipPartsReceived.With("matches_current", "true").Add(1)
 	if !w.Parts.IsComplete() {
 		return false, nil
 	}

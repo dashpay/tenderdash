@@ -1264,6 +1264,9 @@ func (bs *mockBlockStore) LoadBlockMeta(height int64) *types.BlockMeta {
 	}
 }
 func (bs *mockBlockStore) LoadBlockPart(_height int64, _index int) *types.Part { return nil }
+
+func (bs *mockBlockStore) LoadWitnessPart(_height int64, _index int) *types.Part { return nil }
+
 func (bs *mockBlockStore) SaveBlock(
 	block *types.Block,
 	_blockParts *types.PartSet,
