@@ -51,21 +51,86 @@ jobs:
             echo 'protected=true' >> "$GITHUB_OUTPUT"
           fi
 
-  tests:
+  # Picks a runner label for each test slot.
+  # No checkout, no PR code. The inventory token is an environment secret, so
+  # only jobs that declare this environment receive it. Without the token (fork
+  # PRs) or on any API error the action falls back and every part stays hosted.
+  # The environment must have no reviewers, wait timer, custom protection rules
+  # or branch policy that excludes refs/pull/*/merge; those stall or fail it.
+  lklimek-select-runner:
     needs: draft-base
-    # On ready, run only the matrices that were deferred in draft.
-    if: >-
+    if: &run-tests >-
       !cancelled() && (github.event.action != 'edited' || github.event.changes.base.ref) &&
-      (failure() ||
+      (needs.draft-base.result == 'failure' ||
        (github.event.action == 'ready_for_review' && needs.draft-base.outputs.protected != 'true') ||
        (github.event.action != 'ready_for_review' && (!github.event.pull_request.draft || needs.draft-base.outputs.protected == 'true')))
-    runs-on: ubuntu-26.04
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions: {}
+    environment:
+      name: lklimek-runner-inventory
+      deployment: false
+    outputs:
+      # Two self-hosted slots when the selector reports availability, then
+      # hosted slots. The attempt guards against reuse by a partial rerun.
+      # TODO: take a per-slot list from the action once it can count several
+      # idle runners.
+      runners: >-
+        ${{ steps.choose.outcome == 'success'
+        && contains(fromJSON(steps.choose.outputs.use-runner || '[]'), 'lklimek-tenderdash')
+        && '["lklimek-tenderdash","lklimek-tenderdash","ubuntu-26.04","ubuntu-26.04","ubuntu-26.04","ubuntu-26.04"]'
+        || '["ubuntu-26.04","ubuntu-26.04","ubuntu-26.04","ubuntu-26.04","ubuntu-26.04","ubuntu-26.04"]' }}
+      attempt: ${{ github.run_attempt }}
+    steps:
+      - name: Check self-hosted runner availability
+        id: choose
+        continue-on-error: true
+        uses: lklimek/runner-fallback-action@07b67c1deaf3d980853669c82ae50a2fac345e1a
+        with:
+          github-token: ${{ secrets.LKLIMEK_RUNNER_INVENTORY_TOKEN }}
+          primary-runner: lklimek-tenderdash
+          fallback-runner: ubuntu-26.04
+          primaries-required: "1"
+          fallback-on-error: true
+
+  tests:
+    needs: [draft-base, lklimek-select-runner]
+    # Run eligible tests even if the selector failed, using hosted runners.
+    if: *run-tests
+    runs-on: >-
+      ${{ needs.lklimek-select-runner.result == 'success'
+      && needs.lklimek-select-runner.outputs.attempt == github.run_attempt
+      && fromJSON(needs.lklimek-select-runner.outputs.runners || '[]')[
+        fromJSON('{"03":0,"04":1,"05":2,"02":3,"01":4,"00":5}')[format('{0}', matrix.part)]
+      ] == 'lklimek-tenderdash'
+      && 'lklimek-tenderdash' || 'ubuntu-26.04' }}
+    # Self-hosted slots only: the host resolves the profile to its local image
+    # and fixes the job limits. An empty string means no container.
+    container: >-
+      ${{ needs.lklimek-select-runner.result == 'success'
+      && needs.lklimek-select-runner.outputs.attempt == github.run_attempt
+      && fromJSON(needs.lklimek-select-runner.outputs.runners || '[]')[
+        fromJSON('{"03":0,"04":1,"05":2,"02":3,"01":4,"00":5}')[format('{0}', matrix.part)]
+      ] == 'lklimek-tenderdash'
+      && 'lklimek-tenderdash' || '' }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      # get-diff-action looks up associated PRs on non-default branch pushes.
+      pull-requests: read
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
-        part: ["00", "01", "02", "03", "04", "05"]
+        # Keep a single axis so GitHub reports tests (NN) when expanded
+        # and tests when skipped before expansion.
+        part: ["03", "04", "05", "02", "01", "00"]
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - uses: technote-space/get-diff-action@v6
         if: env.GIT_DIFF == ''
@@ -80,6 +145,15 @@ jobs:
             go.mod
             go.sum
             Makefile
+
+      # Without a git checkout get-diff-action reports no changes and the tests
+      # are skipped. It also leaves a remote whose URL embeds the job token.
+      - name: Check checkout and remove get-diff-action remote
+        if: ${{ !cancelled() }}
+        run: |
+          git rev-parse --git-dir > /dev/null
+          # Exit status 2 means the remote does not exist.
+          git remote remove get-diff-action || [[ $? == 2 ]]
 
       - uses: actions/setup-go@v7.1.0
         if: env.GIT_DIFF
