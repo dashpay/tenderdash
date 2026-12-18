@@ -1,6 +1,7 @@
 package p2p_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -325,6 +326,335 @@ func TestPeerManager_Add(t *testing.T) {
 	// Adding self should error
 	_, err = peerManager.Add(p2p.NodeAddress{Protocol: "memory", NodeID: selfID})
 	require.Error(t, err)
+}
+
+func TestPeerManager_OnDemand(t *testing.T) {
+	ctx := t.Context()
+	a := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("a", 40))}
+	b := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("b", 40))}
+	pm, err := p2p.NewPeerManager(ctx, selfID, dbm.NewMemDB(), p2p.PeerManagerOptions{
+		OnDemandPeers:          []p2p.NodeAddress{a, b},
+		MaxConnected:           2,
+		MaxOutgoingConnections: 1,
+		MaxConnectedUpgrade:    1,
+	})
+	require.NoError(t, err)
+	addAddressToPeerManager(t, pm, a)
+	require.Empty(t, pm.TryDialNext(), "a stored address cannot trigger a dial")
+	ordinary := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("c", 40))}
+	addAddressToPeerManager(t, pm, ordinary)
+	require.Equal(t, ordinary, pm.TryDialNext())
+	require.NoError(t, pm.Dialed(ordinary))
+	inbound := types.NodeID(strings.Repeat("d", 40))
+	require.NoError(t, pm.Accepted(inbound))
+	require.True(t, pm.RequestOnDemandPeer(inbound, ordinary.NodeID))
+	require.Empty(t, pm.TryDialNext(), "the outbound slot is occupied")
+	evicted, err := pm.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, ordinary.NodeID, evicted, "only an outbound eviction makes room for the archive")
+	pm.Disconnected(ctx, ordinary.NodeID)
+	first := pm.TryDialNext()
+	require.NotEmpty(t, first)
+	require.Empty(t, pm.TryDialNext())
+	require.NoError(t, pm.DialFailed(ctx, first))
+	next := pm.TryDialNext()
+	require.NotEmpty(t, next)
+	require.NotEqual(t, first, next)
+	pm.ReleaseOnDemandPeer()
+	require.Error(t, pm.Dialed(next), "the dial completed after release")
+	require.Empty(t, pm.TryDialNext())
+	pm.RequestOnDemandPeer()
+	require.Equal(t, next, pm.TryDialNext())
+	require.NoError(t, pm.Dialed(next))
+	pm.ReleaseOnDemandPeer()
+	pm.Ready(ctx, next.NodeID, nil)
+	id, err := pm.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, next.NodeID, id)
+	pm.Disconnected(ctx, id)
+	require.Equal(t, []p2p.NodeAddress{a}, pm.Addresses(a.NodeID))
+	require.NoError(t, pm.Accepted(id))
+	pm.Ready(ctx, id, nil)
+	pm.ReleaseOnDemandPeer()
+	id, err = pm.TryEvictNext()
+	require.NoError(t, err)
+	require.Empty(t, id, "a replacement inbound connection stays up")
+}
+
+func TestPeerManager_OnDemandUnavailable(t *testing.T) {
+	archive, ordinary := reconnectAddress("a"), reconnectAddress("b")
+	for _, state := range []string{"inbound", "rotated", "cooldown"} {
+		t.Run(state, func(t *testing.T) {
+			opts := p2p.PeerManagerOptions{
+				OnDemandPeers: []p2p.NodeAddress{archive}, MaxConnected: 2, MaxOutgoingConnections: 1,
+			}
+			if state == "cooldown" {
+				opts.DisconnectCooldownPeriod = time.Minute
+			}
+			pm := reconnectManager(t, opts)
+			addAddressToPeerManager(t, pm, ordinary)
+			require.NoError(t, pm.Dialed(pm.TryDialNext()))
+			require.NoError(t, pm.Accepted(archive.NodeID))
+			if state == "rotated" {
+				require.True(t, pm.RotatePeer(archive.NodeID))
+			}
+			if state != "inbound" {
+				pm.Disconnected(t.Context(), archive.NodeID)
+			}
+			require.False(t, pm.RequestOnDemandPeer(ordinary.NodeID))
+			id, err := pm.TryEvictNext()
+			require.NoError(t, err)
+			require.Empty(t, id)
+		})
+	}
+}
+
+func TestPeerManager_OnDemandRenewalBeforeRelease(t *testing.T) {
+	archive, ordinary := reconnectAddress("a"), reconnectAddress("b")
+	pm := reconnectManager(t, p2p.PeerManagerOptions{
+		OnDemandPeers: []p2p.NodeAddress{archive}, MaxConnected: 2, MaxOutgoingConnections: 1,
+		DisconnectCooldownPeriod: time.Minute,
+	})
+	addAddressToPeerManager(t, pm, ordinary)
+	require.True(t, pm.RequestOnDemandPeer())
+	require.Equal(t, archive, pm.TryDialNext())
+	require.NoError(t, pm.Dialed(archive))
+	pm.Ready(t.Context(), archive.NodeID, nil)
+	pm.ReleaseOnDemandPeer()
+	require.True(t, pm.RequestOnDemandPeer())
+	id, err := pm.TryEvictNext()
+	require.NoError(t, err)
+	require.Empty(t, id, "reuse the archive before idle eviction starts")
+	require.Empty(t, pm.TryDialNext())
+
+	require.True(t, pm.RotatePeer(archive.NodeID))
+	pm.ReleaseOnDemandPeer()
+	require.True(t, pm.RequestOnDemandPeer())
+	id, err = pm.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, archive.NodeID, id, "renewal must preserve explicit rotation")
+}
+
+func TestPeerManager_OnDemandRenewalDuringRelease(t *testing.T) {
+	archive, ordinary := reconnectAddress("a"), reconnectAddress("b")
+	for _, state := range []string{"temporary", "stored", "explicit eviction"} {
+		t.Run(state, func(t *testing.T) {
+			pm := reconnectManager(t, p2p.PeerManagerOptions{
+				OnDemandPeers: []p2p.NodeAddress{archive}, MaxConnected: 2, MaxOutgoingConnections: 1,
+				DisconnectCooldownPeriod: time.Minute,
+			})
+			if state == "stored" {
+				addAddressToPeerManager(t, pm, archive)
+			}
+			addAddressToPeerManager(t, pm, ordinary)
+			require.True(t, pm.RequestOnDemandPeer())
+			require.Equal(t, archive, pm.TryDialNext())
+			require.NoError(t, pm.Dialed(archive))
+			pm.Ready(t.Context(), archive.NodeID, nil)
+			pm.ReleaseOnDemandPeer()
+			want := archive
+			if state == "explicit eviction" {
+				pm.EvictPeer(archive.NodeID)
+				want = ordinary
+			}
+			id, err := pm.TryEvictNext()
+			require.NoError(t, err)
+			require.Equal(t, archive.NodeID, id)
+			require.True(t, pm.RequestOnDemandPeer())
+			require.Empty(t, pm.TryDialNext())
+			pm.Disconnected(t.Context(), id)
+			require.Equal(t, want, pm.TryDialNext())
+		})
+	}
+}
+
+func TestPeerManager_OnDemandOverlap(t *testing.T) {
+	ctx := t.Context()
+	a := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("a", 40))}
+	b := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("b", 40))}
+	pm, err := p2p.NewPeerManager(ctx, selfID, dbm.NewMemDB(), p2p.PeerManagerOptions{
+		OnDemandPeers: []p2p.NodeAddress{a, b},
+	})
+	require.NoError(t, err)
+	pm.RequestOnDemandPeer()
+	addr := pm.TryDialNext()
+	require.NoError(t, pm.Accepted(addr.NodeID))
+	require.Error(t, pm.Dialed(addr))
+	require.Empty(t, pm.TryDialNext(), "wait for status when an inbound connection won")
+	pm.Disconnected(ctx, addr.NodeID)
+	pm.RequestOnDemandPeer()
+	addr = pm.TryDialNext()
+	require.NoError(t, pm.Dialed(addr))
+	pm.Ready(ctx, addr.NodeID, nil)
+	require.NoError(t, pm.SetProtectedPeers([]types.NodeID{addr.NodeID}))
+	pm.ReleaseOnDemandPeer()
+	id, err := pm.TryEvictNext()
+	require.NoError(t, err)
+	require.Empty(t, id, "keep an active quorum connection")
+	require.NoError(t, pm.SetProtectedPeers(nil))
+	id, err = pm.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, addr.NodeID, id, "release the archive after quorum protection ends")
+}
+
+func TestPeerManager_OnDemandPendingInboundEviction(t *testing.T) {
+	archive, ordinary := reconnectAddress("a"), reconnectAddress("b")
+	pm := reconnectManager(t, p2p.PeerManagerOptions{
+		OnDemandPeers: []p2p.NodeAddress{archive}, MaxConnected: 2, MaxOutgoingConnections: 2,
+	})
+	addAddressToPeerManager(t, pm, ordinary)
+	require.NoError(t, pm.Dialed(pm.TryDialNext()))
+	inbound := reconnectAddress("c").NodeID
+	require.NoError(t, pm.Accepted(inbound))
+	pm.EvictPeer(inbound)
+	require.True(t, pm.RequestOnDemandPeer(ordinary.NodeID))
+	require.Empty(t, pm.TryDialNext())
+	id, err := pm.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, inbound, id)
+	require.True(t, pm.RequestOnDemandPeer(ordinary.NodeID))
+	require.Empty(t, pm.TryDialNext())
+	pm.Disconnected(t.Context(), id)
+	require.Equal(t, archive, pm.TryDialNext())
+}
+
+func TestPeerManager_OnDemandPendingOutgoingEviction(t *testing.T) {
+	for _, state := range []string{"explicit", "protected failover"} {
+		t.Run(state, func(t *testing.T) {
+			archives := []p2p.NodeAddress{reconnectAddress("a"), reconnectAddress("b")}
+			ordinary := reconnectAddress("c")
+			pm := reconnectManager(t, p2p.PeerManagerOptions{
+				OnDemandPeers: archives, MaxConnected: 3, MaxOutgoingConnections: 2,
+			})
+			addAddressToPeerManager(t, pm, ordinary)
+			require.NoError(t, pm.Dialed(pm.TryDialNext()))
+			var leaving p2p.NodeAddress
+			if state == "explicit" {
+				leaving = reconnectAddress("d")
+				addAddressToPeerManager(t, pm, leaving)
+				require.NoError(t, pm.Dialed(pm.TryDialNext()))
+				pm.EvictPeer(leaving.NodeID)
+			} else {
+				require.True(t, pm.RequestOnDemandPeer())
+				leaving = pm.TryDialNext()
+				require.NoError(t, pm.Dialed(leaving))
+				pm.Ready(t.Context(), leaving.NodeID, nil)
+				require.NoError(t, pm.SetProtectedPeers([]types.NodeID{leaving.NodeID}))
+				pm.RequestOnDemandPeer()
+				pm.RequestOnDemandPeer()
+				require.NoError(t, pm.SetProtectedPeers(nil))
+			}
+			require.True(t, pm.RequestOnDemandPeer(ordinary.NodeID))
+			require.Empty(t, pm.TryDialNext(), "wait for the outgoing slot")
+			id, err := pm.TryEvictNext()
+			require.NoError(t, err)
+			require.Equal(t, leaving.NodeID, id)
+			require.True(t, pm.RequestOnDemandPeer(ordinary.NodeID))
+			next, err := pm.TryEvictNext()
+			require.NoError(t, err)
+			require.Empty(t, next, "one outgoing eviction makes enough room")
+			pm.Disconnected(t.Context(), id)
+			require.Contains(t, archives, pm.TryDialNext())
+		})
+	}
+}
+
+func TestPeerManager_OnDemandProtectedFailover(t *testing.T) {
+	ctx := t.Context()
+	a := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("a", 40))}
+	b := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("b", 40))}
+	pm, err := p2p.NewPeerManager(ctx, selfID, dbm.NewMemDB(), p2p.PeerManagerOptions{
+		OnDemandPeers: []p2p.NodeAddress{a, b}, MaxConnected: 2, MaxOutgoingConnections: 2,
+	})
+	require.NoError(t, err)
+	pm.RequestOnDemandPeer()
+	first := pm.TryDialNext()
+	require.NoError(t, pm.Dialed(first))
+	pm.Ready(ctx, first.NodeID, nil)
+	require.NoError(t, pm.SetProtectedPeers([]types.NodeID{first.NodeID}))
+	pm.RequestOnDemandPeer()
+	pm.RequestOnDemandPeer()
+	second := pm.TryDialNext()
+	require.NotEmpty(t, second)
+	require.NotEqual(t, first, second)
+	require.NoError(t, pm.Dialed(second))
+	pm.Ready(ctx, second.NodeID, nil)
+	pm.ReleaseOnDemandPeer()
+	id, err := pm.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, second.NodeID, id)
+	pm.Disconnected(ctx, id)
+	require.Equal(t, p2p.PeerStatusUp, pm.Status(first.NodeID))
+	require.NoError(t, pm.SetProtectedPeers(nil))
+	id, err = pm.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, first.NodeID, id)
+	pm.Disconnected(ctx, id)
+	require.Empty(t, pm.Peers())
+}
+
+func TestPeerManager_OnDemandReservedSlots(t *testing.T) {
+	a := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("a", 40))}
+	b := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("b", 40))}
+	pm, err := p2p.NewPeerManager(t.Context(), selfID, dbm.NewMemDB(), p2p.PeerManagerOptions{
+		OnDemandPeers: []p2p.NodeAddress{a}, PersistentPeers: []types.NodeID{b.NodeID},
+		MaxConnected: 2, MaxOutgoingConnections: 1,
+	})
+	require.NoError(t, err)
+	var logs bytes.Buffer
+	logger, err := log.NewLogger("info", &logs)
+	require.NoError(t, err)
+	pm.SetLogger(logger)
+	addAddressToPeerManager(t, pm, b)
+	require.NoError(t, pm.Dialed(pm.TryDialNext()))
+	require.False(t, pm.RequestOnDemandPeer(b.NodeID))
+	require.Contains(t, logs.String(), "waiting for an outgoing slot")
+	id, err := pm.TryEvictNext()
+	require.NoError(t, err)
+	require.Empty(t, id)
+}
+
+func TestPeerManager_OnDemandRetryAfterShortConnection(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	a := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("a", 40))}
+	const retry = 10 * time.Millisecond
+	pm, err := p2p.NewPeerManager(ctx, selfID, dbm.NewMemDB(), p2p.PeerManagerOptions{
+		OnDemandPeers: []p2p.NodeAddress{a}, MinRetryTime: retry, MaxRetryTime: 2 * retry,
+	})
+	require.NoError(t, err)
+	pm.RequestOnDemandPeer()
+	require.Equal(t, a, pm.TryDialNext())
+	for _, delay := range []time.Duration{retry, 2 * retry, 2 * retry} {
+		require.NoError(t, pm.Dialed(a))
+		pm.Ready(ctx, a.NodeID, nil)
+		start := time.Now()
+		pm.Disconnected(ctx, a.NodeID)
+		next, err := pm.DialNext(ctx)
+		require.NoError(t, err)
+		require.Equal(t, a, next)
+		require.GreaterOrEqual(t, time.Since(start), delay)
+	}
+}
+
+func TestPeerManager_OnDemandRestart(t *testing.T) {
+	a := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("a", 40))}
+	b := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("b", 40))}
+	db := dbm.NewMemDB()
+	opts := p2p.PeerManagerOptions{OnDemandPeers: []p2p.NodeAddress{a}, MaxConnected: 1, MaxPeers: 1}
+	pm, err := p2p.NewPeerManager(t.Context(), selfID, db, opts)
+	require.NoError(t, err)
+	pm.RequestOnDemandPeer()
+	require.NoError(t, pm.Dialed(pm.TryDialNext()))
+	require.Zero(t, pm.PeerRatio(), "temporary archives consume no address-book capacity")
+	addAddressToPeerManager(t, pm, b)
+	require.Equal(t, []p2p.NodeAddress{b}, pm.Addresses(b.NodeID))
+	require.NoError(t, pm.Close())
+	opts.OnDemandPeers = append(opts.OnDemandPeers, b)
+	restarted, err := p2p.NewPeerManager(t.Context(), selfID, db, opts)
+	require.NoError(t, err)
+	require.Equal(t, []types.NodeID{b.NodeID}, restarted.Peers())
+	require.Equal(t, []p2p.NodeAddress{b}, restarted.Addresses(b.NodeID))
 }
 
 func TestPeerManager_DialNext(t *testing.T) {

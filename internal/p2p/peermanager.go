@@ -33,6 +33,8 @@ const (
 	broadcastTimeout time.Duration = 60 * time.Second
 )
 
+var errOnDemandReleased = errors.New("on-demand connection no longer needed")
+
 // ErrBroadcastDeadlock is returned by broadcast when a subscriber fails to drain
 // its update channel within broadcastTimeout while the PeerManager mutex is held.
 // This signals a genuine deadlock that must be surfaced, as opposed to a benign
@@ -163,6 +165,10 @@ type PeerManagerOptions struct {
 	// MaxConnectedUpgrade is non-zero any lower-scored peers will be evicted if
 	// necessary to make room for these.
 	PersistentPeers []types.NodeID
+
+	// OnDemandPeers are fallback addresses. At most one is dialed on request,
+	// subject to the ordinary connection limits.
+	OnDemandPeers []NodeAddress
 
 	// MaxPeers is the maximum number of peers to track information about, i.e.
 	// store in the peer store. When exceeded, the lowest-scored unconnected peers
@@ -379,6 +385,18 @@ type PeerManager struct {
 	// readied, so a reconnect under the same NodeID is told apart from the
 	// connection it replaced (see PeerUpdate.ConnID / Envelope.ConnID).
 	connIDCounter uint64
+
+	// Configured fallback addresses are separate from the peer store, which
+	// can retain addresses for the same IDs learned through other paths.
+	onDemand        map[types.NodeID]*peerInfo
+	requested       bool
+	onDemandID      types.NodeID // outgoing dial or connection owned by this request
+	onDemandAddress *peerAddressInfo
+	// Owned outgoing connections, including those retained by quorum
+	// protection. The value indicates a temporary addressless record.
+	onDemandOwned     map[types.NodeID]bool
+	onDemandSeen      uint64 // connection generation observed on the previous renewal
+	onDemandReleasing bool   // EvictNext claimed onDemandID for an idle release
 }
 
 // NewPeerManager creates a new peer manager.
@@ -420,6 +438,25 @@ func NewPeerManager(_ctx context.Context, selfID types.NodeID, peerDB dbm.DB, op
 		subscriptions: map[*PeerUpdates]*PeerUpdates{},
 	}
 
+	peerManager.onDemand = make(map[types.NodeID]*peerInfo)
+	peerManager.onDemandOwned = make(map[types.NodeID]bool)
+	for _, addr := range options.OnDemandPeers {
+		if err := addr.Validate(); err != nil {
+			return nil, fmt.Errorf("invalid on-demand address: %w", err)
+		}
+		if addr.NodeID == selfID {
+			return nil, fmt.Errorf("cannot dial self (%v) on demand", selfID)
+		}
+		if options.isPersistent(addr.NodeID) {
+			continue
+		}
+		if peerManager.onDemand[addr.NodeID] == nil {
+			peer := peerManager.newPeerInfo(addr.NodeID)
+			peerManager.onDemand[addr.NodeID] = &peer
+		}
+		peerManager.onDemand[addr.NodeID].AddressInfo[addr] = &peerAddressInfo{Address: addr}
+	}
+
 	if options.Metrics != nil {
 		peerManager.metrics = options.Metrics
 	}
@@ -455,6 +492,16 @@ func (m *PeerManager) Close() error {
 func (m *PeerManager) configurePeers() error {
 	if err := m.store.Delete(m.selfID); err != nil {
 		return err
+	}
+
+	// A shutdown during an on-demand connection can leave its addressless
+	// record behind. Keep any addresses learned independently.
+	for id := range m.onDemand {
+		if peer, ok := m.store.Get(id); ok && len(peer.AddressInfo) == 0 {
+			if err := m.store.Delete(id); err != nil {
+				return err
+			}
+		}
 	}
 
 	configure := map[types.NodeID]bool{}
@@ -651,10 +698,22 @@ func (m *PeerManager) newPeerInfo(id types.NodeID) peerInfo {
 	return m.configurePeer(peerInfo)
 }
 
+// storedPeerCount excludes addressless records held only for on-demand
+// connections. The caller holds mtx.
+func (m *PeerManager) storedPeerCount() int {
+	count := m.store.Size()
+	for _, temporary := range m.onDemandOwned {
+		if temporary {
+			count--
+		}
+	}
+	return count
+}
+
 // prunePeers removes low-scored peers from the peer store if it contains more
 // than MaxPeers peers. The caller must hold the mutex lock.
 func (m *PeerManager) prunePeers() error {
-	if m.options.MaxPeers == 0 || m.store.Size() <= int(m.options.MaxPeers) {
+	if m.options.MaxPeers == 0 || m.storedPeerCount() <= int(m.options.MaxPeers) {
 		return nil
 	}
 
@@ -663,7 +722,7 @@ func (m *PeerManager) prunePeers() error {
 		peerID := ranked[i].ID
 
 		switch {
-		case m.store.Size() <= int(m.options.MaxPeers):
+		case m.storedPeerCount() <= int(m.options.MaxPeers):
 			return nil
 		case m.dialing[peerID]:
 		case m.isConnected(peerID):
@@ -732,6 +791,9 @@ func (m *PeerManager) Add(address NodeAddress) (bool, error) {
 		return false, err
 	}
 
+	if m.onDemandOwned[address.NodeID] {
+		m.onDemandOwned[address.NodeID] = false
+	}
 	m.metrics.PeersStored.Add(1)
 	if err := m.prunePeers(); err != nil {
 		return true, err
@@ -749,7 +811,7 @@ func (m *PeerManager) PeerRatio() float64 {
 		return 0
 	}
 
-	return float64(m.store.Size()) / float64(m.options.MaxPeers)
+	return float64(m.storedPeerCount()) / float64(m.options.MaxPeers)
 }
 
 // ShouldDisconnectOnError reports whether an error reported against a peer
@@ -781,6 +843,112 @@ func (m *PeerManager) HasDialedMaxPeers() bool {
 	stats := m.getConnectedInfo()
 
 	return stats.outgoing >= m.options.MaxOutgoingConnections
+}
+
+// OnDemandPeerID returns the outgoing connection owned by the current request.
+// An inbound connection can win the race with a pending dial to the same ID.
+func (m *PeerManager) OnDemandPeerID() types.NodeID {
+	m.mtx.Lock()
+	defer m.mtx.Unlock()
+	if m.connected[m.onDemandID] == peerConnectionOutgoing {
+		return m.onDemandID
+	}
+	return ""
+}
+
+// RequestOnDemandPeer asks the router for one fallback connection. A renewed
+// request replaces an unhelpful peer. If the outbound limit blocks a dial,
+// only outgoing peers in candidates can make room. False requests ordinary rotation.
+func (m *PeerManager) RequestOnDemandPeer(candidates ...types.NodeID) bool {
+	m.mtx.Lock()
+	defer m.mtx.Unlock()
+	if len(m.onDemand) == 0 {
+		return false
+	}
+	first := !m.requested
+	m.requested = true
+	m.dialWaker.Wake()
+	if id := m.onDemandID; id != "" {
+		if !m.ready[id] || m.connected[id] != peerConnectionOutgoing || m.evict[id] || m.evicting[id] {
+			return true
+		}
+		// Ready can precede status. Give a new or reused connection one
+		// renewal interval to advertise coverage before rotating it.
+		if first || m.onDemandSeen != m.connIDs[id] {
+			m.onDemandSeen = m.connIDs[id]
+			return true
+		}
+		if !m.protectedPeers[id] || len(m.onDemand) == 1 {
+			return m.rotatePeer(id)
+		}
+		// Quorum protection keeps this connection alive independently of
+		// the request. Disconnected will no longer track its dial history.
+		if m.onDemandAddress != nil {
+			m.onDemandAddress.DialFailures = 0
+		}
+		m.onDemandID = ""
+		m.onDemandAddress = nil
+		first = true
+	}
+	if !m.canDialOnDemandLocked() {
+		return false
+	}
+	// Account for slots already being freed before scheduling
+	// another rotation. DialNext still counts them until Disconnected.
+	outgoing, leaving := len(m.dialing), 0
+	for id, direction := range m.connected {
+		if m.evict[id] || m.evicting[id] || m.isIdleArchiveLocked(id) {
+			leaving++
+		} else if direction == peerConnectionOutgoing {
+			outgoing++
+		}
+	}
+	if m.options.MaxOutgoingConnections > 0 && outgoing >= int(m.options.MaxOutgoingConnections) {
+		if len(candidates) == 0 {
+			// No rotation was attempted. Preserve the caller's report cadence.
+			return false
+		}
+		for _, id := range candidates {
+			if m.connected[id] == peerConnectionOutgoing && m.rotatePeer(id) {
+				m.logger.Info("rotating outgoing peer for an on-demand connection", "peer", id)
+				return true
+			}
+		}
+		m.logger.Warn("on-demand connection waiting for an outgoing slot",
+			"max_outgoing_connections", m.options.MaxOutgoingConnections)
+		return false
+	}
+	room := m.options.MaxConnected == 0 || len(m.connected)+len(m.dialing)-leaving < int(m.options.MaxConnected)
+	return (first || leaving > 0) && room
+}
+
+// ReleaseOnDemandPeer stops retries and disconnects only the requested outbound
+// connection. Dialed and Ready handle release during a dial or before routing.
+func (m *PeerManager) ReleaseOnDemandPeer() {
+	m.mtx.Lock()
+	defer m.mtx.Unlock()
+	m.requested = false
+	m.wakeIdleArchiveEvictionLocked()
+}
+
+func (m *PeerManager) wakeIdleArchiveEvictionLocked() {
+	if m.idleArchiveLocked() != "" {
+		m.evictWaker.Wake()
+	}
+}
+
+func (m *PeerManager) idleArchiveLocked() types.NodeID {
+	for id := range m.onDemandOwned {
+		if m.isIdleArchiveLocked(id) {
+			return id
+		}
+	}
+	return ""
+}
+
+func (m *PeerManager) isIdleArchiveLocked(id types.NodeID) bool {
+	_, owned := m.onDemandOwned[id]
+	return owned && (!m.requested || id != m.onDemandID) && m.ready[id] && !m.protectedPeers[id] && !m.evicting[id]
 }
 
 // DialNext finds an appropriate peer address to dial, and marks it as dialing.
@@ -849,7 +1017,45 @@ func (m *PeerManager) tryDialNext() (NodeAddress, time.Duration) {
 		return NodeAddress{}, nextRetry
 	}
 
-	for _, peer := range m.store.Ranked() {
+	ranked := m.store.Ranked()
+	firstArchive := -1
+	if m.requested && m.onDemandID == "" && !outgoingFull &&
+		(m.options.MaxConnected == 0 || len(m.connected)+len(m.dialing) < int(m.options.MaxConnected)) {
+		// Let persistent and quorum peers reconnect before using a spare
+		// slot for an archive. Preserve the store's ranking within each group.
+		candidates := make([]*peerInfo, 0, len(m.onDemand)+len(ranked))
+		for _, peer := range ranked {
+			if peer.hasReservedSlot() {
+				candidates = append(candidates, peer)
+			}
+		}
+		firstArchive = len(candidates)
+		for _, peer := range m.onDemand {
+			candidates = append(candidates, peer)
+		}
+		for _, peer := range ranked {
+			if !peer.hasReservedSlot() {
+				candidates = append(candidates, peer)
+			}
+		}
+		ranked = candidates
+	}
+	skipArchive := false
+	for i, peer := range ranked {
+		// Without upgrades a reserved peer waiting for a retry cannot
+		// reclaim the last slot from an archive once connected.
+		if i == firstArchive && nextRetry != retryNever && m.options.MaxConnectedUpgrade == 0 {
+			skipArchive = outgoing+1 == int(m.options.MaxOutgoingConnections) ||
+				len(m.connected)+len(m.dialing)+1 == int(m.options.MaxConnected)
+		}
+		// A matching address from a previous run or PEX must not start a dial.
+		fallback := m.onDemand[peer.ID]
+		if skipArchive && peer == fallback {
+			continue
+		}
+		if fallback != nil && fallback != peer && !peer.hasReservedSlot() {
+			continue
+		}
 		if outgoingFull && !peer.hasReservedSlot() {
 			continue
 		}
@@ -867,40 +1073,71 @@ func (m *PeerManager) tryDialNext() (NodeAddress, time.Duration) {
 			}
 		}
 
-		if delay := m.rotationDelay(peer.ID); delay > 0 {
-			nextRetry = min(nextRetry, delay)
+		address, retry := m.dialAddressLocked(peer)
+		nextRetry = min(nextRetry, retry)
+		if address == (NodeAddress{}) {
+			continue
+		}
+		if upgradeFromPeer != "" {
+			m.upgrading[upgradeFromPeer] = peer.ID
+		}
+		if peer == fallback {
+			m.onDemandID = peer.ID
+		}
+		m.dialing[peer.ID] = true
+		return address, nextRetry
+	}
+	return NodeAddress{}, nextRetry
+}
+
+// Only make room for an archive if it could use the slot now.
+func (m *PeerManager) canDialOnDemandLocked() bool {
+	for _, peer := range m.onDemand {
+		if m.dialing[peer.ID] || m.isConnected(peer.ID) {
+			continue
+		}
+		if address, _ := m.dialAddressLocked(peer); address != (NodeAddress{}) {
+			return true
+		}
+	}
+	return false
+}
+
+// dialAddressLocked finds an eligible address for a disconnected peer.
+// The caller holds mtx and checks connection limits and pending dials.
+func (m *PeerManager) dialAddressLocked(peer *peerInfo) (NodeAddress, time.Duration) {
+	if m.onDemand[peer.ID] == peer {
+		if stored, ok := m.store.Get(peer.ID); ok && stored.LastDisconnected.After(peer.LastDisconnected) {
+			peer.LastDisconnected = stored.LastDisconnected
+		}
+	}
+	nextRetry := retryNever
+	if delay := m.rotationDelay(peer.ID); delay > 0 {
+		return NodeAddress{}, delay
+	}
+
+	if delay := time.Until(peer.LastDisconnected.Add(m.options.DisconnectCooldownPeriod)); delay > 0 {
+		m.logger.Trace("peer within disconnect cooldown period, skipping", "peer", peer, "cooldown_period", m.options.DisconnectCooldownPeriod)
+		return NodeAddress{}, delay
+	}
+
+	for _, addressInfo := range peer.AddressInfo {
+		delay := m.retryDelay(addressInfo.DialFailures, peer.hasReservedSlot())
+		if delay == retryNever {
+			continue
+		}
+		if remaining := time.Until(addressInfo.LastDialFailure.Add(delay)); remaining > 0 {
+			nextRetry = min(nextRetry, remaining)
+			m.logger.Trace("not dialing peer due to retry delay", "peer", peer, "delay", delay, "last_failure", addressInfo.LastDialFailure)
 			continue
 		}
 
-		if delay := time.Until(peer.LastDisconnected.Add(m.options.DisconnectCooldownPeriod)); delay > 0 {
-			nextRetry = min(nextRetry, delay)
-			m.logger.Trace("peer within disconnect cooldown period, skipping", "peer", peer, "cooldown_period", m.options.DisconnectCooldownPeriod)
+		if id, ok := m.store.Resolve(addressInfo.Address); ok && (m.isConnected(id) || m.dialing[id]) {
+			m.logger.Trace("peer address already dialing", "peer", peer, "address", addressInfo.Address.String())
 			continue
 		}
 
-		for _, addressInfo := range peer.AddressInfo {
-			delay := m.retryDelay(addressInfo.DialFailures, peer.hasReservedSlot())
-			if delay == retryNever {
-				continue
-			}
-			if remaining := time.Until(addressInfo.LastDialFailure.Add(delay)); remaining > 0 {
-				nextRetry = min(nextRetry, remaining)
-				m.logger.Trace("not dialing peer due to retry delay", "peer", peer, "delay", delay, "last_failure", addressInfo.LastDialFailure)
-				continue
-			}
-
-			if id, ok := m.store.Resolve(addressInfo.Address); ok && (m.isConnected(id) || m.dialing[id]) {
-				m.logger.Trace("peer address already dialing", "peer", peer, "address", addressInfo.Address.String())
-				continue
-			}
-
-			if upgradeFromPeer != "" {
-				m.upgrading[upgradeFromPeer] = peer.ID
-			}
-
-			m.dialing[peer.ID] = true
-			return addressInfo.Address, nextRetry
-		}
+		return addressInfo.Address, nextRetry
 	}
 	return NodeAddress{}, nextRetry
 }
@@ -920,6 +1157,14 @@ func (m *PeerManager) DialFailed(_ctx context.Context, address NodeAddress) erro
 		}
 	}
 
+	if m.onDemandID != "" && m.onDemandID == address.NodeID {
+		m.onDemandID = ""
+		if info := m.onDemand[address.NodeID].AddressInfo[address]; info != nil {
+			info.LastDialFailure = time.Now().UTC()
+			info.DialFailures++
+		}
+		return nil
+	}
 	peer, ok := m.store.Get(address.NodeID)
 	if !ok { // Peer may have been removed while dialing, ignore.
 		return nil
@@ -946,8 +1191,6 @@ func (m *PeerManager) Dialed(address NodeAddress, peerOpts ...func(*peerInfo)) e
 	defer m.mtx.Unlock()
 	defer m.dialWaker.Wake()
 
-	m.metrics.PeersConnectedSuccess.Add(1)
-
 	delete(m.dialing, address.NodeID)
 
 	var upgradeFromPeer types.NodeID
@@ -959,10 +1202,22 @@ func (m *PeerManager) Dialed(address NodeAddress, peerOpts ...func(*peerInfo)) e
 			// multiple lower-scored peers (shouldn't really happen).
 		}
 	}
+	onDemand := m.onDemandID == address.NodeID && address.NodeID != ""
+	if onDemand {
+		m.onDemandID = ""
+		if !m.requested {
+			return errOnDemandReleased
+		}
+	}
+	m.metrics.PeersConnectedSuccess.Add(1)
 	if address.NodeID == m.selfID {
 		return fmt.Errorf("rejecting connection to self (%v)", address.NodeID)
 	}
 	if m.isConnected(address.NodeID) {
+		if onDemand {
+			// An inbound connection won. Await its status before trying another.
+			m.requested = false
+		}
 		return fmt.Errorf("peer %v is already connected", address.NodeID)
 	}
 	if m.options.MaxConnected > 0 && len(m.connected) >= int(m.options.MaxConnected) {
@@ -973,7 +1228,10 @@ func (m *PeerManager) Dialed(address NodeAddress, peerOpts ...func(*peerInfo)) e
 
 	peer, ok := m.store.Get(address.NodeID)
 	if !ok {
-		return fmt.Errorf("peer %q was removed while dialing", address.NodeID)
+		if !onDemand {
+			return fmt.Errorf("peer %q was removed while dialing", address.NodeID)
+		}
+		peer = m.newPeerInfo(address.NodeID)
 	}
 	// Only established connections count here: this dial was already removed
 	// from m.dialing, and other pending dials do not occupy a slot yet.
@@ -1019,6 +1277,14 @@ func (m *PeerManager) Dialed(address NodeAddress, peerOpts ...func(*peerInfo)) e
 
 	m.metrics.PeersConnectedOutgoing.Add(1)
 	m.connected[peer.ID] = peerConnectionOutgoing
+	if onDemand {
+		m.onDemandOwned[peer.ID] = !ok
+		m.onDemandID = peer.ID
+		m.onDemandAddress = m.onDemand[peer.ID].AddressInfo[address]
+		if m.onDemandAddress != nil {
+			m.onDemandAddress.LastDialSuccess = now
+		}
+	}
 
 	return nil
 }
@@ -1123,6 +1389,7 @@ func (m *PeerManager) Ready(ctx context.Context, peerID types.NodeID, channels C
 		m.connIDCounter++
 		connID := m.connIDCounter
 		m.connIDs[peerID] = connID
+		m.wakeIdleArchiveEvictionLocked()
 		pu := PeerUpdate{
 			NodeID:   peerID,
 			Status:   PeerStatusUp,
@@ -1200,6 +1467,16 @@ func (m *PeerManager) tryEvictNextConn() (types.NodeID, uint64, error) {
 		}
 	}
 
+	// Recheck idle releases here so renewed demand can keep an archive
+	// without canceling an explicit rotation, upgrade or peer error.
+	if id := m.idleArchiveLocked(); id != "" {
+		m.evicting[id] = true
+		if id == m.onDemandID {
+			m.onDemandReleasing = true
+		}
+		return id, m.connIDs[id], nil
+	}
+
 	// If we're below capacity, we don't need to evict anything.
 	if m.options.MaxConnected == 0 ||
 		len(m.connected)-len(m.evicting) <= int(m.options.MaxConnected) {
@@ -1226,10 +1503,29 @@ func (m *PeerManager) Disconnected(ctx context.Context, peerID types.NodeID) {
 	m.mtx.Lock()
 	defer m.mtx.Unlock()
 
+	temporary, renewed := false, false
 	switch m.connected[peerID] {
 	case peerConnectionIncoming:
 		m.metrics.PeersConnectedIncoming.Add(-1)
 	case peerConnectionOutgoing:
+		temporary = m.onDemandOwned[peerID]
+		delete(m.onDemandOwned, peerID)
+		if m.onDemandID == peerID {
+			renewed = m.onDemandReleasing && m.requested && !m.evict[peerID]
+			m.onDemandReleasing = false
+			// A full remote can complete the handshake and immediately close.
+			// Back off just as for a failed dial, except on local release.
+			if info := m.onDemandAddress; info != nil {
+				if m.requested && !m.evict[peerID] && !m.evicting[peerID] && time.Since(info.LastDialSuccess) < 5*time.Second {
+					info.LastDialFailure = time.Now().UTC()
+					info.DialFailures++
+				} else {
+					info.DialFailures = 0
+				}
+			}
+			m.onDemandAddress = nil
+			m.onDemandID = ""
+		}
 		m.metrics.PeersConnectedOutgoing.Add(-1)
 	}
 
@@ -1242,9 +1538,21 @@ func (m *PeerManager) Disconnected(ctx context.Context, peerID types.NodeID) {
 	delete(m.ready, peerID)
 	delete(m.connIDs, peerID)
 
-	if peer, ok := m.store.Get(peerID); ok {
-		peer.LastDisconnected = time.Now()
-		_ = m.store.Set(peer)
+	peer, ok := m.store.Get(peerID)
+	if ok {
+		// If demand returned during a local idle release, let the archive
+		// reclaim its slot before another ordinary dial fills it.
+		if !renewed {
+			peer.LastDisconnected = time.Now()
+		}
+		if temporary && len(peer.AddressInfo) == 0 {
+			m.onDemand[peerID].LastDisconnected = peer.LastDisconnected
+			if err := m.store.Delete(peerID); err != nil {
+				m.logger.Error("failed to remove temporary peer record", "peer", peerID, "err", err)
+			}
+		} else {
+			_ = m.store.Set(peer)
+		}
 	}
 
 	if ready {
@@ -1252,7 +1560,6 @@ func (m *PeerManager) Disconnected(ctx context.Context, peerID types.NodeID) {
 			NodeID: peerID,
 			Status: PeerStatusDown,
 		}
-		peer, ok := m.store.Get(peerID)
 		if ok && len(peer.ProTxHash) > 0 {
 			pu.SetProTxHash(peer.ProTxHash)
 		}
@@ -2220,6 +2527,10 @@ const (
 func (m *PeerManager) RotatePeer(peerID types.NodeID) bool {
 	m.mtx.Lock()
 	defer m.mtx.Unlock()
+	return m.rotatePeer(peerID)
+}
+
+func (m *PeerManager) rotatePeer(peerID types.NodeID) bool {
 	if !m.isConnected(peerID) || m.evict[peerID] || m.evicting[peerID] ||
 		m.options.isPersistent(peerID) || m.protectedPeers[peerID] {
 		return false
@@ -2228,7 +2539,7 @@ func (m *PeerManager) RotatePeer(peerID types.NodeID) bool {
 	// for known peers so their next delay can double.
 	now := time.Now()
 	for id, previous := range m.rotated {
-		if !previous.until.After(now) && !m.store.Has(id) {
+		if !previous.until.After(now) && !m.store.Has(id) && m.onDemand[id] == nil {
 			delete(m.rotated, id)
 		}
 	}

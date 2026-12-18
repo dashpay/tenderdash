@@ -24,6 +24,7 @@ import (
 	"github.com/dashpay/tenderdash/internal/state/mocks"
 	"github.com/dashpay/tenderdash/internal/store"
 	"github.com/dashpay/tenderdash/internal/test/factory"
+	dbm "github.com/dashpay/tenderdash/libs/db"
 	"github.com/dashpay/tenderdash/libs/log"
 	"github.com/dashpay/tenderdash/libs/promise"
 	"github.com/dashpay/tenderdash/libs/workerpool"
@@ -597,29 +598,413 @@ func TestUnavailableSidecarRotatesAPeerWithoutIt(t *testing.T) {
 	require.NotEmpty(t, rotated)
 }
 
-// A listed archive peer whose witness base is the initial height is preferred
-// for history; one with another witness base is not.
-func TestArchivePeerPreferredForHistory(t *testing.T) {
+func TestArchivePeerFallbackAfterMissingWitness(t *testing.T) {
 	applier := newBlockApplier(mocks.NewExecutor(t), mocks.NewBlockStore(t))
-	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), applier, WithArchivePeers([]types.NodeID{"archive", "partial"}))
+	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), applier,
+		WithArchivePeers([]types.NodeID{"archive", "partial"}, nil))
 	pool.initialHeight.Store(1)
 	for _, peer := range []PeerData{
 		peerWithWitnessBase("other", 1, 100, 1),
 		peerWithWitnessBase("partial", 1, 100, 5),
 		peerWithWitnessBase("archive", 1, 100, 1),
 	} {
+		if peer.peerID == "archive" {
+			peer.service.probation = true // a recovery probe is due
+		}
 		pool.AddPeer(peer)
 	}
-	for range 5 {
-		peer, ok := pool.peerStore.reserveWitnessPeer(10, pool.preferredForHistory)
-		require.True(t, ok)
-		require.Equal(t, types.NodeID("archive"), peer.peerID)
-		pool.peerStore.Update(peer.peerID, AddNumPending(-1))
-	}
-	pool.peerStore.Delete("archive")
-	peer, ok := pool.peerStore.reserveWitnessPeer(10, pool.preferredForHistory)
+	pool.peerStore.Update("other", AddNumPending(maxPendingRequestsPerPeer))
+	_, available := pool.peerStore.reserveWitnessPeer(10, pool.ordinaryPeer)
+	require.False(t, available, "wait for the ordinary holder to have capacity")
+	pool.peerStore.Update("other", AddNumPending(-maxPendingRequestsPerPeer))
+	peer, ok := pool.peerStore.reserveWitnessPeer(10, pool.ordinaryPeer)
 	require.True(t, ok)
-	require.Contains(t, []types.NodeID{"other", "partial"}, peer.peerID)
+	require.Equal(t, types.NodeID("other"), peer.peerID)
+	pool.peerStore.RecordMissingWitness(peer.peerID, 10)
+	pool.AddPeer(peerWithWitnessBase("other", 1, 101, 1))
+	peer, ok = pool.peerStore.reserveWitnessPeer(10, pool.ordinaryPeer)
+	require.True(t, ok)
+	require.Contains(t, []types.NodeID{"archive", "partial"}, peer.peerID)
+}
+
+func newArchivePeerManager(t *testing.T, opts p2p.PeerManagerOptions) (*p2p.PeerManager, p2p.NodeAddress) {
+	t.Helper()
+	archive := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("a", 40))}
+	opts.OnDemandPeers = append(opts.OnDemandPeers, archive)
+	manager, err := p2p.NewPeerManager(t.Context(), "self", dbm.NewMemDB(), opts)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, manager.Close()) })
+	return manager, archive
+}
+
+func newArchiveSync(t *testing.T) (*Synchronizer, *p2p.PeerManager, p2p.NodeAddress) {
+	t.Helper()
+	manager, archive := newArchivePeerManager(t, p2p.PeerManagerOptions{})
+	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), nil,
+		WithArchivePeers([]types.NodeID{archive.NodeID}, manager))
+	return pool, manager, archive
+}
+
+func TestArchiveDialOnlyForVerifiedGap(t *testing.T) {
+	ctx := t.Context()
+	pool, manager, archive := newArchiveSync(t)
+	pool.segwit = true
+	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, false)
+	run := func() {
+		pool.wakeWitnessRequests()
+		require.NoError(t, pool.produceWitnessJobs(ctx))
+	}
+	run()
+	require.Empty(t, manager.TryDialNext())
+	pool.markSidecarNeeded(pool.pendingToApply[1])
+	run()
+	require.Equal(t, archive, manager.TryDialNext())
+	require.NoError(t, manager.Dialed(archive))
+	manager.Ready(ctx, archive.NodeID, nil)
+	pool.pendingWitness[1] = WitnessResponse{PeerID: archive.NodeID}
+	run()
+	id, err := manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Empty(t, id, "the sidecar must survive until application")
+	pool.pendingWitness[3] = WitnessResponse{PeerID: archive.NodeID}
+	pool.advance(time.Now(), 0)
+	run()
+	id, err = manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Empty(t, id, "the next block body has not arrived yet")
+	require.Contains(t, pool.pendingWitness, int64(3))
+	pool.pendingToApply[2] = pendingWitnessBlock(2, 1, true)
+	run()
+	require.Empty(t, manager.TryDialNext())
+	pool.AddPeer(peerWithWitnessBase("ordinary", 1, 100, 2))
+	require.True(t, pool.needsArchive(), "advertised coverage may be stale")
+	assignment, _, cancel, unavailable := pool.reserveWitnessJob(ctx, 2)
+	require.False(t, unavailable)
+	require.Equal(t, types.NodeID("ordinary"), assignment.peer.peerID)
+	defer cancel()
+	clock := clockwork.NewFakeClockAt(time.Now().Add(2 * sidecarReportInterval))
+	pool.clock = clock
+	run()
+	id, err = manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Empty(t, id, "wait for the ordinary request even after grace expires")
+	pool.consumeWitnessError(ctx, &errWitnessFetch{
+		peerID: assignment.peer.peerID, height: 2, requestID: assignment.id, err: &client.ErrWitnessNotFound{Height: 2},
+	})
+	pool.AddPeer(peerWithWitnessBase("ordinary", 1, 101, 2))
+	run()
+	id, err = manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Empty(t, id, "a stale status must not trigger archive turnover")
+	pool.pendingWitness[2] = WitnessResponse{PeerID: "ordinary"}
+	require.True(t, pool.needsArchive(), "the sidecar has not been applied")
+	clock.Advance(2 * sidecarReportInterval)
+	run()
+	id, err = manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, archive.NodeID, id)
+	manager.Disconnected(ctx, id)
+	require.NotContains(t, manager.Peers(), id, "the addressless archive must not occupy peer-store capacity")
+	require.Empty(t, manager.TryDialNext())
+}
+
+func TestAppliedArchivePrefetchExtendsDemand(t *testing.T) {
+	ctx := t.Context()
+	pool, manager, archive := newArchiveSync(t)
+	clock := clockwork.NewFakeClock()
+	pool.clock = clock
+	pool.segwit = true
+	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, true)
+	pool.reportUnavailableSidecar(1)
+	require.Equal(t, archive, manager.TryDialNext())
+	require.NoError(t, manager.Dialed(archive))
+	manager.Ready(ctx, archive.NodeID, nil)
+	clock.Advance(sidecarReportInterval - time.Second)
+	applier, wb, _ := newWitnessApplier(ctx, t)
+	pool.applier = applier
+	pool.pendingToApply[1] = BlockResponse{
+		Height: 1, BlockBytes: wb.served, Commit: wb.commit, WitnessHeader: wb.block.WitnessPartSetHeader,
+	}
+	pool.pendingWitness[1] = WitnessResponse{PeerID: archive.NodeID, Witness: wb.sidecar}
+	_, err := pool.applyBlock(ctx)
+	require.NoError(t, err)
+	require.Equal(t, int64(2), pool.height)
+	clock.Advance(2 * time.Second)
+	pool.wakeWitnessRequests()
+	require.NoError(t, pool.produceWitnessJobs(ctx))
+	id, err := manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Empty(t, id)
+}
+
+func TestArchiveReleasedAfterOrdinarySidecarApplied(t *testing.T) {
+	ctx := t.Context()
+	pool, manager, archive := newArchiveSync(t)
+	pool.segwit = true
+	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, true)
+	pool.reportUnavailableSidecar(1)
+	require.Equal(t, archive, manager.TryDialNext())
+	require.NoError(t, manager.Dialed(archive))
+	manager.Ready(ctx, archive.NodeID, nil)
+	applier, wb, _ := newWitnessApplier(ctx, t)
+	pool.applier = applier
+	pool.pendingToApply[1] = BlockResponse{
+		Height: 1, BlockBytes: wb.served, Commit: wb.commit, WitnessHeader: wb.block.WitnessPartSetHeader,
+	}
+	pool.pendingWitness[1] = WitnessResponse{PeerID: "ordinary", Witness: wb.sidecar}
+	_, err := pool.applyBlock(ctx)
+	require.NoError(t, err)
+	pool.wakeWitnessRequests()
+	require.NoError(t, pool.produceWitnessJobs(ctx))
+	id, err := manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, archive.NodeID, id)
+}
+
+func TestArchiveReleasedForPersistentArchive(t *testing.T) {
+	ctx := t.Context()
+	persistent := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("b", 40))}
+	manager, archive := newArchivePeerManager(t, p2p.PeerManagerOptions{
+		PersistentPeers: []types.NodeID{persistent.NodeID},
+	})
+	applier, wb, _ := newWitnessApplier(ctx, t)
+	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), applier,
+		WithArchivePeers([]types.NodeID{archive.NodeID, persistent.NodeID}, manager))
+	clock := clockwork.NewFakeClock()
+	pool.clock = clock
+	pool.segwit = true
+	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, true)
+	pool.reportUnavailableSidecar(1)
+	require.Equal(t, archive, manager.TryDialNext())
+	require.NoError(t, manager.Dialed(archive))
+	manager.Ready(ctx, archive.NodeID, nil)
+
+	_, err := manager.Add(persistent)
+	require.NoError(t, err)
+	require.Equal(t, persistent, manager.TryDialNext())
+	require.NoError(t, manager.Dialed(persistent))
+	manager.Ready(ctx, persistent.NodeID, nil)
+	holder := peerWithWitnessBase(persistent.NodeID, 1, 100, 1)
+	pool.AddPeer(holder)
+	require.False(t, pool.ordinaryPeer(holder), "persistent archives remain fallback sources")
+	require.True(t, pool.needsArchive(), "allow the existing grace period")
+	clock.Advance(sidecarReportInterval)
+	require.False(t, pool.needsArchive(), "the persistent archive holds the sidecar")
+	pool.pendingWitness[1] = WitnessResponse{PeerID: persistent.NodeID, Witness: wb.sidecar}
+	require.False(t, pool.needsArchive(), "the pending sidecar has an independent source")
+	pool.pendingToApply[1] = BlockResponse{
+		Height: 1, BlockBytes: wb.served, Commit: wb.commit, WitnessHeader: wb.block.WitnessPartSetHeader,
+	}
+	_, err = pool.applyBlock(ctx)
+	require.NoError(t, err)
+	pool.wakeWitnessRequests()
+	require.NoError(t, pool.produceWitnessJobs(ctx))
+	id, err := manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, archive.NodeID, id)
+	require.Equal(t, p2p.PeerStatusUp, manager.Status(persistent.NodeID))
+}
+
+func TestArchiveReleasedForInboundArchive(t *testing.T) {
+	ctx := t.Context()
+	inbound := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("b", 40))}
+	manager, archive := newArchivePeerManager(t, p2p.PeerManagerOptions{
+		OnDemandPeers: []p2p.NodeAddress{inbound},
+	})
+	applier, wb, _ := newWitnessApplier(ctx, t)
+	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), applier,
+		WithArchivePeers([]types.NodeID{archive.NodeID, inbound.NodeID}, manager))
+	clock := clockwork.NewFakeClock()
+	pool.clock = clock
+	pool.segwit = true
+	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, true)
+	pool.reportUnavailableSidecar(1)
+	require.NoError(t, manager.Accepted(inbound.NodeID))
+	manager.Ready(ctx, inbound.NodeID, nil)
+	pool.AddPeer(peerWithWitnessBase(inbound.NodeID, 1, 100, 2))
+	require.Equal(t, archive, manager.TryDialNext(), "inbound peer lacks the needed sidecar")
+	require.NoError(t, manager.Dialed(archive))
+	manager.Ready(ctx, archive.NodeID, nil)
+
+	pool.AddPeer(peerWithWitnessBase(inbound.NodeID, 1, 101, 1))
+	clock.Advance(sidecarReportInterval)
+	require.False(t, pool.needsArchive(), "the inbound peer now covers the gap")
+	pool.pendingWitness[1] = WitnessResponse{PeerID: inbound.NodeID, Witness: wb.sidecar}
+	require.False(t, pool.needsArchive())
+	pool.pendingToApply[1] = BlockResponse{
+		Height: 1, BlockBytes: wb.served, Commit: wb.commit, WitnessHeader: wb.block.WitnessPartSetHeader,
+	}
+	_, err := pool.applyBlock(ctx)
+	require.NoError(t, err)
+	pool.wakeWitnessRequests()
+	require.NoError(t, pool.produceWitnessJobs(ctx))
+	id, err := manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, archive.NodeID, id)
+	require.Equal(t, p2p.PeerStatusUp, manager.Status(inbound.NodeID))
+}
+
+func TestArchiveUnavailableReport(t *testing.T) {
+	t.Run("full", func(t *testing.T) { testArchiveUnavailableReport(t, 1) })
+	t.Run("spare after release", func(t *testing.T) { testArchiveUnavailableReport(t, 2) })
+}
+
+func testArchiveUnavailableReport(t *testing.T, maxOutgoing uint16) {
+	t.Helper()
+	ctx := t.Context()
+	manager, archive := newArchivePeerManager(t, p2p.PeerManagerOptions{
+		MaxConnected: 2, MaxOutgoingConnections: maxOutgoing, MinRetryTime: time.Minute,
+	})
+	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), nil,
+		WithArchivePeers([]types.NodeID{archive.NodeID}, manager), WithPeerRotator(manager))
+	var logs bytes.Buffer
+	logger, err := log.NewLogger(config.DefaultLogLevel, &logs)
+	require.NoError(t, err)
+	pool.logger = logger
+	clock := clockwork.NewFakeClock()
+	pool.clock = clock
+	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, true)
+	pool.reportUnavailableSidecar(1)
+	require.Equal(t, archive, manager.TryDialNext())
+	require.NoError(t, manager.DialFailed(ctx, archive))
+	if maxOutgoing > 1 {
+		pool.releaseArchive()
+	}
+	ordinary := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("b", 40))}
+	_, err = manager.Add(ordinary)
+	require.NoError(t, err)
+	require.NoError(t, manager.Dialed(manager.TryDialNext()))
+	pool.AddPeer(peerWithWitnessBase(ordinary.NodeID, 1, 100, 2))
+	clock.Advance(sidecarReportInterval)
+	pool.reportUnavailableSidecar(1)
+	require.Contains(t, logs.String(), "no connected peer reports holding the required sidecar")
+	require.Contains(t, logs.String(), "witness-archive-peers")
+	require.NotContains(t, logs.String(), "list archive nodes")
+	id, err := manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, ordinary.NodeID, id)
+}
+
+func TestArchiveBlockedByReservedSlotStillRotatesInboundPeer(t *testing.T) {
+	ctx := t.Context()
+	persistent := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("b", 40))}
+	inbound := types.NodeID(strings.Repeat("c", 40))
+	manager, archive := newArchivePeerManager(t, p2p.PeerManagerOptions{
+		PersistentPeers: []types.NodeID{persistent.NodeID},
+		MaxConnected:    2, MaxOutgoingConnections: 1,
+	})
+	_, err := manager.Add(persistent)
+	require.NoError(t, err)
+	require.NoError(t, manager.Dialed(manager.TryDialNext()))
+	require.NoError(t, manager.Accepted(inbound))
+	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), nil,
+		WithArchivePeers([]types.NodeID{archive.NodeID}, manager), WithPeerRotator(manager))
+	for _, id := range []types.NodeID{persistent.NodeID, inbound} {
+		manager.Ready(ctx, id, nil)
+		pool.AddPeer(peerWithWitnessBase(id, 1, 100, 2))
+	}
+	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, true)
+	pool.wakeWitnessRequests()
+	require.NoError(t, pool.produceWitnessJobs(ctx))
+	id, err := manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, inbound, id)
+	manager.Disconnected(ctx, id)
+	require.Empty(t, manager.TryDialNext(), "the persistent peer still occupies the outgoing slot")
+	manager.Disconnected(ctx, persistent.NodeID)
+	require.Equal(t, persistent, manager.TryDialNext(), "the persistent peer reconnects first")
+	require.NoError(t, manager.DialFailed(ctx, persistent))
+	require.Equal(t, archive, manager.TryDialNext(), "the archive request remains pending")
+}
+
+func TestArchiveEarlyRequestKeepsRotationCadence(t *testing.T) {
+	manager, archive := newArchivePeerManager(t, p2p.PeerManagerOptions{
+		MaxConnected: 2, MaxOutgoingConnections: 1,
+	})
+	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), nil,
+		WithArchivePeers([]types.NodeID{archive.NodeID}, manager))
+	var logs bytes.Buffer
+	logger, err := log.NewLogger(config.DefaultLogLevel, &logs)
+	require.NoError(t, err)
+	manager.SetLogger(logger)
+	ordinary := p2p.NodeAddress{Protocol: "memory", NodeID: types.NodeID(strings.Repeat("b", 40))}
+	_, err = manager.Add(ordinary)
+	require.NoError(t, err)
+	require.NoError(t, manager.Dialed(manager.TryDialNext()))
+	pool.AddPeer(peerWithWitnessBase(ordinary.NodeID, 1, 100, 2))
+	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, true)
+	clock := clockwork.NewFakeClock()
+	pool.clock = clock
+	pool.lastUnavailableReport = clock.Now()
+	clock.Advance(sidecarReportInterval - time.Millisecond)
+	pool.reportUnavailableSidecar(1)
+	require.NotContains(t, logs.String(), "waiting for an outgoing slot")
+	clock.Advance(time.Millisecond)
+	pool.reportUnavailableSidecar(1)
+	id, err := manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, ordinary.NodeID, id)
+}
+
+func TestArchiveWaitsForStatusBeforeRotation(t *testing.T) {
+	pool, manager, archive := newArchiveSync(t)
+	clock := clockwork.NewFakeClock()
+	pool.clock = clock
+	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, true)
+	pool.reportUnavailableSidecar(1)
+	require.Equal(t, archive, manager.TryDialNext())
+	clock.Advance(sidecarReportInterval - time.Millisecond)
+	require.NoError(t, manager.Dialed(archive))
+	manager.Ready(t.Context(), archive.NodeID, nil)
+	clock.Advance(time.Millisecond)
+	pool.reportUnavailableSidecar(1)
+	id, err := manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Empty(t, id, "give the new connection a full interval for status")
+	clock.Advance(sidecarReportInterval)
+	pool.reportUnavailableSidecar(1)
+	id, err = manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, archive.NodeID, id, "a silent peer must eventually rotate")
+}
+
+func TestArchivePrefetchCannotKeepConnectionOpen(t *testing.T) {
+	pool, manager, archive := newArchiveSync(t)
+	clock := clockwork.NewFakeClock()
+	pool.clock = clock
+	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, true)
+	pool.reportUnavailableSidecar(1)
+	require.Equal(t, archive, manager.TryDialNext())
+	require.NoError(t, manager.Dialed(archive))
+	manager.Ready(t.Context(), archive.NodeID, nil)
+	pool.advance(clock.Now(), 0)
+	pool.pendingWitness[3] = WitnessResponse{PeerID: archive.NodeID}
+	pool.wakeWitnessRequests()
+	require.NoError(t, pool.produceWitnessJobs(t.Context()))
+	id, err := manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Empty(t, id)
+	clock.Advance(sidecarReportInterval)
+	pool.wakeWitnessRequests()
+	require.NoError(t, pool.produceWitnessJobs(t.Context()))
+	id, err = manager.TryEvictNext()
+	require.NoError(t, err)
+	require.Equal(t, archive.NodeID, id)
+}
+
+func TestArchiveDialEndsWithBlockSync(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	pool, manager, _ := newArchiveSync(t)
+	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, true)
+	pool.wakeWitnessRequests()
+	require.NoError(t, pool.Start(ctx))
+	address, err := manager.DialNext(ctx)
+	require.NoError(t, err)
+	pool.Stop()
+	pool.Wait()
+	require.Error(t, manager.Dialed(address))
+	require.Empty(t, manager.TryDialNext())
 }
 
 // A listed archive peer whose witness base is not the initial height is
@@ -630,7 +1015,7 @@ func TestArchivePeerWithAnotherWitnessBaseIsReported(t *testing.T) {
 	require.NoError(t, err)
 	applier := newBlockApplier(mocks.NewExecutor(t), mocks.NewBlockStore(t))
 	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), applier, WithLogger(logger),
-		WithArchivePeers([]types.NodeID{"archive"}))
+		WithArchivePeers([]types.NodeID{"archive"}, nil))
 	pool.initialHeight.Store(1)
 
 	pool.AddPeer(peerWithWitnessBase("archive", 1, 100, 0))

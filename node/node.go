@@ -413,7 +413,7 @@ func makeNode(
 		eventBus,
 		blocksync.WithSynchronizerOptions(
 			blocksync.WithPeerRotator(peerManager),
-			blocksync.WithArchivePeers(archivePeers),
+			blocksync.WithArchivePeers(archivePeers, peerManager),
 		),
 		blocksync.WithSynchronizerOptions(anchorOpts...),
 	)
@@ -941,7 +941,7 @@ func buildAllowlist(conf *config.Config) (map[types.NodeID]struct{}, error) {
 		return nil
 	}
 
-	for _, p := range persistentPeerAddresses(conf.P2P) {
+	for _, p := range tmstrings.SplitAndTrimEmpty(conf.P2P.PersistentPeers+","+conf.P2P.WitnessArchivePeers, ",", " ") {
 		if err := addPeer(p); err != nil {
 			return nil, err
 		}
@@ -955,10 +955,12 @@ func buildAllowlist(conf *config.Config) (map[types.NodeID]struct{}, error) {
 
 	if len(allowedIDs) == 0 {
 		return nil, fmt.Errorf(
-			"allowlist-only enabled but no NodeIDs found in persistent-peers or bootstrap-peers; "+
-				"include NodeID@host:port entries or disable allowlist-only (persistent-peers=%q bootstrap-peers=%q)",
+			"allowlist-only enabled but no NodeIDs found in persistent-peers, bootstrap-peers or witness-archive-peers. "+
+				"Include a NodeID@host:port entry in persistent-peers or bootstrap-peers or disable allowlist-only "+
+				"(persistent-peers=%q bootstrap-peers=%q witness-archive-peers=%q)",
 			conf.P2P.PersistentPeers,
 			conf.P2P.BootstrapPeers,
+			conf.P2P.WitnessArchivePeers,
 		)
 	}
 
