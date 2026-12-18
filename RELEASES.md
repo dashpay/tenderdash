@@ -145,6 +145,11 @@ access to both repository and organization copies of the old credentials.
    eligible aliases and verifies their digests. Finally it publishes that same
    draft, retaining its notes, assets and prerelease status.
 
+A deployment waiting for approval can hold up all later publications,
+including the `dev` image. If you abandon or replace a run, reject its pending
+`release` deployment or cancel the waiting run in Actions before dispatching
+a replacement. Check the run ID first to avoid interrupting an active copy.
+
 Prereleases and older stable lines get only the exact version, without the
 leading `v`. A stable version with no higher stable tag or published release
 also gets `X.Y`, `X`, `latest` and GitHub's latest designation. The workflow

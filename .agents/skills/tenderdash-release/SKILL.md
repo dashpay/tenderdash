@@ -173,6 +173,8 @@ Check that the release request and Platform rollout authorize publication.
 Verify the [environment protections](../../../RELEASES.md#docker-and-github-publication)
 and draft contents before dispatch. Record the current digests of the stable
 version and aliases (`latest`, `X`, `X.Y`) for comparison after publication.
+Before replacing a run, have the release owner reject its pending deployment
+or cancel the abandoned run waiting for approval to unblock the publish queue.
 Leave the release in draft and dispatch from `dev` with the exact tag.
 
 ```sh

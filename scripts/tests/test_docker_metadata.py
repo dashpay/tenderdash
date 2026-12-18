@@ -272,28 +272,42 @@ class DockerMetadataTests(unittest.TestCase):
     def test_no_hub_write_for_missing_ambiguous_published_or_changed_release(self):
         self.git("tag", self.tag)
         metadata = self.module.plan(self.tag, self.repo)
-        for drafts in [
-            [],
-            [self.draft(), self.draft()],
-            [self.draft(draft=False)],
-            [self.draft(prerelease=True)],
-            [self.draft(target_commitish="release_2.0.0")],
-            [self.draft()],
+        expected_draft = "expected exactly one draft"
+        for drafts, remote_sha, error in [
+            ([], self.sha, expected_draft),
+            ([self.draft(), self.draft()], self.sha, expected_draft),
+            ([self.draft(draft=False)], self.sha, expected_draft),
+            (
+                [self.draft(prerelease=True)],
+                self.sha,
+                "draft prerelease flag disagrees with tag",
+            ),
+            (
+                [self.draft(target_commitish="release_2.0.0")],
+                self.sha,
+                "the draft target must be dev",
+            ),
+            (
+                [self.draft()],
+                "a" * 40,
+                "remote release tag no longer resolves to the build commit",
+            ),
         ]:
             with (
-                self.subTest(drafts=drafts),
+                self.subTest(drafts=drafts, remote_sha=remote_sha),
                 mock.patch.object(
                     subprocess,
                     "check_output",
                     side_effect=[
                         json.dumps([drafts]),
-                        f"{'a' * 40}\trefs/tags/{self.tag}\n",
+                        f"{remote_sha}\trefs/tags/{self.tag}\n",
                     ],
-                ),
+                ) as read,
                 mock.patch.object(subprocess, "run") as run,
-                self.assertRaises(ValueError),
+                self.assertRaisesRegex(ValueError, error),
             ):
                 self.module.publish(self.tag, metadata, self.digest)
+            self.assertEqual(read.call_count, 1 if remote_sha == self.sha else 2)
             run.assert_not_called()
 
     def test_publish_verifies_exact_version_then_aliases_then_same_draft(self):
