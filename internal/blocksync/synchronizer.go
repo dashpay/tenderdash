@@ -73,6 +73,12 @@ const (
 	// What the two bound together is
 	//
 	//	held <= maxPendingApplyBytes + maxOutstandingHeights * largest block accepted
+	//	        + maxSidecarBytes
+	//
+	// Sidecars count in the budget: held ones by their length, and one
+	// requested above the block to apply by a reservation of the largest
+	// sidecar in force, so they never take it past maxPendingApplyBytes. The
+	// last term is the sidecar of the block to apply, which is always requested.
 	//
 	// The last term is not the chain's configured maximum. The block sync
 	// channel accepts a message up to types.MaxBlockSizeBytes, 100 MiB,
@@ -164,6 +170,34 @@ type (
 		jobGen         *jobGenerator
 		pendingToApply map[int64]BlockResponse
 
+		// pendingWitness holds served sidecars of heights not applied yet, and
+		// witnessInFlight the active witness request assignments, of which
+		// witnessReserved holds the bytes reserved in the backlog. segwit says
+		// CONSENSUS_VERSION_3 is in force at height, and therefore at every
+		// height above it; maxWitnessBytes is Block.MaxWitnessBytes in force at
+		// height. Guarded by mtx.
+		pendingWitness   map[int64]WitnessResponse
+		witnessInFlight  map[int64]witnessRequest
+		witnessReserved  map[int64]int
+		nextWitnessReqID uint64
+		segwit           bool
+		maxWitnessBytes  int64
+		// witnessWake wakes the witness request loop.
+		witnessWake chan struct{}
+		// lastUnavailableReport is when a missing sidecar was last reported. Used
+		// by the witness request loop only.
+		lastUnavailableReport time.Time
+		// rotator replaces peers while no peer holds a needed sidecar; may be nil.
+		rotator PeerRotator
+		// archivePeers are the peers listed in witness-archive-peers, set before
+		// the synchronizer starts, and initialHeight the chain's initial height,
+		// which an archive peer's witness base is.
+		archivePeers  map[types.NodeID]bool
+		initialHeight atomic.Int64
+		// archiveWarned holds the witness base last reported for a listed peer
+		// whose witness base is not initialHeight. Guarded by mtx.
+		archiveWarned map[types.NodeID]int64
+
 		ctx context.Context
 	}
 	OptionFunc func(v *Synchronizer)
@@ -211,6 +245,11 @@ func NewSynchronizer(start int64, client client.BlockClient, blockExec *blockApp
 		monitorInterval: defaultSyncRateIntervalBlocks,
 		workerPool:      workerpool.New(poolWorkerSize, workerpool.WithLogger(logger)),
 		pendingToApply:  map[int64]BlockResponse{},
+		pendingWitness:  map[int64]WitnessResponse{},
+		witnessInFlight: map[int64]witnessRequest{},
+		witnessReserved: map[int64]int{},
+		witnessWake:     make(chan struct{}, 1),
+		archiveWarned:   map[types.NodeID]int64{},
 		precision:       types.DefaultSynchronyParams().Precision,
 		asked:           map[types.NodeID]bool{},
 	}
@@ -255,6 +294,8 @@ func (s *Synchronizer) OnStart(ctx context.Context) error {
 		state := s.applier.State()
 		s.lastBlockTime = state.LastBlockTime
 		s.precision = state.ConsensusParams.Synchrony.SynchronyParamsOrDefaults().Precision
+		s.initialHeight.Store(state.InitialHeight)
+		s.setWitnessParams(state.ConsensusParams)
 	}
 	s.ctx = ctx
 	applicationCtx, ok := ctx.Value(applicationContextKey{}).(context.Context)
@@ -264,6 +305,7 @@ func (s *Synchronizer) OnStart(ctx context.Context) error {
 	s.workerPool.Run(s.ctx)
 	s.Go(ctx, func(ctx context.Context) { s.runHandler(ctx, s.produceJob) })
 	s.Go(ctx, func(ctx context.Context) { s.runHandler(ctx, s.askEveryPeer) })
+	s.Go(ctx, func(ctx context.Context) { s.runHandler(ctx, s.produceWitnessJobs) })
 	s.Go(ctx, func(ctx context.Context) {
 		s.runHandler(ctx, func(handlerCtx context.Context) error {
 			// Handover cancels consumer I/O; parent cancellation also stops application.
@@ -327,6 +369,12 @@ func (s *Synchronizer) consumeJobResult(ctx, applyCtx context.Context) error {
 		return nil
 	}
 	s.jobProgressCounter.Add(-1)
+	if handled, apply := s.consumeWitnessResult(ctx, res); handled {
+		if !apply {
+			return nil
+		}
+		return s.applyPending(ctx, applyCtx)
+	}
 	if res.Err != nil {
 		var bfErr *errBlockFetch
 		if !errors.As(res.Err, &bfErr) {
@@ -386,6 +434,12 @@ func (s *Synchronizer) consumeJobResult(ctx, applyCtx context.Context) error {
 			"peer", resp.PeerID,
 			"reason", err.Error())
 	}
+	return s.applyPending(ctx, applyCtx)
+}
+
+// applyPending applies what can be applied, and charges a failure to the peer
+// that supplied what failed.
+func (s *Synchronizer) applyPending(ctx, applyCtx context.Context) error {
 	failed, err := s.applyBlock(applyCtx)
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
@@ -399,6 +453,9 @@ func (s *Synchronizer) consumeJobResult(ctx, applyCtx context.Context) error {
 			"height", failed.Height,
 			"peer", failed.PeerID,
 			"error", err.Error())
+		if failed.sidecarNeeded {
+			s.clearSidecarNeeded(failed)
+		}
 		s.RemovePeer(failed.PeerID)
 		_ = s.client.Send(ctx, p2p.PeerError{NodeID: failed.PeerID, Err: err, ConnID: failed.ConnID})
 	}
@@ -421,10 +478,22 @@ func (s *Synchronizer) consumeJobResult(ctx, applyCtx context.Context) error {
 func (s *Synchronizer) backlog() (applyHeight int64, pendingBytes int) {
 	s.mtx.RLock()
 	defer s.mtx.RUnlock()
+	return s.height, s.pendingBytesLocked()
+}
+
+// pendingBytesLocked returns the size of the blocks and sidecars held. The
+// caller holds mtx.
+func (s *Synchronizer) pendingBytesLocked() (pendingBytes int) {
 	for _, resp := range s.pendingToApply {
 		pendingBytes += resp.Size
 	}
-	return s.height, pendingBytes
+	for _, witness := range s.pendingWitness {
+		pendingBytes += len(witness.Witness)
+	}
+	for _, reserved := range s.witnessReserved {
+		pendingBytes += reserved
+	}
+	return pendingBytes
 }
 
 // askEveryPeer asks, once a second, every peer reserveNextBlockPeers returns for
@@ -552,7 +621,9 @@ func (s *Synchronizer) WaitForSync(ctx context.Context) (caughtUp bool, targetHe
 			if age := now.Sub(st.lastBlockTime); !recent || tipAge-age > tipGain {
 				atTipSince, tipAge = now, age
 			}
-			if st.hasPeers && st.height >= st.maxPeerHeight {
+			// Rotation can leave only lagging peers. Hand a missing sidecar
+			// over to consensus only when the last applied block is recent.
+			if st.hasPeers && st.height >= st.maxPeerHeight && (!st.awaitingSidecar || recent) {
 				return true, target
 			}
 			// Only far back in the chain's history does the distance to what peers
@@ -563,6 +634,11 @@ func (s *Synchronizer) WaitForSync(ctx context.Context) (caughtUp bool, targetHe
 				behindBy = 0
 			}
 			verdict := stallVerdictFor(st.servable, behindBy, st.stalledFor, now.Sub(atTipSince))
+			if st.awaitingSidecar && verdict != stopAtTip {
+				// A sidecar no peer serves does not end block sync; the witness
+				// request loop reports it.
+				continue
+			}
 			switch verdict {
 			case stopAtTip:
 				s.logger.Warn(
@@ -644,6 +720,8 @@ type stallState struct {
 	// synchrony precision of the state it left.
 	lastBlockTime time.Time
 	precision     time.Duration
+	// awaitingSidecar says the verified block at height waits for its sidecar.
+	awaitingSidecar bool
 }
 
 // stallSnapshot reads everything the stall verdict is formed from as one
@@ -676,6 +754,10 @@ func (s *Synchronizer) stallSnapshot() stallState {
 		hasPeers:      len(peers) > 0,
 		lastBlockTime: s.lastBlockTime,
 		precision:     s.precision,
+	}
+	if resp, ok := s.pendingToApply[s.height]; ok && resp.sidecarNeeded {
+		_, held := s.pendingWitness[s.height]
+		st.awaitingSidecar = !held
 	}
 	hasHeight := heightBetweenPeerHeightRange(s.height)
 	for _, peer := range peers {
@@ -763,59 +845,109 @@ func (s *Synchronizer) LastAdvance() time.Time {
 // range and leaves everything we know about its outstanding requests intact.
 func (s *Synchronizer) AddPeer(peer PeerData) {
 	s.peerStore.Upsert(peer)
+	s.checkArchivePeer(peer)
 }
 
 // RemovePeer removes the peer with peerID from the synchronizer. If there's no peer
 // with peerID, function is a no-op.
 func (s *Synchronizer) RemovePeer(peerID types.NodeID) {
-	heights := s.dropPeer(peerID)
+	heights, cancels := s.dropPeer(peerID)
+	for _, cancel := range cancels {
+		cancel()
+	}
 	// Re-queue once dropPeer released s.mtx: pushBack takes the job generator lock,
 	// and holding both serializes every status read behind a peer removal.
 	s.jobGen.pushBack(heights...)
 }
 
-// dropPeer deletes the peer along with its pending responses and returns the heights
-// that have to be fetched again. A dropped response must not be kept: it would make
-// addBlock reject the block re-fetched in its place as a duplicate.
-func (s *Synchronizer) dropPeer(peerID types.NodeID) []int64 {
+// dropPeer deletes the peer along with its unverified pending block responses,
+// pending sidecars and in-flight witness requests, returning the heights that
+// have to be fetched again and the cancel functions of the released witness
+// requests. A verified block awaiting its sidecar is kept so peer rotation
+// disconnecting its provider does not discard it. A dropped block response must
+// not be kept: it would make addBlock reject the block re-fetched in its place
+// as a duplicate. A dropped sidecar or released witness request wakes the
+// witness request loop so another eligible peer can fetch it.
+func (s *Synchronizer) dropPeer(peerID types.NodeID) ([]int64, []context.CancelFunc) {
 	s.mtx.Lock()
 	defer s.mtx.Unlock()
+	return s.dropPeerLocked(peerID)
+}
+
+func (s *Synchronizer) dropPeerLocked(peerID types.NodeID) ([]int64, []context.CancelFunc) {
 	var heights []int64
 	for height, resp := range s.pendingToApply {
-		if resp.PeerID == peerID {
+		if resp.PeerID == peerID && !resp.sidecarNeeded {
 			delete(s.pendingToApply, height)
 			heights = append(heights, height)
 		}
 	}
+	wakeWitness := false
+	for height, witness := range s.pendingWitness {
+		if witness.PeerID == peerID {
+			delete(s.pendingWitness, height)
+			wakeWitness = true
+		}
+	}
+	var cancels []context.CancelFunc
+	for height, req := range s.witnessInFlight {
+		if req.peerID == peerID {
+			delete(s.witnessInFlight, height)
+			delete(s.witnessReserved, height)
+			if req.cancel != nil {
+				cancels = append(cancels, req.cancel)
+			}
+			wakeWitness = true
+		}
+	}
 	s.peerStore.Delete(peerID)
 	delete(s.asked, peerID)
-	return heights
+	if wakeWitness {
+		s.wakeWitnessRequests()
+	}
+	return heights, cancels
 }
 
 // applyBlock applies pending responses in height order until the next height is
-// missing. On failure it returns the response that failed to apply, so the caller
-// can charge the peer that supplied it rather than an arbitrary one.
+// missing, or waits for its sidecar. On failure it returns the response that
+// failed to apply, so the caller can charge the peer that supplied it rather
+// than an arbitrary one; for a wrong sidecar, that is the sidecar's peer.
 func (s *Synchronizer) applyBlock(ctx context.Context) (BlockResponse, error) {
 	for {
-		resp, ok := s.getPendingResponse()
+		resp, witness, ok := s.getPendingResponse()
 		if !ok {
 			return BlockResponse{}, nil
 		}
-		err := s.applier.ApplyBytes(ctx, resp.BlockBytes, resp.Commit)
-		if err != nil {
+		err := s.applier.ApplyBytes(ctx, resp.BlockBytes, resp.Commit, witness.Witness)
+		switch {
+		case errors.Is(err, errSidecarNeeded):
+			s.markSidecarNeeded(resp)
+			return BlockResponse{}, nil
+		case errors.Is(err, errWrongSidecar):
+			s.markSidecarNeeded(resp)
+			return BlockResponse{PeerID: witness.PeerID, ConnID: witness.ConnID, Height: resp.Height},
+				fmt.Errorf("cannot apply block: %w", err)
+		case err != nil:
 			return resp, fmt.Errorf("cannot apply block: %w", err)
 		}
 		state := s.applier.State()
 		s.advance(state.LastBlockTime, state.ConsensusParams.Synchrony.SynchronyParamsOrDefaults().Precision)
+		s.setWitnessParams(state.ConsensusParams)
 		s.updateMonitor()
 	}
 }
 
-func (s *Synchronizer) getPendingResponse() (BlockResponse, bool) {
+// getPendingResponse returns the block to apply and its sidecar, if held. A
+// block that waits for its sidecar is not returned: it was verified already.
+func (s *Synchronizer) getPendingResponse() (BlockResponse, WitnessResponse, bool) {
 	s.mtx.RLock()
 	defer s.mtx.RUnlock()
 	resp, ok := s.pendingToApply[s.height]
-	return resp, ok
+	witness, held := s.pendingWitness[s.height]
+	if resp.sidecarNeeded && !held {
+		return BlockResponse{}, WitnessResponse{}, false
+	}
+	return resp, witness, ok
 }
 
 // advance moves past the block just applied, which carries blockTime and left
@@ -827,6 +959,7 @@ func (s *Synchronizer) advance(blockTime time.Time, precision time.Duration) {
 	s.precision = precision
 	clear(s.asked)
 	delete(s.pendingToApply, s.height)
+	delete(s.pendingWitness, s.height)
 	s.height++
 	s.lastAdvance = s.clock.Now()
 }
@@ -910,6 +1043,9 @@ func (s *Synchronizer) addBlock(resp BlockResponse) error {
 		return fmt.Errorf("%w (peer: %s, block height: %d)", errDuplicateBlock, resp.PeerID, resp.Height)
 	}
 	s.pendingToApply[resp.Height] = resp
+	if resp.WitnessHeader != nil {
+		s.wakeWitnessRequests()
+	}
 	return nil
 }
 
@@ -957,6 +1093,14 @@ type BlockResponse struct {
 	// Size is the length of BlockBytes, what the response is charged in the
 	// backlog.
 	Size int
+	// WitnessHeader is the witness commitment BlockBytes carry, not verified yet;
+	// nil when it does not decode.
+	WitnessHeader *types.PartSetHeader
+	// sidecarNeeded says the applier verified the block and needs its sidecar.
+	sidecarNeeded bool
+	// prefetchRefused says a request for the sidecar before the block was
+	// verified brought none; it is requested again once sidecarNeeded is set.
+	prefetchRefused bool
 }
 
 func (r *BlockResponse) Validate() error {
@@ -1002,19 +1146,43 @@ func BlockResponseFromProto(resp *bcproto.BlockResponse, peerID types.NodeID) (*
 		}
 	}
 	return &BlockResponse{
-		PeerID:     peerID,
-		Height:     block.Height,
-		BlockBytes: blockBytes,
-		Commit:     commit,
-		Size:       len(blockBytes),
+		PeerID:        peerID,
+		Height:        block.Height,
+		BlockBytes:    blockBytes,
+		Commit:        commit,
+		Size:          len(blockBytes),
+		WitnessHeader: block.WitnessPartSetHeader,
 	}, nil
 }
 
-// decodeBlock decodes a serialized tendermint.types.Block received from a peer.
+// decodeBlock decodes a serialized tendermint.types.Block received from a peer
+// before the consensus version of its height is known, its witness commitment
+// included. A commitment that does not decode is skipped instead: below
+// CONSENSUS_VERSION_3 it is skipped unparsed, as earlier releases skip it, and
+// the applier decides with decodeBlockAt once the version is known.
 func decodeBlock(blockBytes []byte) (*types.Block, error) {
+	block, err := decodeBlockAt(blockBytes, true)
+	if err != nil {
+		if legacy, legacyErr := decodeBlockAt(blockBytes, false); legacyErr == nil {
+			return legacy, nil
+		}
+	}
+	return block, err
+}
+
+// decodeBlockAt decodes a serialized tendermint.types.Block as the rules of its
+// height read it: under segwit, CONSENSUS_VERSION_3, its witness commitment
+// must decode; below, it is skipped unparsed, as earlier releases skip it.
+func decodeBlockAt(blockBytes []byte, segwit bool) (*types.Block, error) {
 	pbb := new(tmproto.Block)
-	if err := proto.Unmarshal(blockBytes, pbb); err != nil {
+	var err error
+	if segwit {
+		err = proto.Unmarshal(blockBytes, pbb)
+	} else {
+		err = pbb.UnmarshalLegacy(blockBytes)
+	}
+	if err != nil {
 		return nil, fmt.Errorf("cannot decode block: %w", err)
 	}
-	return types.ReceivedBlockFromProto(pbb)
+	return types.BlockFromProto(pbb)
 }

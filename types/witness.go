@@ -269,9 +269,9 @@ func (b *Block) ValidateWitnessCommitment(params ConsensusParams) error {
 	return nil
 }
 
-// ReceivedBlockFromProto decodes a block received from a peer as releases
-// without segregated witness see it: Block.WitnessPartSetHeader is skipped.
-// BlockFromProto keeps it, for blocks the node stored itself.
+// ReceivedBlockFromProto returns the legacy view of a decoded protobuf block.
+// It discards WitnessPartSetHeader regardless of consensus version and leaves
+// the input unchanged. Use BlockFromProto to preserve the commitment.
 func ReceivedBlockFromProto(bp *tmproto.Block) (*Block, error) {
 	if bp == nil {
 		return nil, errors.New("nil block")
