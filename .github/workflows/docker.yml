@@ -1,54 +1,52 @@
----
 name: Docker
-# Stage release candidates in GHCR; publish verified digests to Docker Hub.
+
 on:
   pull_request:
-    branches: [master]
+    paths:
+      - '.github/workflows/docker.yml'
+      - 'scripts/docker-metadata.py'
+      - 'DOCKER/**'
   workflow_dispatch:
     inputs:
       tag:
         type: string
-        description: "Existing release tag to build (empty uses the selected branch/tag)"
+        description: "Existing tag of the draft release (leave empty for the dev image only)"
         required: false
 
-      source_ref:
-        type: string
-        description: "Stage only: full SHA, refs/heads/... or refs/tags/... (exclusive with tag); prefer the release tag"
-        required: false
-
-      platforms:
-        type: choice
-        description: "Image architecture to build"
-        default: "linux/amd64,linux/arm64"
-        options:
-          - "linux/amd64,linux/arm64"
-          - "linux/amd64"
-          - "linux/arm64"
-  release:
-    types:
-      - published
-
-# Docker Hub publishing jobs authenticate with OIDC in the release environment.
 permissions: {}
 
-concurrency:
-  group: docker-${{ inputs.source_ref || (inputs.tag && format('refs/tags/{0}', inputs.tag)) || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.head.ref && format('refs/heads/{0}', github.event.pull_request.head.ref)) || github.ref }}
-  cancel-in-progress: false
-  queue: max
-
 jobs:
-  # release_* is the explicit release-branch convention, not every PR to master.
-  stage:
+  smoke:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          file: ./DOCKER/Dockerfile
+          platforms: linux/amd64
+          push: false
+          build-args: |
+            TENDERMINT_BUILD_OPTIONS=tenderdash,dev
+            VERSION=unreleased-pr-${{ github.sha }}
+
+  build:
     if: >-
-      (github.event_name == 'pull_request' &&
-       github.event.pull_request.base.ref == 'master' &&
-       startsWith(github.event.pull_request.head.ref, 'release_') &&
-       github.event.pull_request.head.repo.full_name == github.repository) ||
-      (github.event_name == 'workflow_dispatch' && inputs.source_ref != '')
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'dashpay/tenderdash' && github.ref == 'refs/heads/dev'
     runs-on: ubuntu-26.04
     permissions:
       contents: read
       packages: write
+    outputs:
+      source_sha: ${{ steps.source.outputs.source_sha }}
+      digest: ${{ steps.image.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
@@ -56,48 +54,25 @@ jobs:
           persist-credentials: false
       - name: Validate Docker publication contract
         run: python3 -B -m unittest discover -s scripts/tests -p test_docker_metadata.py
-      - name: Resolve candidate source and version
+      - name: Resolve exact source and version
         id: source
-        env:
-          LATEST_RELEASE_TAG: pending
-        run: python3 scripts/docker-metadata.py
-      - name: Checkout candidate separately from workflow tooling
+        run: python3 scripts/docker-metadata.py plan
+      - name: Checkout build context separately from workflow tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ steps.source.outputs.source_sha }}
           path: build-source
-          fetch-depth: 0
           persist-credentials: false
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
         with:
-          platforms: all
+          platforms: arm64
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
-      - name: Login to GHCR staging
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # Reuse an existing compatible stage to avoid rebuilding.
-      - name: Look for a verified staged image
-        id: existing
-        env:
-          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
-          VERSION: ${{ steps.source.outputs.version }}
-          BUILD_OPTIONS: ${{ steps.source.outputs.build_options }}
-        run: python3 scripts/docker-metadata.py --resolve-staged
-      - name: Set staged image labels
-        if: steps.existing.outputs.digest == ''
-        id: stage_meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
-        with:
-          images: ghcr.io/dashpay/tenderdash
-          labels: |
-            org.opencontainers.image.version=${{ steps.source.outputs.version }}
-            org.opencontainers.image.revision=${{ steps.source.outputs.source_sha }}
-            org.dashpay.tenderdash.build-options=${{ steps.source.outputs.build_options }}
-      - name: Stage both architectures without release tags
-        if: steps.existing.outputs.digest == ''
+      - name: Build and push both platforms to GHCR
         id: image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
@@ -105,243 +80,62 @@ jobs:
           file: ./build-source/DOCKER/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ghcr.io/dashpay/tenderdash:sha-${{ steps.source.outputs.source_sha }}
-          labels: ${{ steps.stage_meta.outputs.labels }}
+          tags: ghcr.io/dashpay/tenderdash:run-${{ github.run_id }}-${{ github.run_attempt }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ steps.source.outputs.source_sha }}
+            org.opencontainers.image.version=${{ steps.source.outputs.version }}
+            org.dashpay.tenderdash.build-options=${{ steps.source.outputs.build_options }}
           cache-from: type=gha,scope=docker-stage
           cache-to: type=gha,scope=docker-stage,mode=max
           build-args: |
             TENDERMINT_BUILD_OPTIONS=${{ steps.source.outputs.build_options }}
             VERSION=${{ steps.source.outputs.version }}
-      - name: Verify staged platforms and labels by digest
-        if: steps.existing.outputs.digest == ''
-        id: verified
+      - name: Verify the image and record it for review
         env:
-          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
-          VERSION: ${{ steps.source.outputs.version }}
-          BUILD_OPTIONS: ${{ steps.source.outputs.build_options }}
           DIGEST: ${{ steps.image.outputs.digest }}
-        run: python3 scripts/docker-metadata.py --resolve-staged --require-staged --digest "$DIGEST"
-      - name: Record staged digest
-        env:
-          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
-          VERSION: ${{ steps.source.outputs.version }}
-          BUILD_OPTIONS: ${{ steps.source.outputs.build_options }}
-          DIGEST: ${{ steps.existing.outputs.digest || steps.verified.outputs.digest }}
-        run: |
-          {
-            echo "Staged source: $SOURCE_SHA"
-            echo "Version: $VERSION (build options: $BUILD_OPTIONS)"
-            printf '%s\n' '' '```text' \
-              "Docker staging image: ghcr.io/dashpay/tenderdash@$DIGEST" '```'
-          } >> "$GITHUB_STEP_SUMMARY"
+        run: python3 scripts/docker-metadata.py verify
 
-  build:
-    if: github.event_name != 'pull_request' && inputs.source_ref == ''
+  publish:
+    needs: build
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'dashpay/tenderdash' && github.ref == 'refs/heads/dev'
     runs-on: ubuntu-26.04
     environment: release
     permissions:
-      contents: read
+      contents: write
       packages: read
       id-token: write
-    outputs:
-      source_sha: ${{ steps.source.outputs.source_sha }}
-      digest: ${{ steps.promoted.outputs.digest || steps.docker_build.outputs.digest }}
-    env:
-      PLATFORMS: ${{ github.event_name == 'release' && 'linux/amd64,linux/arm64' || github.event.inputs.platforms }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Validate Docker publication contract
-        run: python3 -B -m unittest discover -s scripts/tests -p test_docker_metadata.py
-
-      - name: Resolve exact build source and version
-        id: source
-        env:
-          LATEST_RELEASE_TAG: pending
-        run: python3 scripts/docker-metadata.py
-
-      - name: Set up Buildx for registry operations
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
-        with:
-          driver: docker
-
-      - name: Login to GHCR for staged image lookup
-        if: steps.source.outputs.staged_digest != ''
-        continue-on-error: true
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Verify the recorded release digest
-        if: steps.source.outputs.staged_digest != ''
-        id: staged
-        env:
-          SOURCE_SHA: ${{ steps.source.outputs.source_sha }}
-          VERSION: ${{ steps.source.outputs.version }}
-          BUILD_OPTIONS: ${{ steps.source.outputs.build_options }}
-          DIGEST: ${{ steps.source.outputs.staged_digest }}
-        run: python3 scripts/docker-metadata.py --resolve-staged --digest "$DIGEST"
-
-      - name: Login to DockerHub
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
-        with:
-          username: dashpay
-        env:
-          DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
-          # The token is issued here and the image is pushed at the end of the
-          # build, which has taken up to an hour. The default lifetime is one
-          # hour, so ask for two.
-          DOCKERHUB_OIDC_EXPIREIN: 7200
-
-      - name: Publish exact staged digest to Docker Hub
-        if: steps.staged.outputs.digest != ''
-        id: promoted
-        continue-on-error: true
-        env:
-          DIGEST: ${{ steps.staged.outputs.digest }}
-          VERSION: ${{ steps.source.outputs.version }}
-        run: |
-          docker buildx imagetools create --tag "dashpay/tenderdash:$VERSION" "ghcr.io/dashpay/tenderdash@$DIGEST"
-          published=$(docker buildx imagetools inspect "dashpay/tenderdash:$VERSION" --format '{{.Manifest.Digest}}')
-          test "$published" = "$DIGEST"
-          echo "digest=$DIGEST" >> "$GITHUB_OUTPUT"
-
-      - name: Checkout resolved source
-        if: steps.promoted.outcome != 'success'
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          ref: ${{ steps.source.outputs.source_sha }}
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Set up QEMU
-        if: steps.promoted.outcome != 'success'
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
-        with:
-          platforms: all
-
-      - name: Set up builder after QEMU for source builds
-        if: steps.promoted.outcome != 'success'
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
-
-      - name: Set Docker tags and labels
-        if: steps.promoted.outcome != 'success'
-        id: docker_meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
-        with:
-          images: dashpay/tenderdash
-          tags: ${{ steps.source.outputs.tags }}
-          labels: |
-            org.opencontainers.image.version=${{ steps.source.outputs.version }}
-            org.opencontainers.image.revision=${{ steps.source.outputs.source_sha }}
-          flavor: latest=false
-
-      # We build some dependencies and libraries separately. Layers are cached
-      # on Docker Hub, as Github caches are not available for other branches.
-      - name: Build and cache image with dependencies
-        if: steps.promoted.outcome != 'success'
-        id: docker_bls
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
-        with:
-          context: .
-          file: ./DOCKER/Dockerfile
-          platforms: ${{ env.PLATFORMS }}
-          target: base
-          push: false
-          cache-from: |
-            type=registry,ref=dashpay/tenderdash:buildcache-deps
-          cache-to: |
-            type=registry,ref=dashpay/tenderdash:buildcache-deps,mode=max
-          build-args: |
-            TENDERMINT_BUILD_OPTIONS=${{ steps.source.outputs.build_options }}
-            VERSION=${{ steps.source.outputs.version }}
-
-      - name: Publish to Docker Hub
-        if: steps.promoted.outcome != 'success'
-        id: docker_build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
-        with:
-          context: .
-          file: ./DOCKER/Dockerfile
-          platforms: ${{ env.PLATFORMS }}
-          push: true
-          tags: ${{ steps.docker_meta.outputs.tags }}
-          labels: ${{ steps.docker_meta.outputs.labels }}
-          cache-from: |
-            type=gha
-            type=registry,ref=dashpay/tenderdash:buildcache-deps
-          cache-to: type=gha,mode=max
-          build-args: |
-            TENDERMINT_BUILD_OPTIONS=${{ steps.source.outputs.build_options }}
-            VERSION=${{ steps.source.outputs.version }}
-      - name: Record published digest and build path
-        env:
-          DIGEST: ${{ steps.promoted.outputs.digest || steps.docker_build.outputs.digest }}
-          METHOD: ${{ steps.promoted.outcome == 'success' && 'staged promotion' || 'source build' }}
-        run: |
-          echo "Docker Hub ($METHOD): dashpay/tenderdash@$DIGEST" >> "$GITHUB_STEP_SUMMARY"
-
-  # Serialize alias checks/writes without replacing pending release promotions.
-  promote-aliases:
-    if: github.event_name == 'release'
-    needs: build
-    runs-on: ubuntu-26.04
-    environment: release
-    permissions:
-      contents: read
-      id-token: write
+    # Keep every approved publisher, including the final GitHub release update.
     concurrency:
       group: docker-stable-aliases
       cancel-in-progress: false
       queue: max
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Checkout trusted workflow tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          ref: ${{ needs.build.outputs.source_sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+        with:
+          driver: docker
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Login to Docker Hub with OIDC
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
           username: dashpay
         env:
           DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
-
-      - name: Read current latest release after building
-        if: github.event_name == 'release'
-        id: latest
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
-        with:
-          result-encoding: string
-          script: |
-            try {
-              const {data} = await github.rest.repos.getLatestRelease(context.repo);
-              return data.tag_name;
-            } catch (error) {
-              if (error.status === 404) return '';
-              throw error;
-            }
-
-      - name: Resolve stable aliases
-        if: github.event_name == 'release'
-        id: aliases
+      - name: Promote and verify the image, then publish the matching draft
         env:
-          LATEST_RELEASE_TAG: ${{ steps.latest.outputs.result }}
-        run: python3 scripts/docker-metadata.py
-
-      - name: Promote current stable aliases
-        if: github.event_name == 'release' && steps.aliases.outputs.aliases != ''
-        env:
-          ALIASES: ${{ steps.aliases.outputs.aliases }}
-          SOURCE_IMAGE: dashpay/tenderdash@${{ needs.build.outputs.digest }}
-        run: |
-          set --
-          while IFS= read -r alias; do
-            set -- "$@" --tag "dashpay/tenderdash:$alias"
-          done <<< "$ALIASES"
-          docker buildx imagetools create "$@" "$SOURCE_IMAGE"
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_SHA: ${{ needs.build.outputs.source_sha }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: python3 scripts/docker-metadata.py publish

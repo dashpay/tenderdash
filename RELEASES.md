@@ -16,9 +16,8 @@ reviewable release metadata. Analysis alone never creates a tag or release.
 
 The skill replaces the branch-inference release script and the legacy manual
 GoReleaser workflow. The local helpers collect evidence and build signed Linux
-amd64/arm64 archives; publication remains an explicit release operation. Docker
-images still publish through `.github/workflows/docker.yml` when a GitHub release
-is published. No image or tag is published by the planning helpers.
+amd64/arm64 archives. Publication requires an explicit Docker workflow dispatch
+and release approval. No image or tag is published by the planning helpers.
 
 ## Branches and release sources
 
@@ -98,71 +97,69 @@ for their actual diff; a documentation-only preparation does not prove a
 network upgrade safe.
 
 Publish tags only at the reviewed release commit. Existing tags are immutable.
-A draft GitHub release is reviewable. Immediately after creating or reusing it,
-dispatch `.github/workflows/docker.yml` from a ref containing this workflow with
-`source_ref=refs/tags/TAG`, for example:
-
-```sh
-gh workflow run docker.yml --ref dev -f source_ref=refs/tags/v2.0.0
-```
-
-Drafts do not emit release events. Wait for staging to succeed for the exact tag.
-Copy the `Docker staging image: ghcr.io/dashpay/tenderdash@sha256:…` line from
-the job summary's code block into the draft release notes. Paste it as one
-standalone line with no Markdown formatting. Keep exactly one such line and
-save the notes before publishing. The workflow reads the publication event, so
-a later edit to the notes does not supply a new digest on a rerun. The release
-tag must contain the Docker workflow and metadata helper because GitHub runs
-them at that tag, even when staging was dispatched from `dev`.
 The signed-artifact helper verifies the exact tag/SHA and creates Linux amd64
 and arm64 binaries with detached GPG signatures, tarballs, `SHA256SUMS`, and
 `SOURCE_COMMIT`. Archives include the reviewed root license and any root NOTICE,
 plus the local database license, provenance and NOTICE when present in that
 source revision. It does not upload, overwrite assets, or select a release.
 
-Docker staging also runs for same-repository PRs into `master` whose head branch
-starts with `release_`. This explicit convention identifies release candidates
-without granting every PR into `master` registry writes; fork PRs are excluded.
-It builds the PR head SHA, not GitHub's synthetic merge. A merged release may have
-a different SHA, so the post-draft dispatch is still required. Manual staging
-accepts a full SHA or `refs/heads/...` or `refs/tags/...` in `source_ref`, mutually
-exclusive with `tag`. Tags supply the version; SHA/branch sources use their
-`TMVersionDefault`. Staging always builds both Linux architectures and pushes only
-`ghcr.io/dashpay/tenderdash:sha-<full SHA>`, with no Docker Hub writes, version tags
-or aliases. A rerun can reuse a compatible staged image after checking its
-platforms and labels.
-Maintainers must allow this repository's Actions token to write the
-GHCR package and choose its visibility/retention policy; retain staged digests
-until promotion completes. Private staging is supported through `packages: read`.
+### Docker and GitHub publication
 
-On `release: published`, Docker publication resolves the tag's peeled commit and
-verifies the exact GHCR digest recorded in the release notes. The digest stays
-fixed even if another run updates the SHA tag. For both platforms, the OCI
-revision must equal the peeled commit and the version and build options must
-match the release. A missing or ambiguous record, an unreadable or incompatible
-staged image, or a failed promotion falls back to a build from the exact release
-tag with its explicit version. Promotion trusts the release owner's digest
-selection and checks image metadata against the release. It copies the matching
-image to Docker Hub with `docker buildx imagetools create` and checks that the
-digest is preserved. The image retains its staging labels and provenance.
-Use the Docker Hub version tag for downloads. The GHCR reference in the release
-notes records the staging selection, and the package may be private or removed
-after promotion. Prereleases publish their complete version only.
-A separate serialized promotion step updates `latest`, major and minor aliases
-only for the current GitHub latest stable release, and never below a higher stable
-version already tagged. API failures stop promotion. An older-line release keeps
-its exact version image without replacing those aliases.
+Before enabling publication, configure required reviewers for the GitHub
+`release` environment and restrict deployments to the `dev` branch. Without
+required reviewers, GitHub starts the publish job automatically. Configure
+`DOCKERHUB_OIDC_CONNECTIONID` there and bind the Docker Hub connection to
+`repo:dashpay/tenderdash:environment:release`. Grant Actions write access to
+the GHCR package and retain run images through publication and retries.
 
-Manual Docker runs do not promote stable aliases. Enter an existing release tag
-to build that exact source, or leave it empty to build the selected branch/tag.
-Branch builds carry an `unreleased-<branch>-<SHA>` binary version and a SHA image
-tag; integration also publishes the `dev` image tag. The workflow does not publish
-images automatically on dev pushes. Tagged source predating explicit Docker
-`VERSION` support requires a separately reviewed legacy publishing path.
+1. Create a draft for the existing reviewed tag. Mark prereleases explicitly
+   and attach the reviewed notes and any signed assets. Keep the release in
+   draft and dispatch the workflow from `dev` with that exact tag.
+
+   ```sh
+   gh workflow run docker.yml --ref dev -f tag=v2.0.0
+   ```
+
+2. Check the run summary against the reviewed commit and draft. The build
+   uses the tag's peeled commit and explicit Docker `VERSION`, pushes both
+   Linux architectures to GHCR, and checks the index, revision, version and
+   build options. It passes the verified digest directly to the publish job.
+3. Approve the `release` deployment only when the image and draft are ready.
+   The serialized publisher uses workflow tools from the dispatch commit.
+   GitHub limits draft listings to users with push access, so this job checks
+   for exactly one matching draft and validates the prerelease flag before
+   writing to Docker Hub. It copies the GHCR digest to `dashpay/tenderdash`,
+   verifies the destination digest, architectures and labels, then updates any
+   eligible aliases and verifies their digests. Finally it publishes that same
+   draft, retaining its notes, assets and prerelease status.
+
+Prereleases and older stable lines get only the exact version, without the
+leading `v`. A stable version with no higher stable tag or published release
+also gets `X.Y`, `X`, `latest` and GitHub's latest designation. The workflow
+rechecks the remote tag, draft identity, update time and alias eligibility
+during publication. Keep the draft and tags unchanged throughout approval
+and publication. A failure can leave some Docker Hub tags updated. Inspect
+both registries and GitHub before retrying. If the draft is still pending,
+rerun the failed publish job to reuse the original build digest. A missing
+digest or a changed source requires a new reviewed build. Never move a tag.
+
+If GitHub rejects the final update with 403 or 404, check the
+[release update permission requirements](https://docs.github.com/en/rest/releases/releases#update-a-release).
+A target that changes workflow files relative to the default branch can require
+workflow write access, which `GITHUB_TOKEN` cannot receive. Escalate to the
+release owner with the verified image digest and draft ID.
+
+An empty tag input requests only the current `dev` image and `sha-<commit>`
+on Docker Hub, through the same approval. Its version is
+`unreleased-dev-<commit>`. A newer dev tip requires a fresh dispatch. Relevant
+pull requests, including forks, run an amd64 smoke build with read-only
+permissions and no publication. Publishing a release manually does not start
+this workflow.
 
 Local checks for this workflow:
 
 ```sh
+python3 -B -m unittest discover -s scripts/tests -p test_docker_metadata.py
 sh scripts/test-local-gates.sh
 python3 -m unittest discover -s scripts/release -p test_release.py
 shellcheck scripts/release/build-artifacts.sh

@@ -13,6 +13,8 @@ RELEASE_TAG = re.compile(
     r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
 )
 STAGING_IMAGE = "ghcr.io/dashpay/tenderdash"
+HUB = "dashpay/tenderdash"
+RELEASES = "repos/dashpay/tenderdash/releases"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 
 
@@ -29,246 +31,208 @@ def release_version(tag):
     return tuple(int(match[i]) for i in (1, 2, 3)), suffix
 
 
-def release_staging_digest(body):
-    """Read the exact staged image recorded by the release owner."""
-    marker = "Docker staging image:"
-    entries = [
-        line.removeprefix(marker).strip()
-        for line in (body or "").splitlines()
-        if line.startswith(marker)
-    ]
-    prefix = f"{STAGING_IMAGE}@"
-    if len(entries) == 1 and entries[0].startswith(prefix):
-        digest = entries[0].removeprefix(prefix)
-        if DIGEST.fullmatch(digest):
-            return digest
-    return ""
-
-
-def plan(event_name, event, ref, latest_release, repo=Path(".")):
+def plan(tag, repo=Path(".")):
     def git(*args):
         return subprocess.check_output(
             ["git", "-C", str(repo), *args], text=True
         ).strip()
 
-    if event_name not in ("release", "workflow_dispatch", "pull_request"):
-        raise ValueError("Docker publication requires a release or manual event")
-    inputs = event.get("inputs") or {}
-    staging_ref = inputs.get("source_ref") or ""
-    if staging_ref and inputs.get("tag"):
-        raise ValueError(
-            "source_ref stages an image; tag requests a manual publication"
-        )
-    if event_name == "pull_request":
-        pr = event["pull_request"]
-        if (
-            pr["base"]["ref"] != "master"
-            or not pr["head"]["ref"].startswith("release_")
-            or pr["head"]["repo"]["full_name"] != event["repository"]["full_name"]
-        ):
-            raise ValueError(
-                "staging requires a same-repository release_* PR into master"
-            )
-        staging_ref = pr["head"]["sha"]
-    release = event.get("release", {})
-    tag = (
-        release.get("tag_name", "")
-        if event_name == "release"
-        else inputs.get("tag") or ""
-    )
-    if not staging_ref and not tag and ref.startswith("refs/tags/"):
-        tag = ref.removeprefix("refs/tags/")
-    head = git("rev-parse", "HEAD")
-    if staging_ref:
-        if not re.fullmatch(r"[0-9a-f]{40}", staging_ref):
-            if not staging_ref.startswith(("refs/heads/", "refs/tags/")):
-                raise ValueError(
-                    "source_ref must be a full commit SHA or refs/heads/ or refs/tags/ ref"
-                )
-            try:
-                git("check-ref-format", staging_ref)
-            except subprocess.CalledProcessError as error:
-                raise ValueError("invalid source_ref") from error
-        if staging_ref.startswith("refs/heads/"):
-            remote_ref = staging_ref.replace("refs/heads/", "refs/remotes/origin/", 1)
-            if (
-                remote_ref
-                in git("for-each-ref", "--format=%(refname)", remote_ref).splitlines()
-            ):
-                staging_ref = remote_ref
-        source = git(
-            "rev-parse", "--verify", "--end-of-options", f"{staging_ref}^{{commit}}"
-        )
-        if staging_ref.startswith("refs/tags/"):
-            version = staging_ref.removeprefix("refs/tags/v")
-            _, suffix = release_version(staging_ref.removeprefix("refs/tags/"))
-        else:
-            version_file = git("show", f"{source}:version/version.go")
-            match = re.search(r'\bTMVersionDefault\s*=\s*"([^"\n]+)"', version_file)
-            if not match:
-                raise ValueError("staging source lacks TMVersionDefault")
-            version = match[1]
-            _, suffix = release_version(f"v{version}")
-        tags = [f"sha-{source}"]
-        options = "tenderdash,dev" if suffix else "tenderdash,stable"
-    elif tag:
-        numbers, suffix = release_version(tag)
+    if tag:
+        _, suffix = release_version(tag)
         source = git("rev-parse", "--verify", f"refs/tags/{tag}^{{commit}}")
-        if event_name == "release" and source != head:
-            raise ValueError("release checkout does not match its tag")
         version = tag[1:]
-        tags = [version]
-        prerelease = bool(suffix) or release.get("prerelease", False)
-        stable_versions = []
-        for candidate in git("tag", "--list", "v*").splitlines():
-            try:
-                candidate_version, candidate_suffix = release_version(candidate)
-            except ValueError:
-                continue
-            if not candidate_suffix:
-                stable_versions.append(candidate_version)
-        # The API must affirmatively identify this release as latest (an empty
-        # result fails closed); an older line must also never overwrite aliases
-        # for a higher version already tagged locally.
-        if (
-            event_name == "release"
-            and not prerelease
-            and latest_release == tag
-            and numbers >= max(stable_versions, default=numbers)
-        ):
-            tags += [f"{numbers[0]}.{numbers[1]}", str(numbers[0]), "latest"]
-        options = "tenderdash,dev" if prerelease else "tenderdash,stable"
+        options = "tenderdash,dev" if suffix else "tenderdash,stable"
     else:
-        if not ref.startswith("refs/heads/"):
-            raise ValueError("manual build requires a branch or release tag")
-        branch = ref.removeprefix("refs/heads/")
-        safe_branch = re.sub(r"[^a-zA-Z0-9_.-]", "-", branch)
-        source = head
-        version = f"unreleased-{safe_branch}-{source}"
-        branch_tag = "dev" if branch == "dev" else f"branch-{safe_branch.lower()}"[:128]
-        tags = [branch_tag, f"sha-{source}"]
+        source = git("rev-parse", "HEAD")
+        version = f"unreleased-dev-{source}"
         options = "tenderdash,dev"
     dockerfile = git("show", f"{source}:DOCKER/Dockerfile")
     if not re.search(r"^ARG VERSION(?:=.*)?$", dockerfile, re.MULTILINE):
         raise ValueError(
             "source lacks explicit Docker VERSION support; use a reviewed legacy publishing path"
         )
-    return {
-        "source_sha": source,
-        "version": version,
-        "tags": tags,
-        "build_options": options,
+    return {"source_sha": source, "version": version, "build_options": options}
+
+
+def inspect(image, template):
+    return subprocess.check_output(
+        ["docker", "buildx", "imagetools", "inspect", image, "--format", template],
+        text=True,
+        timeout=120,
+    ).strip()
+
+
+def verify_image(repository, digest, metadata):
+    """Check both descriptors and configs. Buildx collapses duplicate platforms."""
+    if not DIGEST.fullmatch(digest):
+        raise ValueError("invalid image digest")
+    image = f"{repository}@{digest}"
+    result = json.loads(inspect(image, "{{json .}}"))
+    index = result["manifest"]
+    if index["digest"] != digest:
+        raise ValueError("unexpected index digest")
+    platforms = []
+    for descriptor in index["manifests"]:
+        if descriptor["mediaType"] not in (
+            "application/vnd.oci.image.manifest.v1+json",
+            "application/vnd.docker.distribution.manifest.v2+json",
+        ):
+            raise ValueError("index must reference image manifests directly")
+        platform = descriptor["platform"]
+        name = f"{platform['os']}/{platform['architecture']}"
+        if (
+            name == "unknown/unknown"
+            and descriptor.get("annotations", {}).get("vnd.docker.reference.type")
+            == "attestation-manifest"
+        ):
+            continue
+        platforms.append(name)
+    images = result["image"]
+    if sorted(platforms) != ["linux/amd64", "linux/arm64"] or sorted(images) != sorted(
+        platforms
+    ):
+        raise ValueError(
+            "expected exactly one image for each of linux/amd64 and linux/arm64"
+        )
+    expected = {
+        "org.opencontainers.image.revision": metadata["source_sha"],
+        "org.opencontainers.image.version": metadata["version"],
+        "org.dashpay.tenderdash.build-options": metadata["build_options"],
     }
+    for platform, config in images.items():
+        if f"{config['os']}/{config['architecture']}" != platform:
+            raise ValueError("platform does not match its config")
+        labels = config["config"]["Labels"]
+        if any(labels.get(key) != value for key, value in expected.items()):
+            raise ValueError(f"{platform} labels do not match the build")
 
 
-def staged_digest(source, version, options, digest=None):
-    """Resolve once, then verify both platform configs at the immutable digest."""
+def release_plan(tag, source):
+    """Resolve the current draft and prospective latest release under the publish lock."""
+    numbers, suffix = release_version(tag)
+    pages = json.loads(
+        subprocess.check_output(
+            ["gh", "api", "--paginate", "--slurp", f"{RELEASES}?per_page=100"],
+            timeout=120,
+        )
+    )
+    releases = [item for page in pages for item in page]
+    matches = [item for item in releases if item["tag_name"] == tag]
+    if len(matches) != 1 or matches[0]["draft"] is not True:
+        raise ValueError(f"expected exactly one draft for {tag}")
+    draft = matches[0]
+    if draft["prerelease"] is not bool(suffix):
+        raise ValueError("draft prerelease flag disagrees with tag")
 
-    def inspect(image, template):
-        return subprocess.check_output(
-            ["docker", "buildx", "imagetools", "inspect", image, "--format", template],
+    remote = subprocess.check_output(
+        ["git", "ls-remote", "--tags", "origin", "refs/tags/v*"], text=True, timeout=120
+    )
+    refs = {
+        ref.removeprefix("refs/tags/"): sha
+        for sha, ref in (line.split() for line in remote.splitlines())
+    }
+    if refs.get(tag + "^{}", refs.get(tag)) != source:
+        raise ValueError("remote release tag no longer resolves to the build commit")
+
+    # A higher stable version blocks all aliases, even if its release or tag
+    # alone is visible. Move GitHub latest and Docker aliases together.
+    candidates = set(refs) | {
+        item["tag_name"]
+        for item in releases
+        if not item["draft"] and not item["prerelease"]
+    }
+    latest = not suffix
+    for candidate in candidates:
+        try:
+            version, prerelease = release_version(candidate)
+        except ValueError:
+            continue
+        if not prerelease and version > numbers:
+            latest = False
+    return draft["id"], draft["updated_at"], latest
+
+
+def copy_image(image, tags, digest):
+    args = ["docker", "buildx", "imagetools", "create"]
+    for tag in tags:
+        args.extend(["--tag", f"{HUB}:{tag}"])
+    subprocess.run([*args, image], check=True, timeout=900)
+    for tag in tags:
+        if inspect(f"{HUB}:{tag}", "{{.Manifest.Digest}}") != digest:
+            raise ValueError(f"Docker Hub tag {tag} has an unexpected digest")
+
+
+def publish(tag, metadata, digest):
+    source = metadata["source_sha"]
+    image = f"{STAGING_IMAGE}@{digest}"
+    if not tag:
+        tip = subprocess.check_output(
+            ["git", "ls-remote", "--exit-code", "origin", "refs/heads/dev"],
             text=True,
             timeout=120,
-        ).strip()
+        ).split()[0]
+        if source != tip:
+            raise ValueError("dev advanced since dispatch")
+        copy_image(image, [f"sha-{source}", "dev"], digest)
+        verify_image(HUB, digest, metadata)
+        return
 
-    try:
-        if digest is None:
-            digest = inspect(f"{STAGING_IMAGE}:sha-{source}", "{{.Manifest.Digest}}")
-        if not DIGEST.fullmatch(digest):
-            raise ValueError("invalid staging digest")
-        image = f"{STAGING_IMAGE}@{digest}"
-        index = json.loads(inspect(image, "{{json .Manifest}}"))
-        platforms = []
-        for descriptor in index["manifests"]:
-            if descriptor["mediaType"] not in (
-                "application/vnd.oci.image.manifest.v1+json",
-                "application/vnd.docker.distribution.manifest.v2+json",
-            ):
-                raise ValueError("staged index must reference image manifests directly")
-            platform = descriptor["platform"]
-            name = f"{platform['os']}/{platform['architecture']}"
-            if (
-                name == "unknown/unknown"
-                and descriptor.get("annotations", {}).get("vnd.docker.reference.type")
-                == "attestation-manifest"
-            ):
-                continue
-            platforms.append(name)
-        # Buildx's .Image map collapses duplicate platforms; check the index first.
-        if sorted(platforms) != ["linux/amd64", "linux/arm64"]:
-            raise ValueError(
-                "staged index must contain exactly one image per target platform"
-            )
-        images = json.loads(inspect(image, "{{json .Image}}"))
-        if not isinstance(images, dict) or set(images) != {
-            "linux/amd64",
-            "linux/arm64",
-        }:
-            raise ValueError("staging requires linux/amd64 and linux/arm64")
-        expected = {
-            "org.opencontainers.image.revision": source,
-            "org.opencontainers.image.version": version,
-            "org.dashpay.tenderdash.build-options": options,
-        }
-        for platform, config in images.items():
-            if f"{config['os']}/{config['architecture']}" != platform:
-                raise ValueError("staged platform does not match its config")
-            labels = config["config"]["Labels"]
-            if any(labels.get(key) != value for key, value in expected.items()):
-                raise ValueError(f"staged {platform} labels do not match the release")
-    except (
-        subprocess.SubprocessError,
-        ValueError,
-        KeyError,
-        TypeError,
-        AttributeError,
-    ) as error:
-        print(f"Staged image unavailable or incompatible; rebuild required: {error}")
-        return ""
-    return digest
+    draft = release_plan(tag, source)
+    release_id, _, latest = draft
+    copy_image(image, [metadata["version"]], digest)
+    verify_image(HUB, digest, metadata)
+    if release_plan(tag, source) != draft:
+        raise ValueError("draft or latest release changed during publication")
+    if latest:
+        major, minor, _ = metadata["version"].split(".")
+        copy_image(f"{HUB}@{digest}", [f"{major}.{minor}", major, "latest"], digest)
+        if release_plan(tag, source) != draft:
+            raise ValueError("draft or latest release changed during alias promotion")
+
+    # Update only publication status and latest. Keep prerelease, assets and notes.
+    subprocess.run(
+        [
+            "gh",
+            "api",
+            "--method",
+            "PATCH",
+            f"{RELEASES}/{release_id}",
+            "-F",
+            "draft=false",
+            "-f",
+            f"make_latest={str(latest).lower()}",
+            "--silent",
+        ],
+        check=True,
+        timeout=120,
+    )
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--resolve-staged", action="store_true")
-    parser.add_argument("--require-staged", action="store_true")
-    parser.add_argument("--digest")
+    parser.add_argument("command", choices=["plan", "verify", "publish"])
     args = parser.parse_args()
-    if args.resolve_staged:
-        digest = staged_digest(
-            os.environ["SOURCE_SHA"],
-            os.environ["VERSION"],
-            os.environ["BUILD_OPTIONS"],
-            args.digest,
-        )
-        with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
-            output.write(f"digest={digest}\n")
-        if args.require_staged and not digest:
-            raise SystemExit("staged image verification failed")
-        return
     event = json.loads(Path(os.environ["GITHUB_EVENT_PATH"]).read_text())
-    event_name = os.environ["GITHUB_EVENT_NAME"]
-    result = plan(
-        event_name,
-        event,
-        os.environ["GITHUB_REF"],
-        os.environ["LATEST_RELEASE_TAG"],
-    )
-    with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
-        for key in ("source_sha", "version", "build_options"):
-            output.write(f"{key}={result[key]}\n")
-        output.write("tags<<DOCKER_TAGS\n")
-        for tag in result["tags"]:
-            output.write(f"type=raw,value={tag}\n")
-        output.write("DOCKER_TAGS\n")
-        output.write("aliases<<DOCKER_ALIASES\n")
-        if event_name == "release":
-            for alias in result["tags"][1:]:
-                output.write(f"{alias}\n")
-        output.write("DOCKER_ALIASES\n")
-        if event_name == "release":
-            digest = release_staging_digest(event["release"].get("body"))
-            output.write(f"staged_digest={digest}\n")
+    tag = (event.get("inputs") or {}).get("tag") or ""
+    metadata = plan(tag)
+    if args.command == "plan":
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+            for key, value in metadata.items():
+                output.write(f"{key}={value}\n")
+        return
+
+    digest = os.environ["DIGEST"]
+    if args.command == "publish" and metadata["source_sha"] != os.environ["SOURCE_SHA"]:
+        raise ValueError("source changed since build")
+    verify_image(STAGING_IMAGE, digest, metadata)
+    if args.command == "publish":
+        publish(tag, metadata, digest)
+    with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as output:
+        repository = HUB if args.command == "publish" else STAGING_IMAGE
+        output.write(
+            f"Verified `{repository}@{digest}` for `{tag or 'dev'}` "
+            f"at `{metadata['source_sha']}` on linux/amd64 and linux/arm64.\n"
+        )
 
 
 if __name__ == "__main__":

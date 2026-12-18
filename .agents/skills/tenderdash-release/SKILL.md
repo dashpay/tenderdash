@@ -129,9 +129,7 @@ compatibility. Fill every applicable repository PR-template section with the
 compatibility rationale and validation, including AI attribution.
 
 A prerelease preparation PR targets `dev`, a full-release PR promotes the frozen
-candidate to `master`, and a stable patch PR targets `master`. Use a `release_*`
-head branch for PRs into `master` to trigger Docker staging of the candidate
-SHA; fork PRs cannot stage images. Follow the
+candidate to `master`, and a stable patch PR targets `master`. Follow the
 promotion and branch-protection rules in [RELEASES.md](../../../RELEASES.md#branches-and-release-sources);
 report a protection conflict instead of bypassing it. Stop after the requested
 preparation or PR phase if no release publication was requested.
@@ -157,22 +155,6 @@ the same tag/SHA; inspect and reuse rather than deleting/recreating them. Look
 drafts up by tag name: a draft's URL shows `untagged-…`, and its
 `targetCommitish` (the default branch) is irrelevant once the tag exists.
 
-Immediately after creating or reusing the draft, dispatch Docker staging (drafts
-emit no release events):
-
-```sh
-gh workflow run docker.yml --ref dev -f source_ref=refs/tags/TAG
-```
-
-Use a workflow ref containing the build/promotion flow and the exact reviewed
-tag as `source_ref`. After the run succeeds, copy the `Docker staging image:`
-line from its job summary code block into the draft notes as a standalone plain
-line. Save the draft with exactly one such line before publishing. Publication
-uses that digest even if another run updates the GHCR SHA tag. A PR's head SHA
-can differ from the merge SHA, so stage the exact release tag.
-The release tag must itself contain the new workflow/helper: release events
-execute the workflow at that tag, regardless of the staging workflow ref.
-
 When signed binaries are required, run from a checkout with that exact tag:
 
 ```sh
@@ -186,19 +168,23 @@ uploading to the matching draft. Compare existing assets rather than overwriting
 them with `--clobber`. When no binaries are built, state which artifacts are
 omitted in the release notes.
 
-Publishing the draft triggers `.github/workflows/docker.yml`: it verifies the
-recorded digest's revision, version, build options and both architectures, then
-re-tags that exact digest on Docker Hub. A missing record, incompatible image or
-failed promotion falls back to building the exact tag (tag and alias rules
-in [RELEASES.md](../../../RELEASES.md#validation-and-artifacts)). Check that the
-Platform rollout and release request authorize this publication. Before
-publishing, record the digests of the stable aliases (`latest`, `X`, `X.Y`) and
-the current stable version tag, e.g. with
-`docker buildx imagetools inspect dashpay/tenderdash:TAG --format '{{.Manifest.Digest}}'`,
-so you can compare them afterwards. After
-publication, verify the remote tag SHA, release assets, image tags, labels,
-digests and binary version, and that no stable alias moved unexpectedly. If asynchronous publishing fails, report the partial state and resume
-only the missing step; do not move tags or repeat a completed release blindly.
+Check that the release request and Platform rollout authorize publication.
+Verify the [environment protections](../../../RELEASES.md#docker-and-github-publication)
+and draft contents before dispatch. Record the current digests of the stable
+version and aliases (`latest`, `X`, `X.Y`) for comparison after publication.
+Leave the release in draft and dispatch from `dev` with the exact tag.
+
+```sh
+gh workflow run docker.yml --ref dev -f tag=TAG
+```
+
+Check the build summary's commit, tag and GHCR digest. Have the designated
+reviewer approve the `release` deployment. The publisher verifies the matching
+draft and image, copies the digest to Docker Hub, checks the destination and
+eligible aliases, then publishes that draft. Verify the remote tag SHA, release
+assets, image tags, labels, digests and binary version. Report any partial state
+before retrying. Rerun only the failed publish job if the draft and build still
+match. Never repeat a completed publication or move a release tag.
 
 Forward-port stable fixes and release metadata to dev with a reviewed merge or
 focused equivalent changes, preserving next-version metadata and resolving
