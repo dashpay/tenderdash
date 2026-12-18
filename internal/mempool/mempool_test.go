@@ -134,6 +134,18 @@ func checkTxs(ctx context.Context, t *testing.T, txmp *TxMempool, numTxs int, pe
 	return txs
 }
 
+// reapTxs returns the transactions that ReapMaxTxsWithWitnesses reaps.
+func reapTxs(txmp *TxMempool, max int) types.Txs {
+	txs, _ := txmp.ReapMaxTxsWithWitnesses(max)
+	return txs
+}
+
+// GetTxByHash lets tests check for a transaction without inspecting its witness.
+func (txmp *TxMempool) GetTxByHash(txHash types.TxKey) types.Tx {
+	tx, _ := txmp.GetTxWithWitnessByHash(txHash)
+	return tx
+}
+
 func convertTex(in []testTx) types.Txs {
 	out := make([]types.Tx, len(in))
 
@@ -458,21 +470,21 @@ func TestTxMempool_ReapMaxTxs(t *testing.T) {
 	}
 
 	// reap all transactions
-	reapedTxs := txmp.ReapMaxTxs(-1)
+	reapedTxs := reapTxs(txmp, -1)
 	ensurePrioritized(reapedTxs)
 	require.Equal(t, len(tTxs), txmp.Size())
 	require.Equal(t, int64(5690), txmp.SizeBytes())
 	require.Len(t, reapedTxs, len(tTxs))
 
 	// reap a single transaction
-	reapedTxs = txmp.ReapMaxTxs(1)
+	reapedTxs = reapTxs(txmp, 1)
 	ensurePrioritized(reapedTxs)
 	require.Equal(t, len(tTxs), txmp.Size())
 	require.Equal(t, int64(5690), txmp.SizeBytes())
 	require.Len(t, reapedTxs, 1)
 
 	// reap half of the transactions
-	reapedTxs = txmp.ReapMaxTxs(len(tTxs) / 2)
+	reapedTxs = reapTxs(txmp, len(tTxs)/2)
 	ensurePrioritized(reapedTxs)
 	require.Equal(t, len(tTxs), txmp.Size())
 	require.Equal(t, int64(5690), txmp.SizeBytes())
@@ -839,7 +851,7 @@ func TestTxMempool_ConcurrentTxs(t *testing.T) {
 		var height int64 = 1
 
 		for range ticker.C {
-			reapedTxs := txmp.ReapMaxTxs(200)
+			reapedTxs := reapTxs(txmp, 200)
 			if len(reapedTxs) > 0 {
 				responses := make([]*abci.ExecTxResult, len(reapedTxs))
 				for i := 0; i < len(responses); i++ {
@@ -893,7 +905,7 @@ func TestTxMempool_ExpiredTxs_NumBlocks(t *testing.T) {
 	require.Equal(t, len(tTxs), txmp.Size())
 
 	// reap 5 txs at the next height -- no txs should expire
-	reapedTxs := txmp.ReapMaxTxs(5)
+	reapedTxs := reapTxs(txmp, 5)
 	responses := make([]*abci.ExecTxResult, len(reapedTxs))
 	for i := 0; i < len(responses); i++ {
 		responses[i] = &abci.ExecTxResult{Code: abci.CodeTypeOK}
@@ -917,7 +929,7 @@ func TestTxMempool_ExpiredTxs_NumBlocks(t *testing.T) {
 	// cannot guarantee that all 95 txs are remaining that should be expired and
 	// removed. However, we do know that that at most 95 txs can be expired and
 	// removed.
-	reapedTxs = txmp.ReapMaxTxs(5)
+	reapedTxs = reapTxs(txmp, 5)
 	responses = make([]*abci.ExecTxResult, len(reapedTxs))
 	for i := 0; i < len(responses); i++ {
 		responses[i] = &abci.ExecTxResult{Code: abci.CodeTypeOK}
@@ -1200,7 +1212,7 @@ func TestTxMempool_ResubmitHeldTxAfterCacheEviction(t *testing.T) {
 
 		require.Equal(t, 2, txmp.Size())
 		require.Equal(t, int64(len(txA)+len(txB)), txmp.SizeBytes())
-		require.ElementsMatch(t, types.Txs{txA, txB}, txmp.ReapMaxTxs(-1))
+		require.ElementsMatch(t, types.Txs{txA, txB}, reapTxs(txmp, -1))
 		require.True(t, txmp.txByKey[txA.Key()].Value.(*WrappedTx).HasPeer(2),
 			"the resubmitting peer is recorded as a sender of the held transaction")
 
@@ -1211,7 +1223,7 @@ func TestTxMempool_ResubmitHeldTxAfterCacheEviction(t *testing.T) {
 
 		require.Equal(t, 1, txmp.Size())
 		require.Equal(t, int64(len(txB)), txmp.SizeBytes())
-		require.Equal(t, types.Txs{txB}, txmp.ReapMaxTxs(-1))
+		require.Equal(t, types.Txs{txB}, reapTxs(txmp, -1))
 	})
 
 	t.Run("full mempool evicts nothing for the resubmission", func(t *testing.T) {
@@ -1223,7 +1235,7 @@ func TestTxMempool_ResubmitHeldTxAfterCacheEviction(t *testing.T) {
 		require.ErrorIs(t, txmp.CheckTx(ctx, txA, nil, TxInfo{SenderID: 2}), types.ErrTxInCache)
 
 		require.Equal(t, 2, txmp.Size())
-		require.ElementsMatch(t, types.Txs{txA, txC}, txmp.ReapMaxTxs(-1))
+		require.ElementsMatch(t, types.Txs{txA, txC}, reapTxs(txmp, -1))
 	})
 
 	// Two CheckTx calls for the same transaction can both reach the
@@ -1244,7 +1256,7 @@ func TestTxMempool_ResubmitHeldTxAfterCacheEviction(t *testing.T) {
 
 		require.Equal(t, 2, txmp.Size())
 		require.Equal(t, int64(len(txA)+len(txC)), txmp.SizeBytes())
-		require.ElementsMatch(t, types.Txs{txA, txC}, txmp.ReapMaxTxs(-1))
+		require.ElementsMatch(t, types.Txs{txA, txC}, reapTxs(txmp, -1))
 		require.True(t, txmp.txByKey[txA.Key()].Value.(*WrappedTx).HasPeer(2))
 	})
 }

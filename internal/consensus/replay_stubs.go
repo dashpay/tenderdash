@@ -29,7 +29,6 @@ func (emptyMempool) RemoveTxByKey(_txKey types.TxKey) error { return nil }
 func (emptyMempool) ReapMaxBytesMaxGas(_, _, _ int64) (types.Txs, types.WitnessData) {
 	return types.Txs{}, nil
 }
-func (emptyMempool) ReapMaxTxs(_n int) types.Txs { return types.Txs{} }
 func (emptyMempool) Update(
 	_ context.Context,
 	_ int64,
@@ -42,13 +41,15 @@ func (emptyMempool) Update(
 ) error {
 	return nil
 }
-func (emptyMempool) GetTxByHash(_ types.TxKey) types.Tx      { return nil }
 func (emptyMempool) CheckWitness(types.Tx, []byte) error     { return nil }
 func (emptyMempool) Flush()                                  {}
 func (emptyMempool) FlushAppConn(_ctx context.Context) error { return nil }
 func (emptyMempool) TxsAvailable() <-chan struct{}           { return make(chan struct{}) }
 func (emptyMempool) EnableTxsAvailable()                     {}
 func (emptyMempool) SizeBytes() int64                        { return 0 }
+
+func (emptyMempool) GetTxWithWitnessByHash(types.TxKey) (types.Tx, []byte) { return nil, nil }
+func (emptyMempool) ReapMaxTxsWithWitnesses(int) (types.Txs, [][]byte)     { return types.Txs{}, nil }
 
 func (emptyMempool) TxsFront() *clist.CElement    { return nil }
 func (emptyMempool) TxsWaitChan() <-chan struct{} { return nil }
