@@ -112,6 +112,16 @@ required reviewers, GitHub starts the publish job automatically. Configure
 `repo:dashpay/tenderdash:environment:release`. Grant Actions write access to
 the GHCR package and retain run images through publication and retries.
 
+**Use the approved workflow for every release, including hotfixes from
+`master`.** Its `GITHUB_TOKEN` update does not trigger another release
+workflow. Publishing by hand or with a personal token can start the older
+`release: published` workflow at the tagged commit. That workflow can
+overwrite the approved image and aliases without environment approval.
+Updating `dev` alone leaves existing tags and other release branches unchanged.
+Remove the old trigger on each maintained release branch. Once the legacy
+publisher is retired, revoke its Docker Hub token and remove this repository's
+access to both repository and organization copies of the old credentials.
+
 1. Create a draft for the existing reviewed tag. Set the draft target to
    `dev` for GitHub's permission check. The existing tag still determines the
    build commit. Mark prereleases explicitly and attach the reviewed notes
@@ -149,14 +159,15 @@ If GitHub rejects the final update with 403 or 404, check the
 [release update permission requirements](https://docs.github.com/en/rest/releases/releases#update-a-release).
 A target that changes workflow files relative to the default branch can require
 workflow write access, which `GITHUB_TOKEN` cannot receive. Escalate to the
-release owner with the verified image digest and draft ID.
+release owner with the verified image digest and draft ID. Leave the draft
+unpublished while resolving the permission failure. Do not publish by hand
+or substitute a personal token.
 
 An empty tag input requests only the current `dev` image and `sha-<commit>`
 on Docker Hub, through the same approval. Its version is
 `unreleased-dev-<commit>`. A newer dev tip requires a fresh dispatch. Relevant
 pull requests, including forks, run an amd64 smoke build with read-only
-permissions and no publication. Publishing a release manually does not start
-this workflow.
+permissions and no publication.
 
 Local checks for this workflow:
 

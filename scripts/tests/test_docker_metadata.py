@@ -356,14 +356,33 @@ class DockerMetadataTests(unittest.TestCase):
                 ],
             )
 
-    def test_copy_failure_stale_draft_or_wrong_destination_keeps_draft(self):
+    def test_changed_draft_or_newer_release_stops_before_aliases(self):
         self.git("tag", self.tag)
         metadata = self.module.plan(self.tag, self.repo)
         draft = (123, "timestamp", True)
-        for failure in ("copy", "version", "labels", "alias", "draft", "latest"):
+        for changed in ((456, "timestamp", True), (123, "timestamp", False)):
+            with (
+                self.subTest(changed=changed),
+                mock.patch.object(
+                    self.module, "release_plan", side_effect=[draft, changed]
+                ),
+                mock.patch.object(self.module, "copy_image") as copy,
+                mock.patch.object(self.module, "verify_image"),
+                mock.patch.object(subprocess, "run") as run,
+                self.assertRaisesRegex(ValueError, "draft or latest release changed"),
+            ):
+                self.module.publish(self.tag, metadata, self.digest)
+            copy.assert_called_once_with(
+                f"ghcr.io/dashpay/tenderdash@{self.digest}", ["2.0.0"], self.digest
+            )
+            run.assert_not_called()
+
+    def test_copy_failure_or_change_during_alias_promotion_keeps_draft(self):
+        self.git("tag", self.tag)
+        metadata = self.module.plan(self.tag, self.repo)
+        draft = (123, "timestamp", True)
+        for failure in ("copy", "version", "labels", "alias", "latest"):
             plans = [draft, draft, draft]
-            if failure == "draft":
-                plans[1] = (456, "timestamp", True)
             if failure == "latest":
                 plans[2] = (123, "timestamp", False)
             tags = [self.digest] * 4

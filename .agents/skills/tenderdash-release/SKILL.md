@@ -185,7 +185,11 @@ draft and image, copies the digest to Docker Hub, checks the destination and
 eligible aliases, then publishes that draft. Verify the remote tag SHA, release
 assets, image tags, labels, digests and binary version. Report any partial state
 before retrying. Rerun only the failed publish job if the draft and build still
-match. Never repeat a completed publication or move a release tag.
+match. If GitHub rejects the update, leave the draft unpublished and report
+the draft ID and verified digest to the release owner. Never publish by hand
+or substitute a personal token. Older tags, including those from `master`,
+can still trigger a second Docker build that overwrites the approved image.
+Never repeat a completed publication or move a release tag.
 
 Forward-port stable fixes and release metadata to dev with a reviewed merge or
 focused equivalent changes, preserving next-version metadata and resolving
