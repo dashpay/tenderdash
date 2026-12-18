@@ -16,9 +16,8 @@ reviewable release metadata. Analysis alone never creates a tag or release.
 
 The skill replaces the branch-inference release script and the legacy manual
 GoReleaser workflow. The local helpers collect evidence and build signed Linux
-amd64/arm64 archives; publication remains an explicit release operation. Docker
-images still publish through `.github/workflows/docker.yml` when a GitHub release
-is published. No image or tag is published by the planning helpers.
+amd64/arm64 archives. Publication requires an explicit Docker workflow dispatch
+and release approval. No image or tag is published by the planning helpers.
 
 ## Branches and release sources
 
@@ -98,30 +97,87 @@ for their actual diff; a documentation-only preparation does not prove a
 network upgrade safe.
 
 Publish tags only at the reviewed release commit. Existing tags are immutable.
-A draft GitHub release is reviewable; publishing it triggers Docker image work.
 The signed-artifact helper verifies the exact tag/SHA and creates Linux amd64
 and arm64 binaries with detached GPG signatures, tarballs, `SHA256SUMS`, and
 `SOURCE_COMMIT`. Archives include the reviewed root license and any root NOTICE,
 plus the local database license, provenance and NOTICE when present in that
 source revision. It does not upload, overwrite assets, or select a release.
 
-Docker publication binds the release tag to its exact source SHA and passes the
-version explicitly to the build. Prereleases publish their complete version only.
-A separate serialized promotion step updates `latest`, major and minor aliases
-only for the current GitHub latest stable release, and never below a higher stable
-version already tagged. API failures stop promotion. An older-line release keeps
-its exact version image without replacing those aliases.
+### Docker and GitHub publication
 
-Manual Docker runs do not promote stable aliases. Enter an existing release tag
-to build that exact source, or leave it empty to build the selected branch/tag.
-Branch builds carry an `unreleased-<branch>-<SHA>` binary version and a SHA image
-tag; integration also publishes the `dev` image tag. The workflow does not publish
-images automatically on dev pushes. Tagged source predating explicit Docker
-`VERSION` support requires a separately reviewed legacy publishing path.
+Before enabling publication, configure required reviewers for the GitHub
+`release` environment and restrict deployments to the `dev` branch. Without
+required reviewers, GitHub starts the publish job automatically. Configure
+`DOCKERHUB_OIDC_CONNECTIONID` there and bind the Docker Hub connection to
+`repo:dashpay/tenderdash:environment:release`. Grant Actions write access to
+the GHCR package and retain run images through publication and retries.
+
+**Use the approved workflow for every release, including hotfixes from
+`master`.** Its `GITHUB_TOKEN` update does not trigger another release
+workflow. Publishing by hand or with a personal token can start the older
+`release: published` workflow at the tagged commit. That workflow can
+overwrite the approved image and aliases without environment approval.
+Updating `dev` alone leaves existing tags and other release branches unchanged.
+Remove the old trigger on each maintained release branch. Once the legacy
+publisher is retired, revoke its Docker Hub token and remove this repository's
+access to both repository and organization copies of the old credentials.
+
+1. Create a draft for the existing reviewed tag. Set the draft target to
+   `dev` for GitHub's permission check. The existing tag still determines the
+   build commit. Mark prereleases explicitly and attach the reviewed notes
+   and any signed assets. Dispatch from `dev` with that exact tag.
+
+   ```sh
+   gh release create v2.0.0 --target dev --verify-tag --draft --notes-file NOTES
+   gh workflow run docker.yml --ref dev -f tag=v2.0.0
+   ```
+
+2. Check the run summary against the reviewed commit and draft. The build
+   uses the tag's peeled commit and explicit Docker `VERSION`, pushes both
+   Linux architectures to GHCR, and checks the index, revision, version and
+   build options. It passes the verified digest directly to the publish job.
+3. Approve the `release` deployment only when the image and draft are ready.
+   The serialized publisher uses workflow tools from the dispatch commit.
+   GitHub limits draft listings to users with push access, so this job checks
+   for exactly one matching draft and validates the prerelease flag before
+   writing to Docker Hub. It copies the GHCR digest to `dashpay/tenderdash`,
+   verifies the destination digest, architectures and labels, then updates any
+   eligible aliases and verifies their digests. Finally it publishes that same
+   draft, retaining its notes, assets and prerelease status.
+
+A deployment waiting for approval can hold up all later publications,
+including the `dev` image. If you abandon or replace a run, reject its pending
+`release` deployment or cancel the waiting run in Actions before dispatching
+a replacement. Check the run ID first to avoid interrupting an active copy.
+
+Prereleases and older stable lines get only the exact version, without the
+leading `v`. A stable version with no higher stable tag or published release
+also gets `X.Y`, `X`, `latest` and GitHub's latest designation. The workflow
+rechecks the remote tag, draft identity, update time and alias eligibility
+during publication. Keep the draft and tags unchanged throughout approval
+and publication. A failure can leave some Docker Hub tags updated. Inspect
+both registries and GitHub before retrying. If the draft is still pending,
+rerun the failed publish job to reuse the original build digest. A missing
+digest or a changed source requires a new reviewed build. Never move a tag.
+
+If GitHub rejects the final update with 403 or 404, check the
+[release update permission requirements](https://docs.github.com/en/rest/releases/releases#update-a-release).
+A target that changes workflow files relative to the default branch can require
+workflow write access, which `GITHUB_TOKEN` cannot receive. Escalate to the
+release owner with the verified image digest and draft ID. Leave the draft
+unpublished while resolving the permission failure. Do not publish by hand
+or substitute a personal token.
+
+An empty tag input requests only the current `dev` image and `sha-<commit>`
+on Docker Hub, through the same approval. Its version is
+`unreleased-dev-<commit>`. A newer dev tip requires a fresh dispatch. Relevant
+pull requests, including forks, run an amd64 smoke build with read-only
+permissions and no publication.
 
 Local checks for this workflow:
 
 ```sh
+python3 -B -m unittest discover -s scripts/tests -p test_docker_metadata.py
 sh scripts/test-local-gates.sh
 python3 -m unittest discover -s scripts/release -p test_release.py
 shellcheck scripts/release/build-artifacts.sh
