@@ -265,14 +265,24 @@ func TestTxMempool_InstallTimePreCheck(t *testing.T) {
 		tx := types.Tx("sender=key=1")
 		txSize := types.ComputeProtoSizeForTxs([]types.Tx{tx})
 
-		err := txmp.CheckTx(ctx, tx, func(*abci.ResponseCheckTx) {
-			txmp.Flush()
-			_, dupErr := submitPair(ctx, txmp, tx, nil)
-			require.NoError(t, dupErr)
-			txmp.Lock()
-			require.NoError(t, txmp.Update(ctx, 1, nil, nil, PreCheckMaxBytes(txSize-1), nil, nil, false))
-			txmp.Unlock()
-		}, TxInfo{})
+		entered, release := app.hold(t)
+		done := make(chan error, 1)
+		go func() {
+			_, err := submitPair(ctx, txmp, tx, nil)
+			done <- err
+		}()
+		waitEntered(t, entered)
+		app.unhold()
+
+		txmp.Flush()
+		_, dupErr := submitPair(ctx, txmp, tx, nil)
+		require.NoError(t, dupErr)
+		txmp.Lock()
+		require.NoError(t, txmp.Update(ctx, 1, nil, nil, PreCheckMaxBytes(txSize-1), nil, nil, false))
+		txmp.Unlock()
+		release()
+
+		err := <-done
 		require.Equal(t, types.ErrTxInCache, err)
 		assert.False(t, types.IsPreCheckError(err))
 		assert.Equal(t, 2, app.calls())

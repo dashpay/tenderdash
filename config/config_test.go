@@ -30,6 +30,10 @@ func TestDefaultConfig(t *testing.T) {
 	assert.Equal(t, "/opt/data", cfg.DBDir())
 }
 
+func TestDefaultP2PQueueTypeIsPriority(t *testing.T) {
+	assert.Equal(t, "priority", DefaultConfig().P2P.QueueType)
+}
+
 func TestConfigValidateBasic(t *testing.T) {
 	cfg := DefaultConfig()
 	assert.NoError(t, cfg.ValidateBasic())

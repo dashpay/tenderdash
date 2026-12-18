@@ -82,6 +82,14 @@ func (app *witnessApp) hold(t *testing.T) (entered <-chan struct{}, release func
 	return app.entered, release
 }
 
+// unhold lets subsequent CheckTx_New calls proceed without releasing calls
+// already waiting on a previous hold.
+func (app *witnessApp) unhold() {
+	app.mtx.Lock()
+	defer app.mtx.Unlock()
+	app.gate = nil
+}
+
 func waitEntered(t *testing.T, entered <-chan struct{}) {
 	t.Helper()
 	select {

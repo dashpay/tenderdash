@@ -42,6 +42,13 @@ func TestTxMempool_RefusalStartedBeforeCacheClear(t *testing.T) {
 		{name: "witness rules at install", tx: pair, witness: witness, response: accepted(), clear: flipLimit,
 			wantErr: types.ErrWitnessesForbidden},
 		{name: "mempool full", tx: plain, response: accepted(), full: true, clear: flipLimit},
+		{name: "duplicate sender", tx: plain, response: &abci.ResponseCheckTx{Code: abci.CodeTypeOK, Sender: "alice", GasWanted: 1},
+			clear: func(ctx context.Context, t *testing.T, txmp *TxMempool) {
+				flipLimit(ctx, t, txmp)
+				_, err := submitPair(ctx, txmp, types.Tx("alice=other=1"), nil)
+				require.NoError(t, err)
+			},
+			wantErr: types.ErrTxDuplicateSender},
 		{name: "refusal after a flush", keepInvalid: true, tx: plain, response: rejection(),
 			clear: func(_ context.Context, _ *testing.T, txmp *TxMempool) { txmp.Flush() }},
 	}
@@ -63,6 +70,7 @@ func TestTxMempool_RefusalStartedBeforeCacheClear(t *testing.T) {
 				done <- err
 			}()
 			waitEntered(t, entered)
+			app.unhold()
 			require.True(t, txmp.cache.Has(tc.tx))
 
 			tc.clear(ctx, t, txmp)
@@ -73,7 +81,13 @@ func TestTxMempool_RefusalStartedBeforeCacheClear(t *testing.T) {
 				txmp.config.Size = 0
 			}
 			release()
-			require.ErrorIs(t, <-done, tc.wantErr)
+			err := <-done
+			if tc.full {
+				var fullErr types.ErrMempoolIsFull
+				require.ErrorAs(t, err, &fullErr)
+			} else {
+				require.ErrorIs(t, err, tc.wantErr)
+			}
 
 			assert.True(t, txmp.cache.Has(tc.tx), "the entry made after the clear stays")
 			assert.Nil(t, txmp.cache.Rejection(tc.tx), "no refusal is stored for the entry made after the clear")

@@ -83,12 +83,8 @@ func TestPQSchedulerPeerQueueIsBoundedWithoutBlocking(t *testing.T) {
 	held, dropped := drainQueue(t, ctx, q, evicted, offered)
 	// The queued envelopes, the buffers and the one being admitted, which
 	// frees an enqueue slot and is admitted once draining makes room.
-	ceiling := queueBufferDefault*simpleQueueCapacityMultiplier + cap(q.enqueueCh) + cap(q.dequeueCh) + 1
+	ceiling := queueBufferDefault*priorityQueueCapacityMultiplier + cap(q.enqueueCh) + cap(q.dequeueCh) + 1
 	require.LessOrEqual(t, held, ceiling)
-	simple := newSimplePriorityQueue(ctx, queueBufferDefault, NopMetrics(), func(ChannelID) uint { return 0 })
-	defer simple.close()
-	require.LessOrEqual(t, ceiling, simple.maxSize+cap(simple.input)+cap(simple.output),
-		"the peer queue may hold more than a simple-priority peer queue")
 	require.Positive(t, held)
 	require.Equal(t, offered, held+dropped)
 }
@@ -212,36 +208,44 @@ func TestPQSchedulerPendingSendBytesTracksQueuedBytes(t *testing.T) {
 func TestPQSchedulerUsesPriorityOfChannelOpenedLater(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	r := &Router{
-		logger:  log.NewNopLogger(),
-		metrics: NopMetrics(),
-		lc:      newMetricsLabelCache(),
-		options: RouterOptions{QueueType: queueTypePriority},
-		chDescs: map[ChannelID]*ChannelDescriptor{0x01: {ID: 0x01, Priority: 1}},
-	}
-	require.NoError(t, r.setupQueueFactory(ctx))
-	q := r.queueFactory(queueBufferDefault, overflowDrop).(*pqScheduler)
-	defer q.close()
-	r.channelMtx.Lock()
-	r.chDescs[0x02] = &ChannelDescriptor{ID: 0x02, Priority: 9}
-	r.channelMtx.Unlock()
+	r := queueTestRouter(t, ctx, NopMetrics(), queueTypePriority)
+	q := r.getOrMakeQueue("peer", nil).(*pqScheduler)
 
+	const low, high ChannelID = 1, 100
 	buffered := cap(q.dequeue())
 	for range buffered {
-		enqueuePQ(t, ctx, q, Envelope{ChannelID: 0x01, Message: &testMessage{Value: "buffered"}})
+		enqueuePQ(t, ctx, q, Envelope{ChannelID: low, Message: &testMessage{Value: "buffered"}})
 	}
 	waitPQOutputFull(t, ctx, q)
-	enqueuePQ(t, ctx, q, Envelope{ChannelID: 0x01, Message: &testMessage{Value: "lower priority, larger"}})
-	enqueuePQ(t, ctx, q, Envelope{ChannelID: 0x02, Message: &testMessage{Value: "higher"}})
-	waitPQAdmitted(t, ctx, q)
 
-	var order []string
-	for range buffered + 2 {
-		if msg, ok := receivePQ(t, q).Message.(*testMessage); ok && msg.Value != "buffered" {
-			order = append(order, msg.Value)
+	producerDone := make(chan struct{})
+	go func() {
+		for range 1_000 {
+			select {
+			case q.enqueue() <- Envelope{ChannelID: low, Message: &testMessage{Value: "lower priority"}}:
+			case <-ctx.Done():
+				return
+			}
 		}
+		close(producerDone)
+	}()
+	for id := low; id <= high; id++ {
+		_, err := r.OpenChannel(ctx, &ChannelDescriptor{ID: id, Priority: int(id), RecvBufferCapacity: 2})
+		require.NoError(t, err)
 	}
-	require.Equal(t, []string{"higher", "lower priority, larger"}, order)
+	select {
+	case <-producerDone:
+	case <-ctx.Done():
+		t.Fatal("enqueue stalled during channel registration")
+	}
+
+	enqueuePQ(t, ctx, q, Envelope{ChannelID: high, Message: &testMessage{Value: "higher"}})
+	waitPQAdmitted(t, ctx, q)
+	for range buffered {
+		require.Equal(t, "buffered", receivePQ(t, q).Message.(*testMessage).Value)
+	}
+	require.Equal(t, "higher", receivePQ(t, q).Message.(*testMessage).Value)
+	require.Equal(t, "lower priority", receivePQ(t, q).Message.(*testMessage).Value)
 }
 
 func TestPQSchedulerKeepsArrivalOrderWithinPriority(t *testing.T) {
@@ -393,7 +397,7 @@ func TestPQSchedulerRejectsCheaplyWhenFull(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 	// As many envelopes as the inbound vote channel queue holds.
-	maxLen := ConsensusChannelDescriptors()[ConsensusVoteChannel].RecvBufferCapacity * simpleQueueCapacityMultiplier
+	maxLen := ConsensusChannelDescriptors()[ConsensusVoteChannel].RecvBufferCapacity * priorityQueueCapacityMultiplier
 	q := newTestPQScheduler(ctx, NopMetrics(), 0, defaultCapacity, maxLen)
 	defer q.close()
 	msg := &testMessage{Value: "v"}
@@ -472,11 +476,31 @@ func enqueuePQ(t *testing.T, ctx context.Context, q *pqScheduler, e Envelope) {
 	}
 }
 
+type priorityQueueMarker struct {
+	gogotypes.StringValue
+	accepted chan struct{}
+}
+
+// XXX_Size runs when the worker takes the marker, after all earlier inputs.
+func (m *priorityQueueMarker) XXX_Size() int {
+	close(m.accepted)
+	return 0
+}
+
+func requireQueueDrops(t *testing.T, drops *prometheus.CounterVec, expected map[string]float64) {
+	t.Helper()
+	for chID, count := range expected {
+		var metric metricsdto.Metric
+		require.NoError(t, drops.WithLabelValues(chID).Write(&metric))
+		require.Equal(t, count, metric.GetCounter().GetValue(), "channel %s", chID)
+	}
+}
+
 // waitPQAdmitted returns once the scheduler has admitted every earlier input.
 // The marker it uses has the lowest priority and no size.
 func waitPQAdmitted(t *testing.T, ctx context.Context, q *pqScheduler) {
 	t.Helper()
-	marker := &simpleQueueMarker{accepted: make(chan struct{})}
+	marker := &priorityQueueMarker{accepted: make(chan struct{})}
 	enqueuePQ(t, ctx, q, Envelope{Message: marker})
 	select {
 	case <-marker.accepted:
