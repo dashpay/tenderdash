@@ -140,9 +140,9 @@ func reapTxs(txmp *TxMempool, max int) types.Txs {
 	return txs
 }
 
-// heldTx returns the transaction held under key, or nil.
-func heldTx(txmp *TxMempool, key types.TxKey) types.Tx {
-	tx, _ := txmp.GetTxWithWitnessByHash(key)
+// GetTxByHash lets tests check for a transaction without inspecting its witness.
+func (txmp *TxMempool) GetTxByHash(txHash types.TxKey) types.Tx {
+	tx, _ := txmp.GetTxWithWitnessByHash(txHash)
 	return tx
 }
 
@@ -1112,7 +1112,7 @@ func TestTxMempool_GetTxByHash(t *testing.T) {
 
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			got := heldTx(txmp, tc.tx.Key())
+			got := txmp.GetTxByHash(tc.tx.Key())
 			require.Equal(t, tc.want, got)
 		})
 	}
@@ -1166,7 +1166,7 @@ func TestTxMempool_GetTxByHashConcurrent(t *testing.T) {
 			defer readersWG.Done()
 			for !stop.Load() {
 				keys.Range(func(k, _ any) bool {
-					heldTx(txmp, k.(types.TxKey))
+					txmp.GetTxByHash(k.(types.TxKey))
 					return true
 				})
 			}
@@ -1312,7 +1312,7 @@ func TestTxMempool_SimultaneousDuplicateResponses(t *testing.T) {
 
 				require.Equal(t, int32(1), inserted.Load(), "iteration %d", iter)
 
-				require.NotNil(t, heldTx(txmp, held.Key()))
+				require.NotNil(t, txmp.GetTxByHash(held.Key()))
 				require.Equal(t, want, txmp.Size(), "iteration %d", iter)
 				require.Equal(t, txmp.txs.Len(), len(txmp.txByKey), "iteration %d", iter)
 			}
