@@ -210,6 +210,26 @@ A copy of a transaction that `CheckTx` accepted while another copy was
 installed, or while a block committed it, is answered with -32000 or -32006
 instead of its `CheckTx` result.
 
+### P2P: `simple-priority` queue removed, `priority` is the default
+
+The `[p2p] queue-type` option now has one priority queue implementation:
+`priority`, which is also the new default. The options are `fifo` and
+`priority`.
+
+A node whose configuration still sets `queue-type = "simple-priority"` starts
+and uses `priority`, logging a warning at startup. Set
+`queue-type = "priority"`, or remove the key, to keep the same behaviour
+without the warning. Any other unknown value still fails node startup.
+
+When a full inbound channel queue holds up a message that fits its limits,
+the peer's receive loop waits for room. If the channel has an enqueue timeout,
+the router drops a message that cannot enter the queue before that timeout.
+Outbound peer queues make room for higher-priority messages by dropping the
+oldest queued messages of the lowest priority first. They drop the incoming
+message if removing lower-priority messages cannot make enough room. The
+scheduler limits queued messages by count and bytes. It drops a message that
+exceeds the byte limit even when the queue is empty.
+
 ## v2.0.0
 
 ### BREAKING: the `[p2p]` config section is now validated at startup

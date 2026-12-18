@@ -10,6 +10,9 @@ import (
 // Block-sync responses for blocks larger than this are refused too.
 const defaultCapacity = uint(chunkMsgSize + chunkMsgSize/4)
 
+// priorityQueueCapacityMultiplier bounds queued envelopes relative to the configured buffer size.
+const priorityQueueCapacityMultiplier = 32
+
 // queueOverflow selects what a queue does with an Envelope arriving past its
 // bounds. Only the priority queue applies it.
 type queueOverflow int

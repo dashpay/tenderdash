@@ -93,9 +93,9 @@ const (
 	// The second term is the fetch pipeline's footprint rather than the
 	// backlog's, and it is not the only one of its kind: the block sync
 	// channel's receive queue is sized from a RecvBufferCapacity of 1024, which
-	// the default simple-priority queue squares into a limit of 1,048,576
-	// messages, each able to carry a whole block. That is outside what these
-	// limits cover.
+	// the default priority queue uses to size its buffers and message limit.
+	// The scheduler also limits queued message bytes. These limits do not
+	// include the receive queue.
 	maxOutstandingHeights = 64
 
 	// maxConsecutiveFailures is how many block requests in a row a peer may fail

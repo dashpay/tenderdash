@@ -785,8 +785,8 @@ type P2PConfig struct { //nolint: maligned
 	DialTimeout      time.Duration `mapstructure:"dial-timeout"`
 
 	// Makes it possible to configure which queue backend the p2p
-	// layer uses. Options are: "fifo" and "simple-priority", and "priority",
-	// with the default being "simple-priority".
+	// layer uses. Options are: "fifo" and "priority", with the default
+	// being "priority". The deprecated "simple-priority" selects "priority".
 	QueueType string `mapstructure:"queue-type"`
 }
 
@@ -812,7 +812,7 @@ func DefaultP2PConfig() *P2PConfig {
 		RecvRate:                5120000, // 5 mB/s
 		HandshakeTimeout:        20 * time.Second,
 		DialTimeout:             3 * time.Second,
-		QueueType:               "simple-priority",
+		QueueType:               "priority",
 		AllowlistOnly:           false,
 	}
 }
