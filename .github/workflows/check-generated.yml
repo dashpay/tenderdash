@@ -28,7 +28,17 @@ concurrency:
 
 jobs:
   check-mocks:
-    runs-on: ubuntu-26.04
+    # On the ephemeral dash-x64-build pool when the repository variable
+    # RUNNER_SELFHOSTED names it, except for pull requests from forks and from
+    # bots; see tests.yml.
+    runs-on: >-
+      ${{ fromJSON(vars.RUNNER_SELFHOSTED == 'dash-x64-build'
+      && (github.event_name != 'pull_request'
+      || (github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.type != 'Bot'
+      && github.event.sender.type != 'Bot'))
+      && '{"group":"dash-x64-build","labels":["dash-x64-build"]}'
+      || '"ubuntu-26.04"') }}
     steps:
       - uses: actions/checkout@v7
 
@@ -41,6 +51,10 @@ jobs:
             **/*.go
             .mockery.yaml
             .github/workflows/check-generated.yml
+            .github/actions/runner-prepare/**
+
+      - uses: ./.github/actions/runner-prepare
+        if: env.GIT_DIFF
 
       - uses: actions/setup-go@v7.1.0
         if: env.GIT_DIFF
@@ -58,7 +72,10 @@ jobs:
 
 
           readonly MOCKERY=3.8.1  # N.B. no leading "v"
-          curl -sL "https://github.com/vektra/mockery/releases/download/v${MOCKERY}/mockery_${MOCKERY}_Linux_x86_64.tar.gz" | tar -C /usr/local/bin -xzf -
+          # A directory the job owns: /usr/local is root's on the self-hosted pool.
+          mkdir -p "${RUNNER_TEMP}/bin"
+          curl -sSfL "https://github.com/vektra/mockery/releases/download/v${MOCKERY}/mockery_${MOCKERY}_Linux_x86_64.tar.gz" | tar -C "${RUNNER_TEMP}/bin" -xzf - mockery
+          export PATH="${RUNNER_TEMP}/bin:${PATH}"
           make mockery 2>/dev/null
 
           if ! git diff --exit-code ; then
@@ -71,7 +88,17 @@ jobs:
           fi
 
   check-proto:
-    runs-on: ubuntu-26.04
+    # On the ephemeral dash-x64-build pool when the repository variable
+    # RUNNER_SELFHOSTED names it, except for pull requests from forks and from
+    # bots; see tests.yml.
+    runs-on: >-
+      ${{ fromJSON(vars.RUNNER_SELFHOSTED == 'dash-x64-build'
+      && (github.event_name != 'pull_request'
+      || (github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.type != 'Bot'
+      && github.event.sender.type != 'Bot'))
+      && '{"group":"dash-x64-build","labels":["dash-x64-build"]}'
+      || '"ubuntu-26.04"') }}
     steps:
       - uses: actions/checkout@v7
 
@@ -84,6 +111,10 @@ jobs:
             buf.gen.yaml
             buf.lock
             .github/workflows/check-generated.yml
+            .github/actions/runner-prepare/**
+
+      - uses: ./.github/actions/runner-prepare
+        if: env.GIT_DIFF
 
       - uses: actions/setup-go@v7.1.0
         if: env.GIT_DIFF
