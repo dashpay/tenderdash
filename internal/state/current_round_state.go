@@ -169,12 +169,16 @@ func (candidate *CurrentRoundState) populateConsensusParams() error {
 		if err := candidate.Base.ConsensusParams.ValidateVotingPowerThreshold(); err != nil {
 			return fmt.Errorf("error validating consensus params: %w", err)
 		}
-		if updates != nil && candidate.Params.Source == InitChainSource &&
-			candidate.Base.ConsensusParams.Version.FullCommitmentEnabled() {
-			return fmt.Errorf(
-				"error updating consensus params: validator.threshold must be set in InitChain consensus_params at consensus version %d",
-				candidate.Base.ConsensusParams.Version.ConsensusVersion,
-			)
+		if candidate.Params.Source == InitChainSource {
+			if updates != nil && candidate.Base.ConsensusParams.Version.FullCommitmentEnabled() {
+				return fmt.Errorf(
+					"error updating consensus params: validator.threshold must be set in InitChain consensus_params at consensus version %d",
+					candidate.Base.ConsensusParams.Version.ConsensusVersion,
+				)
+			}
+			if err := candidate.Base.ConsensusParams.ValidateInitialWitnessLimits(); err != nil {
+				return fmt.Errorf("error updating consensus params: %w", err)
+			}
 		}
 		candidate.NextConsensusParams = candidate.Base.ConsensusParams
 		candidate.LastHeightConsensusParamsChanged = candidate.Base.LastHeightConsensusParamsChanged
@@ -198,11 +202,13 @@ func (candidate *CurrentRoundState) populateConsensusParams() error {
 	if err == nil {
 		err = current.ValidateUpdate(nextParams)
 	}
-	if err == nil && candidate.Params.Source == InitChainSource &&
-		nextParams.Version.FullCommitmentEnabled() &&
-		!hasExplicitVotingPowerThreshold(updates) {
-		err = fmt.Errorf("validator.threshold must be set in InitChain consensus_params at consensus version %d",
-			nextParams.Version.ConsensusVersion)
+	if err == nil && candidate.Params.Source == InitChainSource {
+		if nextParams.Version.FullCommitmentEnabled() && !hasExplicitVotingPowerThreshold(updates) {
+			err = fmt.Errorf("validator.threshold must be set in InitChain consensus_params at consensus version %d",
+				nextParams.Version.ConsensusVersion)
+		} else {
+			err = nextParams.ValidateInitialWitnessLimits()
+		}
 	}
 	if err != nil {
 		return fmt.Errorf("error updating consensus params: %w", err)

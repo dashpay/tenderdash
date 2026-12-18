@@ -58,15 +58,26 @@ removed and reserved; `types.VersionParams.AppVersion` is gone.
   the value is ignored.
 - `/consensus_params`, `/genesis` and `/block_results` no longer report it.
 
-A genesis at consensus version 3 or later must set `timeout.proposer_heartbeat`
-and `timeout.proposer_silence`. A parameter update raising the consensus
-version from below 3 to 3 or later, including `ResponseInitChain.consensus_params`,
-and any full version 3 snapshot must name all seven parameter groups, every
-duration, and `validator.voting_power_threshold` (`0` for the quorum default or
-a positive override), with `evidence.max_age_duration`,
-`timeout.proposer_heartbeat` and `timeout.proposer_silence` above 0; later
-partial updates at version 3 or later may omit
-`validator.voting_power_threshold`. This release still rejects consensus version 3.
+This release enables `CONSENSUS_VERSION_3` (`types.MaxConsensusVersion = 3`).
+An update that raises the consensus version from below 3 to 3 or later,
+including an upgrade in `ResponseInitChain.consensus_params`, must supply
+all seven parameter groups, every duration, and
+`validator.voting_power_threshold` (`0` for the quorum default or a positive
+override). Every full version 3 parameter snapshot must include the same
+fields. In both cases, `evidence.max_age_duration`, `timeout.proposer_heartbeat`
+and `timeout.proposer_silence` must be positive. Later partial block updates
+may omit `validator.voting_power_threshold`.
+
+A version 3 genesis must set `timeout.proposer_heartbeat` and
+`timeout.proposer_silence` above 0. Both a version 3 genesis and an update
+activating version 3 must set `block.max_witness_bytes` and
+`block.witness_retention` above 0. The effective version 3 parameters after
+merging `ResponseInitChain.consensus_params` must also keep both limits
+positive.
+
+After activation, a block update can disable witnesses by setting
+`block.max_witness_bytes` to `0`. A subsequent full version 3 parameter
+snapshot with both witness limits set to `0` is valid.
 
 ### BREAKING: consensus parameter updates cannot lower the consensus version
 
@@ -79,10 +90,12 @@ keep the version.
 
 `BlockParams.max_witness_bytes` and `witness_retention` (protobuf fields 4 and
 5; genesis JSON `consensus_params.block.max_witness_bytes` and
-`witness_retention`) are carried instead of being dropped, and must be 0 until
-segregated witness is implemented: parameters setting either are refused. A
-present block group sets them as it sets `max_bytes` and `max_gas`, so an
-omitted one becomes 0. `/consensus_params` and `/genesis` report both.
+`witness_retention`) are carried and validated: both must be non-negative,
+positive values require `CONSENSUS_VERSION_3` or later, and `max_witness_bytes > 0`
+requires `witness_retention > 0` and
+`max_bytes + max_witness_bytes <= MaxBlockSizeBytes - 1 MiB`. A present block
+group sets them as it sets `max_bytes` and `max_gas`, so an omitted one becomes
+0. `/consensus_params` and `/genesis` report both.
 
 From consensus version 3, an update merges `timeout.proposer_heartbeat` and
 `timeout.proposer_silence` one at a time, like the other durations: an omitted
@@ -111,9 +124,49 @@ The protobuf schema gains the segregated witness fields and messages: ABCI
 `RequestCheckTx.witness`, `RequestPrepareProposal.witnesses` and
 `max_witness_bytes`, `TxRecord.witness`, `RequestProcessProposal.witnesses`,
 `witnesses_omitted` and `witness_part_set_header`; `Block` and `Proposal`
-`witness_part_set_header`, `WitnessData`, and new P2P messages. All are
-optional. Tenderdash neither sets nor reads them until consensus version 3 is
-enabled, so applications need no change yet.
+`witness_part_set_header`, `WitnessData`, and new P2P messages (Envelope tags
+34–37). Before `CONSENSUS_VERSION_3` activates, Tenderdash does not set witness
+fields on ABCI requests and does not send P2P Envelope tags 34–37.
+
+### BREAKING: `CONSENSUS_VERSION_3` enabled and operator upgrade notes
+
+`types.MaxConsensusVersion` is raised to 3 (`CONSENSUS_VERSION_3`), enabling
+the full consensus parameter commitment (`HashedParamsV2`) and segregated
+witnesses once the application activates version 3. `version.ABCISemVer` is
+raised to `1.6.0` so applications can distinguish this release in
+`RequestInfo.abci_version`; `P2PProtocol` (11) and `BlockProtocol` (14) remain
+unchanged. `P2PProtocol` stays 11 although Envelope tags 34–37 are new: no peer
+compares it, an earlier release drops the new messages, and a node sends none of
+them before `CONSENSUS_VERSION_3` activates.
+
+Operator rollout checklist:
+
+1. **Upgrade all nodes before activation.** Deploy this release to every
+   validator and full node before the application submits the activating
+   parameter update. Only releases that refuse a consensus version they do not
+   implement (this release onward) stop at an unsupported update. Earlier
+   releases, v2.0.0 included, accept the version-3 update without implementing
+   it and then disagree with upgraded nodes on `ConsensusHash`, so they stop
+   following the chain or, with enough voting power, halt it at activation.
+2. **ABCI transport limits.** Ensure both Tenderdash and the application
+   configure ABCI transport message limits large enough for
+   `max_bytes + max_witness_bytes` and the proposer's `ResponsePrepareProposal`
+   before activation.
+3. **Archive nodes and sidecar syncing.** New or late-joining nodes syncing
+   blocks older than peers' retention windows fetch historical sidecars from
+   archive nodes (ordinary nodes with `sidecar-pruning = false`, no block
+   pruning, synced from initial height; peers recognize them automatically by
+   `witness_base` in `StatusResponse` / `/status`). Ensure the network maintains
+   archive nodes with sufficient inbound capacity before activation. No trust
+   anchor is shipped or required for activation.
+4. **Storage and sidecar pruning.** `sidecar-pruning` is `false` by default, so
+   nodes retain every sidecar they receive unless configured otherwise. Enabling
+   `sidecar-pruning = true` allows deleting sidecars older than the effective
+   window (the wider of the consensus `witness_retention` window and the
+   node-local `sidecar-retention` setting, 0 by default). Sidecars of unapplied
+   blocks and blocks inside the retention window are never pruned, and block
+   pruning (`retain_height`) is also bounded by the retention window. Deleting a
+   sidecar does not alter its block, block hash, or proofs.
 
 ### Service lifecycle
 
