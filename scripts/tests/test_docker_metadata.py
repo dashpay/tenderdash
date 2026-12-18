@@ -239,6 +239,7 @@ class DockerMetadataTests(unittest.TestCase):
         return {
             "tag_name": self.tag,
             "draft": True,
+            "target_commitish": "dev",
             "prerelease": False,
             "id": 123,
             "updated_at": "2026-11-25T10:00:00Z",
@@ -276,6 +277,7 @@ class DockerMetadataTests(unittest.TestCase):
             [self.draft(), self.draft()],
             [self.draft(draft=False)],
             [self.draft(prerelease=True)],
+            [self.draft(target_commitish="release_2.0.0")],
             [self.draft()],
         ]:
             with (

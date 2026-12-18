@@ -149,11 +149,12 @@ For a new version, create the release tag explicitly at that reviewed merge SHA
 that tag using the authorized release workflow. If the tag already exists,
 compare its peeled commit to the reviewed SHA and reuse it only on an exact
 match; a mismatch stops the release. Never force-update or delete a release tag.
-Create a draft GitHub release with `gh release create TAG --verify-tag --draft
+Create a draft GitHub release with `gh release create TAG --target dev --verify-tag --draft
 --notes-file NOTES` (add `--prerelease` for `-dev.N`). Existing drafts must match
 the same tag/SHA; inspect and reuse rather than deleting/recreating them. Look
-drafts up by tag name: a draft's URL shows `untagged-…`, and its
-`targetCommitish` (the default branch) is irrelevant once the tag exists.
+drafts up by tag name. A draft's URL shows `untagged-…`. Check that its
+`targetCommitish` is `dev` for GitHub's release update permission check.
+The existing tag pins the reviewed commit independently.
 
 When signed binaries are required, run from a checkout with that exact tag:
 

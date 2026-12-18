@@ -121,6 +121,10 @@ def release_plan(tag, source):
     if len(matches) != 1 or matches[0]["draft"] is not True:
         raise ValueError(f"expected exactly one draft for {tag}")
     draft = matches[0]
+    # GitHub may require Workflows write access for other release targets.
+    # The existing tag independently pins the source commit.
+    if draft["target_commitish"] != "dev":
+        raise ValueError("the draft target must be dev")
     if draft["prerelease"] is not bool(suffix):
         raise ValueError("draft prerelease flag disagrees with tag")
 

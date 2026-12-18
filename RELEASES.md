@@ -112,11 +112,13 @@ required reviewers, GitHub starts the publish job automatically. Configure
 `repo:dashpay/tenderdash:environment:release`. Grant Actions write access to
 the GHCR package and retain run images through publication and retries.
 
-1. Create a draft for the existing reviewed tag. Mark prereleases explicitly
-   and attach the reviewed notes and any signed assets. Keep the release in
-   draft and dispatch the workflow from `dev` with that exact tag.
+1. Create a draft for the existing reviewed tag. Set the draft target to
+   `dev` for GitHub's permission check. The existing tag still determines the
+   build commit. Mark prereleases explicitly and attach the reviewed notes
+   and any signed assets. Dispatch from `dev` with that exact tag.
 
    ```sh
+   gh release create v2.0.0 --target dev --verify-tag --draft --notes-file NOTES
    gh workflow run docker.yml --ref dev -f tag=v2.0.0
    ```
 
