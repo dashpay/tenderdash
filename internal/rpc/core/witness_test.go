@@ -124,7 +124,6 @@ const (
 	noSidecar        witnessHeld = iota // the block has no witness commitment
 	validatedHeld                       // validated, sidecar held
 	omittedNotHeld                      // omitted, sidecar not held
-	omittedHeld                         // omitted, sidecar held
 	validatedDeleted                    // validated, sidecar deleted afterwards (pruned)
 	legacyCommitment                    // before activation: stored bytes carry a commitment the block passed to SaveBlock lacks
 )
@@ -169,8 +168,6 @@ func saveWitnessBlock(
 		require.NoError(t, bs.SaveBlockWithWitness(block, parts, seen, witnessParts, store.WitnessStatusValidated))
 	case omittedNotHeld:
 		require.NoError(t, bs.SaveBlockWithWitness(block, parts, seen, nil, store.WitnessStatusOmitted))
-	case omittedHeld:
-		require.NoError(t, bs.SaveBlockWithWitness(block, parts, seen, witnessParts, store.WitnessStatusOmitted))
 	default:
 		t.Fatalf("unsupported witnessHeld %d at height %d", held, height)
 	}
@@ -261,7 +258,7 @@ func (c *witnessChain) deleteSidecar(t *testing.T, height int64) {
 
 // standardWitnessChain: 1 before activation with a peer's commitment in the
 // stored bytes; 2 validated and held; 3 omitted and not held; 4 validated with
-// the sidecar pruned; 5 without a sidecar; 6 omitted and held.
+// the sidecar pruned; 5 without a sidecar; 6 validated and held.
 func standardWitnessChain(t *testing.T) *witnessChain {
 	t.Helper()
 	return newWitnessChain(t, []chainBlock{
@@ -270,7 +267,7 @@ func standardWitnessChain(t *testing.T) *witnessChain {
 		{version: consensusVersion3, held: omittedNotHeld},
 		{version: consensusVersion3, held: validatedDeleted},
 		{version: consensusVersion3, plain: []string{"plain-5"}},
-		{version: consensusVersion3, held: omittedHeld},
+		{version: consensusVersion3, held: validatedHeld},
 	})
 }
 
@@ -303,7 +300,6 @@ func TestTxWitness(t *testing.T) {
 		{name: "envelope omitted", tx: c.envelopes[3], wantNotHeld: true},
 		{name: "envelope with pruned sidecar", tx: c.envelopes[4], wantNotHeld: true},
 		{name: "plain after activation", tx: types.Tx("plain-5")},
-		{name: "envelope omitted and held", tx: c.envelopes[6], wantWitness: c.witnesses[6]},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -579,19 +575,21 @@ func TestBlockRoutesLegacyView(t *testing.T) {
 // force at the latest block.
 func TestStatusWitnessBases(t *testing.T) {
 	c := standardWitnessChain(t)
+	_, err := c.store.PruneSidecars(7)
+	require.NoError(t, err)
 	proxyApp := clientmocks.NewClient(t)
 	proxyApp.On("Info", mock.Anything, mock.Anything).Return(nil, errors.New("no app"))
 	c.env.ProxyApp = proxyApp
 
 	status, err := c.env.Status(t.Context())
 	require.NoError(t, err)
-	// Height 3 has a sidecar the node does not hold, height 6 one it did not
-	// validate; the sidecar pruned at height 4 is not recorded by this store.
-	assert.Equal(t, int64(4), status.SyncInfo.WitnessBase)
-	assert.Equal(t, int64(7), status.SyncInfo.ValidatedBase)
+	// Height 3 was omitted; pruning sidecars up to 7 marks height 6 not held
+	// without changing its validated status.
+	assert.Equal(t, int64(7), status.SyncInfo.WitnessBase)
+	assert.Equal(t, int64(4), status.SyncInfo.ValidatedBase)
 	keys := jsonKeys(t, status.SyncInfo)
-	assert.JSONEq(t, `"4"`, string(keys["witness_base"]))
-	assert.JSONEq(t, `"7"`, string(keys["validated_base"]))
+	assert.JSONEq(t, `"7"`, string(keys["witness_base"]))
+	assert.JSONEq(t, `"4"`, string(keys["validated_base"]))
 }
 
 // unconfirmed_txs and unconfirmed_tx return the witness of each transaction.

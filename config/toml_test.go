@@ -207,3 +207,95 @@ func TestGeneratedConfigSidecarPruning(t *testing.T) {
 	require.True(t, read.SidecarPruning)
 	require.EqualValues(t, 1234, read.SidecarRetention)
 }
+
+func TestGeneratedConfigWitnessTrustAnchor(t *testing.T) {
+	cfg := DefaultConfig()
+	_, _, ok, err := cfg.WitnessTrustAnchor.Parse()
+	require.NoError(t, err)
+	require.False(t, ok, "no trust anchor by default")
+
+	var buf bytes.Buffer
+	require.NoError(t, configTemplate.Execute(&buf, cfg))
+	rendered := buf.String()
+	require.Contains(t, rendered, "[witness-trust-anchor]")
+	require.Contains(t, rendered, "\nheight = 0\n")
+
+	cfg.WitnessTrustAnchor = &WitnessTrustAnchorConfig{
+		Height:     123,
+		Hash:       "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+		PartsTotal: 3,
+		PartsHash:  "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
+		StateID:    "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60",
+	}
+	buf.Reset()
+	require.NoError(t, configTemplate.Execute(&buf, cfg))
+	v := viper.New()
+	v.SetConfigType("toml")
+	require.NoError(t, v.ReadConfig(&buf))
+	read := DefaultConfig()
+	require.NoError(t, v.Unmarshal(read))
+	require.Equal(t, cfg.WitnessTrustAnchor, read.WitnessTrustAnchor)
+	require.NoError(t, read.ValidateBasic())
+}
+
+func TestWriteToTemplateWithNilWitnessTrustAnchor(t *testing.T) {
+	defaultPath := filepath.Join(t.TempDir(), "default.toml")
+	require.NoError(t, DefaultConfig().WriteToTemplate(defaultPath))
+	defaultBytes, err := os.ReadFile(defaultPath)
+	require.NoError(t, err)
+
+	cfg := DefaultConfig()
+	cfg.WitnessTrustAnchor = nil
+	require.NoError(t, cfg.ValidateBasic())
+
+	nilPath := filepath.Join(t.TempDir(), "nil-anchor.toml")
+	require.NoError(t, cfg.WriteToTemplate(nilPath))
+	require.Nil(t, cfg.WitnessTrustAnchor, "exporting must not mutate caller config")
+
+	nilBytes, err := os.ReadFile(nilPath)
+	require.NoError(t, err)
+	require.Equal(t, string(defaultBytes), string(nilBytes))
+
+	rootDir := t.TempDir()
+	EnsureRoot(rootDir)
+	require.NoError(t, WriteConfigFile(rootDir, cfg))
+	writtenBytes, err := os.ReadFile(filepath.Join(rootDir, defaultConfigFilePath))
+	require.NoError(t, err)
+	require.Equal(t, string(defaultBytes), string(writtenBytes))
+
+	v := viper.New()
+	v.SetConfigType("toml")
+	require.NoError(t, v.ReadConfig(bytes.NewReader(nilBytes)))
+	read := DefaultConfig()
+	require.NoError(t, v.Unmarshal(read))
+	require.NoError(t, read.ValidateBasic())
+	_, _, ok, err := read.WitnessTrustAnchor.Parse()
+	require.NoError(t, err)
+	require.False(t, ok)
+
+	configured := DefaultConfig()
+	configured.WitnessTrustAnchor = &WitnessTrustAnchorConfig{
+		Height:     456,
+		Hash:       "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
+		PartsTotal: 2,
+		PartsHash:  "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
+		StateID:    "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60",
+	}
+	configuredPath := filepath.Join(t.TempDir(), "configured.toml")
+	require.NoError(t, configured.WriteToTemplate(configuredPath))
+	configuredBytes, err := os.ReadFile(configuredPath)
+	require.NoError(t, err)
+
+	vConfigured := viper.New()
+	vConfigured.SetConfigType("toml")
+	require.NoError(t, vConfigured.ReadConfig(bytes.NewReader(configuredBytes)))
+	readConfigured := DefaultConfig()
+	require.NoError(t, vConfigured.Unmarshal(readConfigured))
+	require.Equal(t, configured.WitnessTrustAnchor, readConfigured.WitnessTrustAnchor)
+	require.NoError(t, readConfigured.ValidateBasic())
+	height, blockID, ok, err := readConfigured.WitnessTrustAnchor.Parse()
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.Equal(t, int64(456), height)
+	require.True(t, blockID.IsComplete())
+}
