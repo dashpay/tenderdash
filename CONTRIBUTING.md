@@ -66,7 +66,8 @@ make build
 ```
 
 Use the Go version declared in [go.mod](go.mod). Building also requires the native
-BLS toolchain: Git, C/C++ build tools, CMake and GMP development headers. Some
+BLS toolchain: Git, Python 3, a C compiler, LLVM (for `llvm-ar`), pkg-config,
+[rustup](https://rustup.rs) and [Bazelisk](https://github.com/bazelbuild/bazelisk). Some
 packages additionally require libpcap development headers. Follow the
 [installation guide](docs/introduction/install.md#from-source) and
 [Makefile](Makefile) for platform-specific setup; `make build` builds BLS before
@@ -82,8 +83,8 @@ Follow [STYLE_GUIDE.md](STYLE_GUIDE.md) for code, comments, tests and errors, an
 behavior, including relevant failures and edge cases. Review concurrency,
 resource cleanup and untrusted-input handling where the change affects them.
 
-Run checks appropriate to the affected area. The Make targets supply the native
-BLS include and linker settings; using them avoids an incomplete standalone Go
+Run checks appropriate to the affected area. The Make targets point pkg-config
+at the native BLS library; using them avoids an incomplete standalone Go
 command. These examples use `./types`; replace it with the affected package or
 space-separated package list:
 

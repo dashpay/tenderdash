@@ -42,8 +42,10 @@ and regenerate with `make proto-gen`.
 ## Building, Testing, and Linting
 
 ```bash
-# Build the BLS native library: inits the submodule, needs cmake, a C++
-# compiler and libgmp-dev. Once per checkout or worktree.
+# Build the BLS native library (dash-pkc, from the base-sdk submodule) into
+# third_party/dash-pkc: needs Python 3, bazelisk, rustup, a C compiler
+# and llvm-ar.
+# Once per checkout or worktree.
 make build-bls
 
 # Build (includes build-bls)
@@ -65,33 +67,30 @@ make format
 
 ### Running targeted tests
 
-Most packages link BLS through cgo. The Makefile passes the cgo flags only to
-its own targets, so a bare `go test`, `go vet` or `go build` fails with:
-
-```text
-blschia.cpp:17:10: fatal error: dashbls/bls.hpp: No such file or directory
-```
-
-Export the Makefile's flags once per shell, then run `go` directly:
+Most packages link BLS through cgo. The bindings
+(`github.com/dashpay/base-sdk/pkgs/pkc/ffi/go/pkgs/bls12`) find the library
+through pkg-config. The Makefile points `PKG_CONFIG_PATH` at the prefix
+`make build-bls` installs; for a bare `go test`, `go vet` or `go build`,
+export it once per shell:
 
 ```bash
-BLS_DIR="$(git rev-parse --show-toplevel)/third_party/bls-signatures"
 export CGO_ENABLED=1
-export CGO_CXXFLAGS="-I$BLS_DIR/build/depends/relic/include -I$BLS_DIR/src/depends/mimalloc/include -I$BLS_DIR/src/depends/relic/include -I$BLS_DIR/src/include"
-export CGO_LDFLAGS="-L$BLS_DIR/build/depends/mimalloc -L$BLS_DIR/build/depends/relic/lib -L$BLS_DIR/build/src -ldashbls -lrelic_s -lmimalloc-secure -lgmp"
+export PKG_CONFIG_PATH="$(git rev-parse --show-toplevel)/third_party/dash-pkc/lib/pkgconfig"
 
 go test -race -count=1 -run 'TestName' ./internal/p2p/
 ```
 
-- `third_party/bls-signatures/build/` exists only where `make build-bls` ran.
-  In a fresh clone or a new `git worktree`, run it there, or set `BLS_DIR` to
-  another checkout that already built the same BLS revision.
-- macOS: append `-L$(brew --prefix gmp)/lib` to `CGO_LDFLAGS` and
-  `-I$(brew --prefix gmp)/include` to `CGO_CXXFLAGS`, as the Makefile does.
-- CI (`.github/workflows/tests.yml`) builds BLS into the job's temp directory,
-  exports the cgo flags for it (`.github/actions/bls`) and runs
-  `go test -race -timeout=5m` over package groups (`make test-group-N
-  NUM_SPLIT=6`).
+- Without it, cgo fails with `Package dash-pkc was not found in the
+  pkg-config search path`.
+- `third_party/dash-pkc/` exists only where `make build-bls` ran. In a fresh
+  clone or a new `git worktree`, run it there, or point `PKG_CONFIG_PATH` at
+  another checkout's prefix built from the same base-sdk revision.
+- `go.mod` pins the bindings by a pseudo-version of base-sdk; the
+  `third_party/base-sdk` submodule must be at the same commit, which
+  `make build-bls` checks. Bump both together.
+- CI (`.github/workflows/tests.yml`) builds and caches the prefix through
+  `.github/actions/bls` and runs `go test -race -timeout=5m` over package
+  groups (`make test-group-N NUM_SPLIT=6`).
 - `cmd/abcidump` needs `libpcap-dev`.
 - `-count=1` bypasses the Go test cache when re-running unchanged tests.
 
@@ -134,7 +133,7 @@ go test -race -count=1 -run 'TestName' ./internal/p2p/
 ## Common Pitfalls
 
 - BLS native dependency must be built before Go binaries (`make build` handles
-  this); standalone `go` commands need the cgo flags from
+  this); standalone `go` commands need `PKG_CONFIG_PATH` from
   [Running targeted tests](#running-targeted-tests).
 - `*.pb.go` files are generated — never edit them by hand.
 - `gogoproto` extensions (e.g., `nullable`, `customtype`) can produce
