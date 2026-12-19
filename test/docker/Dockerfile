@@ -3,7 +3,14 @@ FROM golang:1.27.5
 # Grab deps (jq, hexdump, xxd, killall)
 RUN apt-get update && \
   apt-get install -y --no-install-recommends \
-  jq bsdmainutils vim-common psmisc netcat curl sudo cmake libgmp-dev
+  jq bsdmainutils vim-common psmisc netcat curl sudo llvm pkg-config python3 && \
+  curl -fsSL -o /usr/local/bin/bazel \
+    "https://github.com/bazelbuild/bazelisk/releases/download/v1.27.0/bazelisk-linux-$(dpkg --print-architecture)" && \
+  chmod +x /usr/local/bin/bazel && \
+  curl --proto '=https' --tlsv1.2 -sSf -o /tmp/rustup-init.sh https://sh.rustup.rs && \
+  sh /tmp/rustup-init.sh -y --profile minimal --default-toolchain none && \
+  rm /tmp/rustup-init.sh
+ENV PATH="/root/.cargo/bin:${PATH}"
 
 # Setup tendermint repo
 ENV REPO $GOPATH/src/github.com/dashevo/tenderdash
@@ -19,7 +26,7 @@ COPY . $REPO
 RUN make tools
 
 # install ABCI CLI
-RUN make install-bls install_abci
+RUN make build-bls install_abci
 
 # install Tendermint
 RUN make install
