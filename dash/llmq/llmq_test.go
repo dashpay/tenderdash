@@ -106,7 +106,7 @@ func TestLLMQ(t *testing.T) {
 	signID := mustHashFromString("0000000000000000000000000000000000000000000000000000000000000001")
 	msgHash := mustHashFromString("0000000000000000000000000000000000000000000000000000000000000002")
 	signHash := mustHashFromString("b6d8ee31bbd375dfd55d5fb4b02cfccc68709e64f4c5ffcd3895ceb46540311d")
-	require.Equal(t, signHash, bls.BuildSignHash(100, quorumHash, signID, msgHash))
+	require.Equal(t, signHash, BuildSignHash(100, quorumHash, signID, msgHash))
 	testCases := []struct {
 		llmqDataGetter    func() llmqTestCaseData
 		recoveryTestCases []recoveryTestCase
