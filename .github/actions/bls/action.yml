@@ -1,9 +1,9 @@
 ---
 name: BLS
 description: >-
-  Build the BLS library and point cgo at it. Assumes the caller did
-  actions/setup-go and actions/checkout. The library stays in the job's temp
-  directory rather than being installed system-wide.
+  Build the BLS library and point pkg-config at it. Assumes the caller did
+  actions/setup-go and actions/checkout. The library stays in the checkout
+  (third_party/dash-pkc) rather than being installed system-wide.
 inputs:
   arch:
     description: "Target architecture, one of: amd64 arm"
@@ -21,58 +21,53 @@ runs:
         go-version: "1.27.5"
         # The calling workflow already restores its Go cache.
         cache: false
+
     - uses: actions/checkout@v6
       with:
         submodules: true
+
     - name: Get BLS library revision
       id: bls-revision
       # ImageOS exists only on GitHub-hosted runners; elsewhere the key names
       # the distribution, and always the machine's architecture.
       run: |
-        revision=$(git -C third_party/bls-signatures/src rev-parse HEAD)
+        revision=$(git -C third_party/base-sdk rev-parse HEAD)
         os="${ImageOS:-$(. /etc/os-release && echo "${ID}${VERSION_ID}")}"
-        echo "cache_key=${{ runner.os }}-${os}-${{ runner.arch }}-${{ inputs.arch }}-bls-${revision}-${{ hashFiles('third_party/bls-signatures/build.sh', '.github/actions/bls/action.yml') }}" >> "$GITHUB_OUTPUT"
+        echo "cache_key=${{ runner.os }}-${os}-${{ runner.arch }}-${{ inputs.arch }}-dashpkc-${revision}-${{ hashFiles('third_party/build_crsdk.py', '.github/actions/bls/action.yml') }}" >> "${GITHUB_OUTPUT}"
       shell: bash
+
     - uses: actions/cache@v4
       id: bls-cache
       with:
-        path: ${{ runner.temp }}/bls-cache
+        path: third_party/dash-pkc
         key: ${{ steps.bls-revision.outputs.cache_key }}
-    - name: Install BLS build dependencies
-      # Only where missing: runner-prepare installs it on the self-hosted pool.
+
+    # base-sdk's Bazel takes every compiler from the environment: rustc (via rustup), a C compiler and llvm-ar.
+    # Packages only where missing: runner-prepare installs them on the self-hosted pool.
+    - name: Install BLS build tools
+      if: steps.bls-cache.outputs.cache-hit != 'true'
       run: |
-        if ! dpkg -s libgmp-dev > /dev/null 2>&1; then
-          sudo apt-get update -qq && sudo apt-get install -qq --yes libgmp-dev
+        if ! dpkg -s curl llvm pkg-config > /dev/null 2>&1; then
+          sudo apt-get update -qq && sudo apt-get install -qq --yes curl llvm pkg-config
+        fi
+        if ! command -v bazel >/dev/null && ! command -v bazelisk >/dev/null; then
+          arch="$(dpkg --print-architecture)"
+          sudo curl -fsSL -o /usr/local/bin/bazel \
+            "https://github.com/bazelbuild/bazelisk/releases/download/v1.27.0/bazelisk-linux-${arch}"
+          sudo chmod +x /usr/local/bin/bazel
+        fi
+        if ! command -v rustup >/dev/null; then
+          curl --proto '=https' --tlsv1.2 -sSf -o "${RUNNER_TEMP}/rustup-init.sh" https://sh.rustup.rs
+          sh "${RUNNER_TEMP}/rustup-init.sh" -y --profile minimal --default-toolchain none
+          echo "${HOME}/.cargo/bin" >> "${GITHUB_PATH}"
         fi
       shell: bash
+
+    # On a cache hit this only checks go.mod against the submodule: the restored prefix's stamp matches.
     - name: Build BLS library
-      run: make build-bls
-      if: steps.bls-cache.outputs.cache-hit != 'true'
+      run: PATH="${HOME}/.cargo/bin:${PATH}" make build-bls
       shell: bash
-    - name: Save BLS library
-      run: |
-        bls="$RUNNER_TEMP/bls-cache"
-        mkdir -p "$bls/include/bls-dash" "$bls/lib"
-        cp -r ./third_party/bls-signatures/build/depends/mimalloc/libmimalloc-secure.a "$bls/lib"
-        cp -r ./third_party/bls-signatures/build/depends/relic/lib/librelic_s.a "$bls/lib"
-        cp -r ./third_party/bls-signatures/build/src/libdashbls.a "$bls/lib"
-        cp -r ./third_party/bls-signatures/build/depends/relic/include/* "$bls/include"
-        cp -r ./third_party/bls-signatures/src/depends/mimalloc/include/* "$bls/include"
-        cp -r ./third_party/bls-signatures/src/depends/relic/include/* "$bls/include"
-        cp -r ./third_party/bls-signatures/src/include/* "$bls/include"
-      if: steps.bls-cache.outputs.cache-hit != 'true'
-      shell: bash
-    - uses: actions/cache@v4
-      with:
-        path: ${{ runner.temp }}/bls-cache
-        key: ${{ steps.bls-revision.outputs.cache_key }}
-      if: steps.bls-cache.outputs.cache-hit != 'true'
-    - name: Point cgo at the BLS library
-      # For every later step of the job.
-      run: |
-        bls="$RUNNER_TEMP/bls-cache"
-        {
-          echo "CGO_LDFLAGS=-L$bls/lib -ldashbls -lrelic_s -lmimalloc-secure -lgmp${CGO_LDFLAGS:+ $CGO_LDFLAGS}"
-          echo "CGO_CXXFLAGS=-I$bls/include${CGO_CXXFLAGS:+ $CGO_CXXFLAGS}"
-        } >> "$GITHUB_ENV"
+
+    - name: Point pkg-config at the BLS library
+      run: echo "PKG_CONFIG_PATH=${GITHUB_WORKSPACE}/third_party/dash-pkc/lib/pkgconfig" >> "${GITHUB_ENV}"
       shell: bash

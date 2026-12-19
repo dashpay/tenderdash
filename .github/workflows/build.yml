@@ -42,7 +42,8 @@ jobs:
           PATTERNS: |
             .github/workflows/build.yml
             .github/actions/bls/**
-            third_party/bls-signatures/**
+            third_party/base-sdk
+            third_party/build_crsdk.py
             **/**.go
             "!test/"
             go.mod
@@ -81,7 +82,8 @@ jobs:
           PATTERNS: |
             .github/workflows/build.yml
             .github/actions/bls/**
-            third_party/bls-signatures/**
+            third_party/base-sdk
+            third_party/build_crsdk.py
             **/**.go
             go.mod
             go.sum
@@ -114,7 +116,8 @@ jobs:
           PATTERNS: |
             .github/workflows/build.yml
             .github/actions/bls/**
-            third_party/bls-signatures/**
+            third_party/base-sdk
+            third_party/build_crsdk.py
             **/**.go
             go.mod
             go.sum
