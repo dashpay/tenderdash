@@ -289,7 +289,7 @@ require (
 	github.com/cosmos/gogoproto v1.7.2
 	github.com/creachadair/atomicfile v0.4.2
 	github.com/creachadair/tomledit v0.0.29
-	github.com/dashpay/bls-signatures/go-bindings v0.0.0-20251014172129-dd683653c6ea
+	github.com/dashpay/base-sdk/pkgs/pkc/ffi/go v0.0.0-20261219201830-917b0981f1dc
 	github.com/dashpay/dashd-go v0.26.1
 	github.com/fortytw2/leaktest v1.3.0
 	github.com/fxamacker/cbor/v2 v2.10.0

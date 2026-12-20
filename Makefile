@@ -27,32 +27,27 @@ GOGOPROTO_PATH = $(shell go list -m -f '{{.Dir}}' github.com/cosmos/gogoproto)
 MAKEFILE_PATH := $(abspath $(lastword $(MAKEFILE_LIST)))
 CURR_DIR := $(dir $(MAKEFILE_PATH))
 
-BLS_DIR="$(CURR_DIR)third_party/bls-signatures"
+# The BLS bindings find dash-pkc through pkg-config, in the prefix `make build-bls` installs.
+DASHPKC_PREFIX ?= $(CURR_DIR)third_party/dash-pkc
+export PKG_CONFIG_PATH := $(abspath $(DASHPKC_PREFIX))/lib/pkgconfig$(if $(PKG_CONFIG_PATH),:$(PKG_CONFIG_PATH))
 
-CGO_LDFLAGS ?= -L$(BLS_DIR)/build/depends/mimalloc \
--L$(BLS_DIR)/build/depends/relic/lib \
--L$(BLS_DIR)/build/src \
--ldashbls -lrelic_s -lmimalloc-secure -lgmp
+GO := CGO_ENABLED=$(CGO_ENABLED) go
 
-CGO_CXXFLAGS ?= -I$(BLS_DIR)/build/depends/relic/include \
--I$(BLS_DIR)/src/depends/mimalloc/include \
--I$(BLS_DIR)/src/depends/relic/include \
--I$(BLS_DIR)/src/include
-
-OS := $(shell uname)
-
-ifeq ($(OS),Darwin)  # macOS
-    GMP_PREFIX := $(shell brew --prefix gmp 2>/dev/null)
-    CGO_LDFLAGS += -L$(GMP_PREFIX)/lib
-    CGO_CXXFLAGS += -I$(GMP_PREFIX)/include
-endif
-
-GO := CGO_ENABLED=$(CGO_ENABLED) CGO_CXXFLAGS="$(CGO_CXXFLAGS)" CGO_LDFLAGS="$(CGO_LDFLAGS)" go
-
-# handle ARM builds
+# handle ARM builds: base-sdk builds 32-bit ARM as hard-float ARMv7 only, so BLS
+# is built for that platform with the same compiler that links Tenderdash.
 ifeq (arm,$(GOARCH))
-	export CC = arm-linux-gnueabi-gcc-10
-	export CXX = arm-linux-gnueabi-g++-10
+	export CC = arm-linux-gnueabihf-gcc
+	export CXX = arm-linux-gnueabihf-g++
+	export GOARM ?= 7
+  ifneq (7,$(GOARM))
+    $(error GOARCH=arm needs GOARM=7: base-sdk builds BLS for ARMv7 only)
+  endif
+	export CC_armv7_unknown_linux_gnueabihf = $(CC)
+	export RUST_TARGETS = armv7-unknown-linux-gnueabihf
+	BLS_FLAGS = --platforms=//bazel:linux_armv7_glibc
+	# Rust bundles compiler-rt's ARM division helpers into dash-pkc, which a
+	# static link also takes from libgcc.
+	export CGO_LDFLAGS += -Wl,--allow-multiple-definition
 endif
 
 # handle nostrip
@@ -74,26 +69,26 @@ endif
 LD_FLAGS += $(LDFLAGS)
 
 all: build
-build: build-bls build-binary
+# build-binary runs after build-bls replaces the library, even under -j.
+build: build-bls
+	@$(MAKE) build-binary
 .PHONY: build
 
-install: install-bls
+install: build-bls
 
 .PHONY: all
 
 include test/Makefile
 
 ###############################################################################
-###                      Build/Install BLS library                          ###
+###                           Build BLS library                             ###
 ###############################################################################
 
+# base-sdk reads CC and CXX for the build machine's own tools; a cross target
+# gets its compiler from CC_<triple> instead.
 build-bls:
-	@third_party/bls-signatures/build.sh
+	@env -u CC -u CXX third_party/build_crsdk.py //pkgs/pkc/ffi/c:dashpkc "$(DASHPKC_PREFIX)" $(BLS_FLAGS)
 .PHONY: build-bls
-
-install-bls: build-bls
-	@third_party/bls-signatures/install.sh
-.PHONY: install-bls
 
 ###############################################################################
 ###                                Build Tendermint                        ###

@@ -9,7 +9,7 @@ import (
 	"math/rand"
 	"sort"
 
-	bls "github.com/dashpay/bls-signatures/go-bindings"
+	bls "github.com/dashpay/base-sdk/pkgs/pkc/ffi/go/pkgs/bls12"
 	"github.com/dashpay/dashd-go/btcjson"
 
 	"github.com/dashpay/tenderdash/crypto"
