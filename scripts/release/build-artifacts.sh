@@ -35,7 +35,7 @@ git -C "$scratch/source" fetch --quiet --no-tags "$repo" "refs/tags/$tag:refs/ta
 	exit 1
 }
 git -C "$scratch/source" checkout --quiet --detach "$reviewed_sha"
-git -C "$scratch/source" submodule update --init --recursive
+git -C "$scratch/source" submodule update --init
 notice_files=(LICENSE)
 for notice in NOTICE libs/db/LICENSE libs/db/NOTICE libs/db/README.md; do
 	[[ ! -f $scratch/source/$notice ]] || notice_files+=("$notice")
