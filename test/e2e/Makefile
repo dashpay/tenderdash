@@ -4,18 +4,12 @@ all: docker generator runner tests
 
 CGO_ENABLED ?= 1
 
-BLS_DIR="$(ROOT_PATH)/third_party/bls-signatures"
-CGO_LDFLAGS ?= -L$(BLS_DIR)/build/depends/mimalloc \
--L$(BLS_DIR)/build/depends/relic/lib \
--L$(BLS_DIR)/build/src \
--ldashbls -lrelic_s -lmimalloc-secure -lgmp
+# The BLS bindings find dash-pkc through pkg-config; run `make build-bls` in
+# the repository root first.
+DASHPKC_PREFIX ?= $(ROOT_PATH)/third_party/dash-pkc
+export PKG_CONFIG_PATH := $(abspath $(DASHPKC_PREFIX))/lib/pkgconfig$(if $(PKG_CONFIG_PATH),:$(PKG_CONFIG_PATH))
 
-CGO_CXXFLAGS ?= -I$(BLS_DIR)/build/depends/relic/include \
--I$(BLS_DIR)/src/depends/mimalloc/include \
--I$(BLS_DIR)/src/depends/relic/include \
--I$(BLS_DIR)/src/include
-
-GO := CGO_ENABLED=$(CGO_ENABLED) CGO_CXXFLAGS="$(CGO_CXXFLAGS)" CGO_LDFLAGS="$(CGO_LDFLAGS)" go
+GO := CGO_ENABLED=$(CGO_ENABLED) go
 
 docker:
 	docker buildx build \
