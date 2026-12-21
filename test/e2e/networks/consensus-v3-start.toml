@@ -11,7 +11,7 @@ initial_consensus_version = 3
 max_witness_bytes = 1048576
 witness_retention = 5
 witness_mode = "allow"
-queue_type = "simple-priority"
+queue_type = "priority"
 abci_protocol = "builtin"
 
 [validators]
