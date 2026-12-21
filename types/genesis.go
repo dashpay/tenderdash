@@ -84,6 +84,11 @@ type GenesisDoc struct {
 	ThresholdPublicKey           crypto.PubKey          `json:"validator_quorum_threshold_public_key"`
 	QuorumType                   btcjson.LLMQType       `json:"validator_quorum_type"`
 	QuorumHash                   crypto.QuorumHash      `json:"validator_quorum_hash"`
+
+	// zeroSynchronyStated and zeroTimeoutStated record that the decoded JSON
+	// states consensus_params.synchrony or consensus_params.timeout with every
+	// field zero, which ValidateAndComplete cannot tell from an omitted group.
+	zeroSynchronyStated, zeroTimeoutStated bool
 }
 
 type genesisDocJSON struct {
@@ -161,6 +166,38 @@ func (genDoc *GenesisDoc) UnmarshalJSON(data []byte) error {
 	genDoc.InitialProposalCoreChainLock = g.InitialProposalCoreChainLock
 	genDoc.QuorumType = g.QuorumType
 	genDoc.QuorumHash = g.QuorumHash
+
+	// Presence is decoded from the same document with the same field types
+	// (pointer root, non-pointer groups), so duplicate and differently cased
+	// keys and null values resolve as they did for g: a group decoded as all
+	// zero may have been omitted or stated, and only an omitted one takes
+	// defaults.
+	var stated struct {
+		ConsensusParams *struct {
+			Synchrony statedGroup `json:"synchrony"`
+			Timeout   statedGroup `json:"timeout"`
+		} `json:"consensus_params"`
+	}
+	if err := json.Unmarshal(data, &stated); err != nil {
+		return err
+	}
+	genDoc.zeroSynchronyStated, genDoc.zeroTimeoutStated = false, false
+	if cp, sp := g.ConsensusParams, stated.ConsensusParams; cp != nil && sp != nil {
+		genDoc.zeroSynchronyStated = bool(sp.Synchrony) && cp.Synchrony == (SynchronyParams{})
+		genDoc.zeroTimeoutStated = bool(sp.Timeout) && cp.Timeout == (TimeoutParams{})
+	}
+	return nil
+}
+
+// statedGroup records whether any occurrence of a non-pointer group field in
+// the JSON is not null. Like the struct decoding it mirrors, a later null
+// leaves an earlier occurrence in place, so it never clears the mark.
+type statedGroup bool
+
+func (s *statedGroup) UnmarshalJSON(data []byte) error {
+	if string(data) != "null" {
+		*s = true
+	}
 	return nil
 }
 
@@ -212,12 +249,24 @@ func (genDoc *GenesisDoc) ValidateAndComplete() error {
 	if genDoc.ConsensusParams == nil {
 		genDoc.ConsensusParams = DefaultConsensusParams()
 	}
-	genDoc.ConsensusParams.Complete()
+	cp := genDoc.ConsensusParams
+	// From consensus version 3, Complete fills in defaults only for a synchrony
+	// or timeout group the genesis JSON omits; one it states with every field
+	// zero is rejected.
+	if cp.Version.ConsensusVersion >= int32(tmproto.VersionParams_CONSENSUS_VERSION_3) {
+		const zeroGroupErr = "a genesis at consensus version %d must not state consensus_params.%s with every field zero"
+		if genDoc.zeroSynchronyStated && cp.Synchrony == (SynchronyParams{}) {
+			return fmt.Errorf(zeroGroupErr, cp.Version.ConsensusVersion, "synchrony")
+		}
+		if genDoc.zeroTimeoutStated && cp.Timeout == (TimeoutParams{}) {
+			return fmt.Errorf(zeroGroupErr, cp.Version.ConsensusVersion, "timeout")
+		}
+	}
+	cp.Complete()
 
 	// A genesis at consensus version 3 or later names the liveness pair and the
 	// voting threshold explicitly, so InitChain carries every duration and
 	// threshold setting.
-	cp := genDoc.ConsensusParams
 	if cp.Version.ConsensusVersion >= int32(tmproto.VersionParams_CONSENSUS_VERSION_3) &&
 		(cp.Timeout.ProposerHeartbeat == 0 || cp.Timeout.ProposerSilence == 0) {
 		return fmt.Errorf("a genesis at consensus version %d must set proposer_heartbeat and proposer_silence",

@@ -645,3 +645,136 @@ func TestGenesisDocCompleteVersion3(t *testing.T) {
 		})
 	}
 }
+
+// From consensus version 3, a synchrony or timeout group that the genesis JSON
+// states with every field zero is rejected, while an omitted one still takes
+// defaults. Below version 3 both take defaults.
+func TestGenesisDocStatedZeroGroupsFromVersion3(t *testing.T) {
+	const (
+		synchrony = `{"precision": "1", "message_delay": "10"}`
+		timeout   = `{"propose": "3000000000", "propose_delta": "500000000", "vote": "1000000000", "vote_delta": "500000000",
+			"proposer_heartbeat": "1000000000", "proposer_silence": "5000000000"}`
+	)
+	// The zero groups are what MarshalJSON writes for them, so they decode
+	// without a duration error and reach validation.
+	zeroJSON := func(v any) string {
+		bz, err := json.Marshal(v)
+		require.NoError(t, err)
+		return string(bz)
+	}
+	zeroSynchrony, zeroTimeout := zeroJSON(SynchronyParams{}), zeroJSON(TimeoutParams{})
+	require.Contains(t, zeroSynchrony, `"precision":"0"`)
+	require.Contains(t, zeroTimeout, `"proposer_silence":"0"`)
+
+	genesis := func(version, synchrony, timeout string) []byte {
+		groups, extra := "", ""
+		if synchrony != "" {
+			groups += `"synchrony": ` + synchrony + `,`
+		}
+		if timeout != "" {
+			groups += `"timeout": ` + timeout + `,`
+		}
+		threshold := ""
+		if version == "3" {
+			threshold = `, "threshold": 0`
+			extra = `, "max_witness_bytes": "1048576", "witness_retention": "100"`
+		}
+		return []byte(`{
+			"chain_id": "test-chain-stated-zero-groups",
+			"validator_quorum_type": 100,
+			"consensus_params": {
+				"version": {"consensus": "` + version + `"},` + groups + `
+				"validator": {"pub_key_types":["bls12381"]` + threshold + `},
+				"block": {"max_bytes": "100"` + extra + `},
+				"evidence": {"max_age_num_blocks": "100", "max_age_duration": "10"}
+			}
+		}`)
+	}
+	const (
+		synchronyErr = "must not state consensus_params.synchrony with every field zero"
+		timeoutErr   = "must not state consensus_params.timeout with every field zero"
+	)
+	for _, tc := range []struct {
+		name, version, synchrony, timeout, err string
+		defaultSynchrony, defaultTimeout       bool
+	}{
+		{"v3 every group", "3", synchrony, timeout, "", false, false},
+		{"v3 synchrony omitted", "3", "", timeout, "", true, false},
+		{"v3 synchrony null", "3", "null", timeout, "", true, false},
+		{"v3 synchrony empty", "3", "{}", timeout, synchronyErr, false, false},
+		{"v3 synchrony zero", "3", zeroSynchrony, timeout, synchronyErr, false, false},
+		{"v3 synchrony partial", "3", `{"precision": "1"}`, timeout, "synchrony.MessageDelay", false, false},
+		{"v3 timeout omitted", "3", synchrony, "", "proposer_heartbeat and proposer_silence", false, false},
+		{"v3 timeout empty", "3", synchrony, "{}", timeoutErr, false, false},
+		{"v3 timeout zero", "3", synchrony, zeroTimeout, timeoutErr, false, false},
+		{"v3 both zero", "3", zeroSynchrony, zeroTimeout, synchronyErr, false, false},
+		// A later null leaves the decoded group in place, so it stays stated.
+		{"v3 synchrony empty then null", "3", `{}, "synchrony": null`, timeout, synchronyErr, false, false},
+		{"v3 synchrony empty then cased null", "3", `{}, "Synchrony": null`, timeout, synchronyErr, false, false},
+		{"v3 synchrony null then empty", "3", `null, "synchrony": {}`, timeout, synchronyErr, false, false},
+		{"v3 synchrony empty then set", "3", `{}, "synchrony": ` + synchrony, timeout, "", false, false},
+		{"v3 timeout empty then null", "3", synchrony, `{}, "timeout": null`, timeoutErr, false, false},
+		{"v3 timeout empty then cased null", "3", synchrony, `{}, "TIMEOUT": null`, timeoutErr, false, false},
+		{"v2 both empty then null", "2", `{}, "synchrony": null`, `{}, "Timeout": null`, "", true, true},
+		{"v2 both omitted", "2", "", "", "", true, true},
+		{"v2 both empty", "2", "{}", "{}", "", true, true},
+		{"v2 both zero", "2", zeroSynchrony, zeroTimeout, "", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var genDoc GenesisDoc
+			require.NoError(t, json.Unmarshal(genesis(tc.version, tc.synchrony, tc.timeout), &genDoc))
+			err := genDoc.ValidateAndComplete()
+			if tc.err != "" {
+				assert.ErrorContains(t, err, tc.err)
+				return
+			}
+			require.NoError(t, err)
+			cp := genDoc.ConsensusParams
+			if tc.defaultSynchrony {
+				assert.Equal(t, DefaultSynchronyParams(), cp.Synchrony)
+			}
+			if tc.defaultTimeout {
+				assert.Equal(t, DefaultTimeoutParams(), cp.Timeout)
+			}
+		})
+	}
+}
+
+// A null consensus_params discards the groups stated before it, as it does
+// for the decoded params; a later object without a null merges into them.
+func TestGenesisDocStatedZeroGroupsRepeatedConsensusParams(t *testing.T) {
+	const (
+		zeroGroups = `"synchrony": {}, "timeout": {}`
+		params     = `{
+			"version": {"consensus": "3"},
+			"timeout": {"propose": "3000000000", "propose_delta": "500000000", "vote": "1000000000",
+				"vote_delta": "500000000", "proposer_heartbeat": "1000000000", "proposer_silence": "5000000000"},
+			"validator": {"pub_key_types":["bls12381"], "threshold": 0},
+			"block": {"max_bytes": "100", "max_witness_bytes": "1048576", "witness_retention": "100"},
+			"evidence": {"max_age_num_blocks": "100", "max_age_duration": "10"}
+		}`
+	)
+	for _, tc := range []struct {
+		name, consensusParams, err string
+	}{
+		{"null resets", `{` + zeroGroups + `}, "consensus_params": null, "consensus_params": ` + params, ""},
+		{"object merges", `{"synchrony": {}}, "consensus_params": ` + params,
+			"must not state consensus_params.synchrony with every field zero"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var genDoc GenesisDoc
+			require.NoError(t, json.Unmarshal([]byte(`{
+				"chain_id": "test-chain-repeated-consensus-params",
+				"validator_quorum_type": 100,
+				"consensus_params": `+tc.consensusParams+`
+			}`), &genDoc))
+			err := genDoc.ValidateAndComplete()
+			if tc.err != "" {
+				assert.ErrorContains(t, err, tc.err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, DefaultSynchronyParams(), genDoc.ConsensusParams.Synchrony)
+		})
+	}
+}
