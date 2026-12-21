@@ -1161,10 +1161,12 @@ func (cfg *StateSyncConfig) ValidateBasic() error {
 //-----------------------------------------------------------------------------
 // WitnessTrustAnchorConfig
 
-// WitnessTrustAnchorConfig identifies a block whose witnesses, and those of its
-// proven ancestors, block sync may omit. All fields are empty/zero by default
-// (no anchor). While the anchor height is above the synced height, block sync
-// does not hand over to consensus. The section and key names are working names.
+// WitnessTrustAnchorConfig identifies a block the operator trusts: block sync
+// omits the witnesses of the blocks up to and including it, and the node stops
+// if the block committed at that height has another header hash. All fields are
+// empty/zero by default (no anchor). Until the anchor block is applied, block
+// sync does not hand over to consensus. The section and key names are working
+// names.
 type WitnessTrustAnchorConfig struct {
 	Height int64  `mapstructure:"height"`
 	Hash   string `mapstructure:"hash"`

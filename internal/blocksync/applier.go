@@ -47,9 +47,8 @@ type (
 		processedState *sm.CurrentRoundState
 		// processedBlockID is the complete block ID of processedState's block.
 		processedBlockID types.BlockID
-		// anchor identifies the blocks whose witnesses may be omitted.
-		// It is nil without a witness trust anchor.
-		anchor *anchorChain
+		// anchor is the witness trust anchor, nil without one.
+		anchor *TrustAnchor
 	}
 )
 
@@ -134,9 +133,10 @@ func (e *blockApplier) observeWait() {
 //
 // Under CONSENSUS_VERSION_3 a block with a witness commitment is processed with
 // sidecar, after the block and its commit are verified; errSidecarNeeded asks
-// for it, and errWrongSidecar refuses one that is not the committed one. A block
-// the trust anchor establishes is processed with its witnesses omitted instead. Below
-// it the commitment is skipped, as earlier releases skip it.
+// for it, and errWrongSidecar refuses one that is not the committed one. Up to the
+// witness trust anchor its witnesses are omitted instead, and apply panics when the
+// block committed at the anchor's height is another one. Below that version the
+// commitment is skipped, as earlier releases skip it.
 func (e *blockApplier) apply(
 	ctx context.Context,
 	block *types.Block,
@@ -171,14 +171,9 @@ func (e *blockApplier) apply(
 		return err
 	}
 	verifyTime := time.Since(start)
-	// The anchor covers the header hash. Only consider omission after
-	// verifying the current quorum's commit for the full ID and the block.
-	omit, err := e.anchor.omits(block, blockID)
-	if err != nil {
-		return err
-	}
-	witnesses := sm.BlockWitnesses{Omitted: omit}
-	if !omit {
+	e.anchor.mustMatch(block.Height, blockID.Hash)
+	witnesses := sm.BlockWitnesses{Omitted: block.WitnessPartSetHeader != nil && e.anchor.covers(block.Height)}
+	if !witnesses.Omitted {
 		if witnesses, err = blockWitnesses(block, sidecar, params.Block.MaxWitnessBytes); err != nil {
 			return err
 		}
@@ -239,31 +234,6 @@ func (e *blockApplier) apply(
 	// ByteSize is the length of the bytes the part set was cut from, so the
 	// metric costs nothing extra here
 	e.metrics.RecordConsMetrics(block, blockParts.ByteSize())
-	return nil
-}
-
-// setAnchor sets the trust anchor whose blocks are processed with their
-// witnesses omitted.
-func (e *blockApplier) setAnchor(anchor *anchorChain) {
-	e.mtx.Lock()
-	defer e.mtx.Unlock()
-	e.anchor = anchor
-}
-
-// establishAnchor enables omission from low through the anchor height unless
-// the walk's ancestor IDs disagree with the last block applied meanwhile.
-func (e *blockApplier) establishAnchor(anchor *anchorChain, low int64, ids []anchoredID) error {
-	e.mtx.Lock()
-	defer e.mtx.Unlock()
-	last := e.state.LastBlockHeight
-	switch {
-	case last >= anchor.anchor.Height:
-		return errAnchorPassed
-	case last >= low && !ids[last-low].blockID().Equals(e.state.LastBlockID):
-		return fmt.Errorf("%w: block %d applied meanwhile is %v, the anchor establishes %v",
-			errAnchorNotConnected, last, e.state.LastBlockID, ids[last-low].blockID())
-	}
-	anchor.establish(low, ids)
 	return nil
 }
 

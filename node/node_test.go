@@ -1782,16 +1782,16 @@ func TestNodeRejectsWitnessTrustAnchorBelowInitialHeight(t *testing.T) {
 // one stops the node from being built.
 func TestWitnessTrustAnchorOptions(t *testing.T) {
 	cfg := config.TestConfig()
-	opts, err := witnessTrustAnchorOptions(cfg.WitnessTrustAnchor, 10, nil)
+	opts, err := witnessTrustAnchorOptions(cfg.WitnessTrustAnchor, 10)
 	require.NoError(t, err)
 	require.Empty(t, opts)
 
 	cfg.WitnessTrustAnchor = testWitnessTrustAnchor()
-	opts, err = witnessTrustAnchorOptions(cfg.WitnessTrustAnchor, 10, nil)
+	opts, err = witnessTrustAnchorOptions(cfg.WitnessTrustAnchor, 10)
 	require.NoError(t, err)
 	require.Len(t, opts, 1)
 
 	cfg.WitnessTrustAnchor.Hash = ""
-	_, err = witnessTrustAnchorOptions(cfg.WitnessTrustAnchor, 10, nil)
+	_, err = witnessTrustAnchorOptions(cfg.WitnessTrustAnchor, 10)
 	require.ErrorContains(t, err, "witness-trust-anchor")
 }

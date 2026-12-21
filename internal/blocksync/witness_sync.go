@@ -139,8 +139,8 @@ func (s *Synchronizer) clearSidecarNeeded(resp BlockResponse) {
 // others are allowed while a reservation of the largest sidecar in force fits in
 // maxPendingApplyBytes beside the backlog, unless a request before their block
 // was verified brought no sidecar. Below it, only a block the applier verified
-// at an activated height asks for its sidecar. Heights whose witnesses the
-// trust anchor omits are skipped.
+// at an activated height asks for its sidecar. Heights up to the witness trust
+// anchor are skipped: their witnesses are omitted.
 func (s *Synchronizer) witnessHeights() []int64 {
 	s.mtx.RLock()
 	defer s.mtx.RUnlock()
@@ -182,8 +182,7 @@ func (s *Synchronizer) reservationLocked() int {
 // right now. The caller holds mtx.
 func (s *Synchronizer) canRequestWitnessLocked(height int64) bool {
 	resp, ok := s.pendingToApply[height]
-	if !ok || resp.WitnessHeader == nil || (resp.prefetchRefused && !resp.sidecarNeeded) ||
-		s.anchor.covers(height) {
+	if !ok || resp.WitnessHeader == nil || (resp.prefetchRefused && !resp.sidecarNeeded) {
 		return false
 	}
 	if _, inFlight := s.witnessInFlight[height]; inFlight {

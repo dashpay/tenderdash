@@ -197,10 +197,8 @@ type (
 		// archiveWarned holds the witness base last reported for a listed peer
 		// whose witness base is not initialHeight. Guarded by mtx.
 		archiveWarned map[types.NodeID]int64
-		// anchor is the witness trust anchor, nil without one, and lightBlocks
-		// where its headers are fetched.
-		anchor      *anchorChain
-		lightBlocks LightBlockFetcher
+		// anchor is the witness trust anchor, nil without one.
+		anchor *TrustAnchor
 
 		ctx context.Context
 	}
@@ -261,7 +259,7 @@ func NewSynchronizer(start int64, client client.BlockClient, blockExec *blockApp
 		opt(bp)
 	}
 	if bp.anchor != nil && blockExec != nil {
-		blockExec.setAnchor(bp.anchor)
+		blockExec.anchor = bp.anchor
 	}
 	bp.peerStore.clock = bp.clock
 	bp.BaseService = *service.NewBaseService(logger, "Synchronizer", bp)
@@ -303,7 +301,7 @@ func (s *Synchronizer) OnStart(ctx context.Context) error {
 		s.precision = state.ConsensusParams.Synchrony.SynchronyParamsOrDefaults().Precision
 		s.initialHeight.Store(state.InitialHeight)
 		s.setWitnessParams(state.ConsensusParams)
-		s.startAnchor(ctx, state)
+		s.startAnchor(state)
 	}
 	s.ctx = ctx
 	applicationCtx, ok := ctx.Value(applicationContextKey{}).(context.Context)
@@ -323,16 +321,8 @@ func (s *Synchronizer) OnStart(ctx context.Context) error {
 	return nil
 }
 
-var _ service.Finalizer = (*Synchronizer)(nil)
-
 func (s *Synchronizer) OnStop() {
 	s.workerPool.Stop(context.Background())
-}
-
-// OnDrain releases established trust-anchor IDs after OnStop and all managed
-// workers have exited.
-func (s *Synchronizer) OnDrain() {
-	s.anchor.release()
 }
 
 func (s *Synchronizer) produceJob(ctx context.Context) error {
@@ -389,9 +379,6 @@ func (s *Synchronizer) consumeJobResult(ctx, applyCtx context.Context) error {
 		if !apply {
 			return nil
 		}
-		return s.applyPending(ctx, applyCtx)
-	}
-	if _, ok := res.Value.(applyWake); ok {
 		return s.applyPending(ctx, applyCtx)
 	}
 	if res.Err != nil {
@@ -620,7 +607,7 @@ func (s *Synchronizer) WaitForSync(ctx context.Context) (caughtUp bool, targetHe
 	tipAge := atTipSince.Sub(s.stallSnapshot().lastBlockTime)
 	// nearTarget is the highest claim seen within maxCatchupGap of the node.
 	var nearTarget int64
-	heldBelowAnchor := false
+	var heldReported time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -641,19 +628,16 @@ func (s *Synchronizer) WaitForSync(ctx context.Context) (caughtUp bool, targetHe
 			if age := now.Sub(st.lastBlockTime); !recent || tipAge-age > tipGain {
 				atTipSince, tipAge = now, age
 			}
-			if s.anchor.holdsHandover(st.height) {
-				if !heldBelowAnchor {
-					heldBelowAnchor = true
-					s.logger.Info("block sync does not hand over to consensus below the witness trust anchor height",
-						"height", st.height,
-						"anchor_height", s.anchor.anchor.Height)
+			if s.anchor.covers(st.height) {
+				if now.Sub(heldReported) >= anchorReportInterval {
+					heldReported = now
+					s.reportHeldHandover(st)
 				}
 				continue
 			}
 			// Rotation can leave only lagging peers. Hand a missing sidecar
 			// over to consensus only when the last applied block is recent.
 			if st.hasPeers && st.height >= st.maxPeerHeight && (!st.awaitingSidecar || recent) {
-				s.checkHeldAnchorOnHandover(ctx)
 				return true, target
 			}
 			// Only far back in the chain's history does the distance to what peers
@@ -677,7 +661,6 @@ func (s *Synchronizer) WaitForSync(ctx context.Context) (caughtUp bool, targetHe
 					"max_peer_height", st.maxPeerHeight,
 					"last_block_time", st.lastBlockTime,
 				)
-				s.checkHeldAnchorOnHandover(ctx)
 				return false, target
 			case stopNothingToFetch:
 				if st.maxPeerHeight > st.height {
@@ -691,7 +674,6 @@ func (s *Synchronizer) WaitForSync(ctx context.Context) (caughtUp bool, targetHe
 						"stalled_for", st.stalledFor,
 					)
 				}
-				s.checkHeldAnchorOnHandover(ctx)
 				return false, target
 			case stopStalledTooLong:
 				s.logger.Error(
@@ -702,7 +684,6 @@ func (s *Synchronizer) WaitForSync(ctx context.Context) (caughtUp bool, targetHe
 					"last_block_time", st.lastBlockTime,
 					"stalled_for", st.stalledFor,
 				)
-				s.checkHeldAnchorOnHandover(ctx)
 				return false, target
 			}
 			if st.stalledFor > syncTimeout {
@@ -790,7 +771,7 @@ func (s *Synchronizer) stallSnapshot() stallState {
 	}
 	if resp, ok := s.pendingToApply[s.height]; ok && resp.sidecarNeeded {
 		_, held := s.pendingWitness[s.height]
-		st.awaitingSidecar = !held && !s.anchor.covers(s.height)
+		st.awaitingSidecar = !held
 	}
 	hasHeight := heightBetweenPeerHeightRange(s.height)
 	for _, peer := range peers {
@@ -965,21 +946,19 @@ func (s *Synchronizer) applyBlock(ctx context.Context) (BlockResponse, error) {
 		}
 		state := s.applier.State()
 		s.advance(state.LastBlockTime, state.ConsensusParams.Synchrony.SynchronyParamsOrDefaults().Precision)
-		s.anchor.releaseThrough(state.LastBlockHeight)
 		s.setWitnessParams(state.ConsensusParams)
 		s.updateMonitor()
 	}
 }
 
 // getPendingResponse returns the block to apply and its sidecar, if held. A
-// block that waits for its sidecar, verified already, is not returned unless the
-// trust anchor omits its witnesses.
+// block that waits for its sidecar is not returned: it was verified already.
 func (s *Synchronizer) getPendingResponse() (BlockResponse, WitnessResponse, bool) {
 	s.mtx.RLock()
 	defer s.mtx.RUnlock()
 	resp, ok := s.pendingToApply[s.height]
 	witness, held := s.pendingWitness[s.height]
-	if resp.sidecarNeeded && !held && !s.anchor.covers(s.height) {
+	if resp.sidecarNeeded && !held {
 		return BlockResponse{}, WitnessResponse{}, false
 	}
 	return resp, witness, ok

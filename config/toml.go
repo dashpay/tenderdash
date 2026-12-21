@@ -699,11 +699,13 @@ namespace = "{{ .Instrumentation.Namespace }}"
 [witness-trust-anchor]
 
 # Optional height and 32-byte header hash (hex) of a trusted block.
-# Block sync may omit witnesses for this block and its proven ancestors.
+# Block sync omits the witnesses of the blocks up to and including this height.
+# The node stops, and has to be wiped and resynced, if the block committed at
+# this height has another header hash.
 # Leave both fields unset (the default) to validate every witness.
-# Releases ship no anchor. While the anchor height is above the synced height,
-# block sync does not hand over to consensus. Working name: the section and keys
-# may change before release.
+# Releases ship no anchor. Until the anchor block is applied, block sync does not
+# hand over to consensus. Working name: the section and keys may change before
+# release.
 {{- with or .WitnessTrustAnchor DefaultWitnessTrustAnchor }}
 height = {{ .Height }}
 hash = "{{ .Hash }}"

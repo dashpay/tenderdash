@@ -336,11 +336,10 @@ func witnessArchivePeerIDs(cfg *config.P2PConfig) ([]types.NodeID, error) {
 }
 
 // witnessTrustAnchorOptions returns the block sync options of the configured
-// witness trust anchor, whose headers lightBlocks fetches; none without one.
+// witness trust anchor; none without one.
 func witnessTrustAnchorOptions(
 	cfg *config.WitnessTrustAnchorConfig,
 	initialHeight int64,
-	lightBlocks blocksync.LightBlockFetcher,
 ) ([]blocksync.OptionFunc, error) {
 	height, hash, ok, err := cfg.Parse()
 	switch {
@@ -353,7 +352,7 @@ func witnessTrustAnchorOptions(
 			"correct or remove the anchor", height, initialHeight)
 	}
 	return []blocksync.OptionFunc{
-		blocksync.WithTrustAnchor(blocksync.TrustAnchor{Height: height, Hash: hash}, lightBlocks),
+		blocksync.WithTrustAnchor(blocksync.TrustAnchor{Height: height, Hash: hash}),
 	}, nil
 }
 

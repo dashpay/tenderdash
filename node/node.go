@@ -181,13 +181,7 @@ func makeNode(
 		return nil, combineCloseError(err, makeCloser(closers))
 	}
 
-	// Block sync fetches the anchor's headers on the light block channel, which
-	// the state sync reactor owns.
-	var ssReactor *statesync.Reactor
-	anchorOpts, err := witnessTrustAnchorOptions(cfg.WitnessTrustAnchor, state.InitialHeight,
-		blocksync.LightBlockFunc(func(ctx context.Context, height int64, peer types.NodeID) (*types.LightBlock, error) {
-			return ssReactor.LightBlock(ctx, height, peer)
-		}))
+	anchorOpts, err := witnessTrustAnchorOptions(cfg.WitnessTrustAnchor, state.InitialHeight)
 	if err != nil {
 		return nil, combineCloseError(err, makeCloser(closers))
 	}
@@ -445,7 +439,7 @@ func makeNode(
 	// FIXME The way we do phased startups (e.g. replay -> block sync -> consensus) is very messy,
 	// we should clean this whole thing up. See:
 	// https://github.com/dashpay/tenderdash/issues/4644
-	ssReactor = statesync.NewReactor(
+	ssReactor := statesync.NewReactor(
 		genDoc.ChainID,
 		genDoc.InitialHeight,
 		*cfg.StateSync,

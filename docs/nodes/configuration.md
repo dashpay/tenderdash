@@ -535,11 +535,13 @@ namespace = "tendermint"
 [witness-trust-anchor]
 
 # Optional height and 32-byte header hash (hex) of a trusted block.
-# Block sync may omit witnesses for this block and its proven ancestors.
+# Block sync omits the witnesses of the blocks up to and including this height.
+# The node stops, and has to be wiped and resynced, if the block committed at
+# this height has another header hash.
 # Leave both fields unset (the default) to validate every witness.
-# Releases ship no anchor. While the anchor height is above the synced height,
-# block sync does not hand over to consensus. Working name: the section and keys
-# may change before release.
+# Releases ship no anchor. Until the anchor block is applied, block sync does not
+# hand over to consensus. Working name: the section and keys may change before
+# release.
 height = 0
 hash = ""
 ```
@@ -573,59 +575,48 @@ and [timeout parameters](../../spec/consensus/consensus.md#timeouts-and-consensu
 
 The `[witness-trust-anchor]` section is an optional operator shortcut for
 block sync on a chain that uses segregated witnesses. Set `height` and the
-trusted header `hash` (32 bytes in hex). For a height supplied through the
-environment, use decimal digits without leading zeros. No anchor is set by
-default, and none is shipped. The section and key names may change before
+header `hash` (32 bytes in hex) of a block you trust. For a height supplied
+through the environment, use decimal digits without leading zeros. No anchor is
+set by default, and none is shipped. The section and key names may change before
 release.
+
+Take both values from a source you trust, such as a node you operate, and check
+them before you start: the node compares the hash only once it reaches the
+anchor's height.
 
 The anchor height must be at least the chain's initial height. If it is lower,
 the node reports both heights and stops before block sync. Correct the anchor
 or remove the section before restarting.
 
-With an anchor above its last applied height, block sync fetches headers on
-the light block channel. It checks the header hash at the anchor height,
-then follows each header's `LastBlockID` down the chain. Each lower header
-must match the hash and state ID in the header above it. The chain must
-connect to the node's complete last applied block ID, or reach the initial
-height with no previous block on an empty node.
+With an anchor above its last applied height, block sync:
 
-The header hash alone does not identify the full block. Before omitting
-witnesses, block sync derives the complete block ID from the received bytes,
-verifies the current quorum's commit for that ID and validates the block.
-At the anchor height it compares the verified block's header hash with
-`hash`. Below it, the complete ID must match the next header's `LastBlockID`.
+- verifies every block as it does without an anchor: the quorum's commit for the
+  complete block ID, and the link to the previous block;
+- skips the sidecars of the blocks up to and including the anchor's height, and
+  records the witness status `omitted` for those with a witness commitment;
+- compares, at the anchor's height, the header hash of the verified block with
+  `hash`;
+- does not hand over to consensus until it has applied the anchor's block, so a
+  validator does not join consensus before that.
 
-For covered blocks with a witness commitment, block sync skips sidecar
-requests and records witness status `omitted`. Blocks above the anchor, and
-every block consensus processes, are validated with their witnesses. While
-the anchor's height is above the node's last applied height, block sync does
-not hand over to consensus, so a validator does not join consensus until it has
-synced up to the anchor.
+Blocks above the anchor, and every block consensus processes, are validated with
+their witnesses.
 
-Until the headers connect, block sync validates witnesses and the node logs an
-error every 10 seconds that says why the walk cannot go on:
+Until it has applied the anchor's block, the node logs
+`block sync does not hand over to consensus` every 10 seconds, as an error once
+no peer is ahead of the node or blocks stop arriving. An anchor height the
+network has not reached keeps the node in block sync, with witnesses omitted,
+until the network reaches it.
 
-- `no peer has reached the witness trust anchor height`: no connected peer
-  reports a latest block above the anchor's height. A height above the
-  network's tip keeps the node in block sync until the network reaches it.
-- `peers serve a header at the witness trust anchor height with a different hash`
-  means you should check `hash`. The walk keeps asking. Once block sync reaches
-  the anchor height by validating witnesses, it reports a mismatch as
-  `witness trust anchor differs from the block this node holds at its height`.
-- `peers serve a header below the witness trust anchor with a different hash or state ID`
-  means the header disagrees with the next header's `LastBlockID`.
-- `no peer serves a header below the witness trust anchor`: the peers that
-  could serve it did not.
+If the hashes differ, the node stops with `witness trust anchor mismatch`,
+naming both, before it applies the block. After every restart it stops again
+once it has fetched that block. The witnesses of the blocks below may not have
+been validated, so check the anchor, wipe the node's data, the application's
+included, and resync.
 
-An anchor whose headers are proven not to lead to the node's chain, for example
-because the linked headers lead to a different last applied block, is logged as
-`witness trust anchor rejected, validating every witness` before any witness is
-omitted, and is not used from then on: block sync validates every witness and
-may hand over below its height.
-
-A node already at or above the anchor's height reports a mismatch between
-`hash` and the header hash it holds at that height. See
-`spec/core/segregated-witness.md` ("Block sync", added by #1673).
+A node already at or above the anchor's height omits nothing. It logs an error,
+and keeps running, if `hash` differs from the header hash it holds at that
+height. See `spec/core/segregated-witness.md` ("Block sync", added by #1673).
 
 ## P2P settings
 
