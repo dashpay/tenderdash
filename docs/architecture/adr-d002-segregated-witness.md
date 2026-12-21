@@ -109,14 +109,15 @@ Summary of the design. The specification has the exact rules.
   Block sync verifies forward as usual, the commit for the complete block ID
   and the complete `LastBlockID`, and processes every block with a sidecar up
   to and including the anchor's height with `witnesses_omitted`. At that height
-  it compares the header hash with the anchor's; on a mismatch the node panics, again after
-  every restart with that anchor, and the operator has to wipe it and resync.
+  it compares the header hash with the anchor's; on a mismatch the node
+  panics, again after every restart with that anchor, and the operator has to
+  wipe it and resync.
   It hands over to consensus only after the anchor's block has matched and is
   applied. An attacker who holds a quorum's threshold keys, current or
   historic, is out of scope, because such an attacker breaks the system as a
   whole; a linked chain with verified commits is therefore the honest chain.
-  Second, when a node replays blocks from its own store at start-up, by their recorded witness status: a
-  block it already applied whose sidecar it no longer holds, and a block it
+  Second, when a node replays blocks from its own store at start-up, by their
+  recorded witness status: a block it already applied whose sidecar it no longer holds, and a block it
   saved with the status `omitted`, are processed with `witnesses_omitted`.
   Peers cannot cause omission.
 * **D9. The application guarantees that witnesses decide validity and nothing
