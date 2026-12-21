@@ -198,8 +198,7 @@ func TestAnchorMismatchPanicsAgainAfterEveryRestart(t *testing.T) {
 		require.Contains(t, message, fmt.Sprintf("witness trust anchor mismatch at height %d", anchorHeight))
 		require.Contains(t, message, fmt.Sprintf("configured hash %X", anchor.Hash))
 		require.Contains(t, message, fmt.Sprintf("committed hash %X", []byte(committed.block.Header.Hash())))
-		require.Contains(t, message, "wipe this node's data")
-		require.Contains(t, message, "resync")
+		require.Regexp(t, "first check the height and hash configured .* then wipe this node's data.* resync", message)
 		require.Equal(t, int64(anchorHeight-1), r.blockStore().Height(), "run %d", run)
 		require.Len(t, r.app.requests, anchorHeight-1, "run %d", run)
 
@@ -304,15 +303,15 @@ func TestUnverifiedBlockAtTheAnchorHeightDoesNotPanic(t *testing.T) {
 	}
 }
 
-// heldHandoverLogger passes on the errors that report a held handover.
+// heldHandoverLogger passes on the errors that report an anchor above every peer.
 type heldHandoverLogger struct {
 	log.Logger
-	held chan struct{}
+	held chan []any
 }
 
-func (l heldHandoverLogger) Error(msg string, _ ...any) {
-	if strings.Contains(msg, "block sync does not hand over to consensus") {
-		l.held <- struct{}{}
+func (l heldHandoverLogger) Error(msg string, keyvals ...any) {
+	if strings.Contains(msg, "no peer has reached the witness trust anchor height") {
+		l.held <- keyvals
 	}
 }
 
@@ -325,7 +324,7 @@ func TestWaitForSyncHoldsUntilTheAnchorIsApplied(t *testing.T) {
 	const anchorHeight = 2
 	r := newAnchoredRange(ctx, t, anchorHeight)
 	clock := clockwork.NewFakeClock()
-	logger := heldHandoverLogger{Logger: log.NewNopLogger(), held: make(chan struct{}, 10)}
+	logger := heldHandoverLogger{Logger: log.NewNopLogger(), held: make(chan []any, 10)}
 	pool, _ := r.syncTo(t, anchorHeight-1, WithClock(clock), WithLogger(logger), WithTrustAnchor(r.anchor(anchorHeight)))
 	pool.lastAdvance = clock.Now()
 	require.NoError(t, pool.applyPending(ctx, ctx))
@@ -340,7 +339,8 @@ func TestWaitForSyncHoldsUntilTheAnchorIsApplied(t *testing.T) {
 	for range 2 {
 		clock.Advance(anchorReportInterval)
 		select {
-		case <-logger.held:
+		case keyvals := <-logger.held:
+			require.Subset(t, keyvals, []any{"anchor_height", int64(anchorHeight), "max_peer_height", int64(anchorHeight - 1)})
 		case <-done:
 			t.Fatal("handed over before the anchor's block was applied")
 		case <-ctx.Done():
@@ -357,6 +357,67 @@ func TestWaitForSyncHoldsUntilTheAnchorIsApplied(t *testing.T) {
 		require.True(t, caughtUp)
 	case <-ctx.Done():
 		t.Fatal("block sync did not hand over after the anchor's block was applied")
+	}
+}
+
+// The anchor holds every way block sync hands over to consensus, up to its own
+// height; one below the height to apply holds none.
+func (suite *SynchronizerTestSuite) TestAnchorHoldsEveryHandover() {
+	const height = int64(100)
+	testCases := []struct {
+		name     string
+		peer     PeerData
+		oldBlock bool
+		limit    time.Duration
+	}{
+		{"caught up", newPeerData("level", 1, height), false, time.Minute},
+		{"at the tip", newPeerData("claims more", 1, height+1000), false, tipGrace + time.Minute},
+		{"nothing to fetch", newPeerData("out of range", height+2, height+1000), true, syncTimeout + time.Minute},
+		{"stalled too long", newPeerData("in range", 1, height+maxCatchupGap), true, maxSyncStall + time.Minute},
+	}
+	for _, tc := range testCases {
+		for _, anchorHeight := range []int64{height - 1, height} {
+			suite.Run(fmt.Sprintf("%s, anchor at %d", tc.name, anchorHeight), func() {
+				h := suite.newWaitForSyncHarness(height, tc.peer)
+				defer h.cancel()
+				h.sync.anchor = &TrustAnchor{Height: anchorHeight}
+				if tc.oldBlock {
+					h.setLastBlockTime(h.clock.Now().Add(-2 * staleBlockAge))
+				}
+
+				elapsed, _, ended := h.run(tc.limit, nil)
+				suite.Require().Equal(anchorHeight < height, ended, "after %s", elapsed)
+			})
+		}
+	}
+}
+
+// A held handover is an error only while no peer has reached the anchor height
+// or once blocks stopped arriving.
+func TestReportHeldHandover(t *testing.T) {
+	for name, tc := range map[string]struct {
+		st   stallState
+		want string
+	}{
+		"syncing":            {st: stallState{hasPeers: true, maxPeerHeight: 10}},
+		"no peers yet":       {st: stallState{}},
+		"stalled":            {st: stallState{hasPeers: true, maxPeerHeight: 10, stalledFor: syncTimeout + 1}, want: "before it applies"},
+		"anchor above peers": {st: stallState{hasPeers: true, maxPeerHeight: 9}, want: "no peer has reached"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logs bytes.Buffer
+			logger, err := log.NewLogger(log.LogLevelError, &logs)
+			require.NoError(t, err)
+			pool := NewSynchronizer(1, nil, nil, WithLogger(logger), WithTrustAnchor(TrustAnchor{Height: 10}))
+
+			pool.reportHeldHandover(tc.st)
+
+			if tc.want == "" {
+				require.Empty(t, logs.String())
+				return
+			}
+			require.Contains(t, logs.String(), tc.want)
+		})
 	}
 }
 

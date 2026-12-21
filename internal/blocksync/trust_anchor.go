@@ -43,8 +43,8 @@ func (a *TrustAnchor) mustMatch(height int64, hash []byte) {
 		return
 	}
 	panic(fmt.Sprintf("witness trust anchor mismatch at height %d: configured hash %X, committed hash %X; "+
-		"the witnesses of the blocks up to it may not have been validated: verify the [witness-trust-anchor] setting, "+
-		"wipe this node's data, the application's included, and resync", height, a.Hash, hash))
+		"the witnesses of the blocks up to it may not have been validated: first check the height and hash configured in "+
+		"[witness-trust-anchor], then wipe this node's data, the application's included, and resync", height, a.Hash, hash))
 }
 
 // heldAnchorMismatch compares the anchor of a node whose last applied height is
@@ -67,15 +67,19 @@ func heldAnchorMismatch(state sm.State, blockStore sm.BlockStore, anchor TrustAn
 		anchor.Height, anchor.Hash, []byte(held.Hash))
 }
 
-// reportHeldHandover reports that the anchor's block is not applied yet: as an
-// error once blocks stop arriving or no peer is ahead of this node, which is all
-// the operator sees of an anchor height the chain has not reached.
+// reportHeldHandover reports that the anchor holds the handover to consensus: as
+// an error while no peer has reached the anchor height, which may be mistyped,
+// or once blocks stopped arriving.
 func (s *Synchronizer) reportHeldHandover(st stallState) {
-	report := s.logger.Info
-	if st.stalledFor > syncTimeout || (st.hasPeers && st.height > st.maxPeerHeight) {
+	report, msg := s.logger.Info, "block sync does not hand over to consensus before it applies the witness trust anchor"
+	switch {
+	case st.hasPeers && st.maxPeerHeight < s.anchor.Height:
+		report, msg = s.logger.Error, "no peer has reached the witness trust anchor height, "+
+			"block sync does not hand over to consensus before; check the configured height"
+	case st.stalledFor > syncTimeout:
 		report = s.logger.Error
 	}
-	report("block sync does not hand over to consensus before it applies the witness trust anchor",
+	report(msg,
 		"height", st.height,
 		"anchor_height", s.anchor.Height,
 		"max_peer_height", st.maxPeerHeight,

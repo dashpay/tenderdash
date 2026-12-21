@@ -602,17 +602,18 @@ With an anchor above its last applied height, block sync:
 Blocks above the anchor, and every block consensus processes, are validated with
 their witnesses.
 
-Until it has applied the anchor's block, the node logs
-`block sync does not hand over to consensus` every 10 seconds, as an error once
-no peer is ahead of the node or blocks stop arriving. An anchor height the
-network has not reached keeps the node in block sync, with witnesses omitted,
-until the network reaches it.
+Until it has applied the anchor's block, the node logs every 10 seconds that
+`block sync does not hand over to consensus`. This is an error once blocks stop
+arriving, and while the anchor's height is above the highest height peers
+report: `no peer has reached the witness trust anchor height`, with both heights.
+Such an anchor keeps the node in block sync, with witnesses omitted, until the
+network reaches it.
 
 If the hashes differ, the node stops with `witness trust anchor mismatch`,
 naming both, before it applies the block. After every restart it stops again
 once it has fetched that block. The witnesses of the blocks below may not have
-been validated, so check the anchor, wipe the node's data, the application's
-included, and resync.
+been validated: first check the configured height and hash, then wipe the node's
+data, the application's included, and resync.
 
 A node already at or above the anchor's height omits nothing. It logs an error,
 and keeps running, if `hash` differs from the header hash it holds at that
