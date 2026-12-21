@@ -9,12 +9,14 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/dashpay/dashd-go/btcjson"
+	"github.com/go-viper/mapstructure/v2"
 	"github.com/hashicorp/go-multierror"
 
 	"github.com/dashpay/tenderdash/crypto"
@@ -1179,167 +1181,67 @@ func DefaultWitnessTrustAnchorConfig() *WitnessTrustAnchorConfig {
 	return &WitnessTrustAnchorConfig{}
 }
 
-// UnmarshalMapstructure decodes the [witness-trust-anchor] table without
-// mapstructure's lossy weak conversions (such as narrowing uint32, truncating
-// floats, or coercing booleans), while preserving integral string environment
-// overrides.
+// UnmarshalMapstructure decodes [witness-trust-anchor] without Viper's weak
+// conversions. Integral environment overrides are always decimal.
 func (cfg *WitnessTrustAnchorConfig) UnmarshalMapstructure(input any) error {
 	switch raw := input.(type) {
-	case WitnessTrustAnchorConfig:
-		*cfg = raw
-		return nil
-	case *WitnessTrustAnchorConfig:
-		if raw != nil {
-			*cfg = *raw
-		}
-		return nil
+	case WitnessTrustAnchorConfig, *WitnessTrustAnchorConfig:
 	case map[string]any:
-		norm := make(map[string]any, len(raw))
-		for k, v := range raw {
-			norm[strings.ToLower(k)] = v
-		}
-		decoded := *cfg
-		if val, ok := norm["height"]; ok {
-			v, err := decodeAnchorInt64("height", val)
-			if err != nil {
-				return err
+		// Even in strict mode mapstructure skips nils and truncates floats.
+		for key, value := range raw {
+			v := reflect.ValueOf(value)
+			if !v.CanInt() && !v.CanUint() && v.Kind() != reflect.String {
+				return fmt.Errorf("%s must be an integer or string, got %T", key, value)
 			}
-			decoded.Height = v
 		}
-		if val, ok := norm["hash"]; ok {
-			v, err := decodeAnchorString("hash", val)
-			if err != nil {
-				return err
-			}
-			decoded.Hash = v
-		}
-		if val, ok := norm["parts-total"]; ok {
-			v, err := decodeAnchorUint32("parts-total", val)
-			if err != nil {
-				return err
-			}
-			decoded.PartsTotal = v
-		}
-		if val, ok := norm["parts-hash"]; ok {
-			v, err := decodeAnchorString("parts-hash", val)
-			if err != nil {
-				return err
-			}
-			decoded.PartsHash = v
-		}
-		if val, ok := norm["state-id"]; ok {
-			v, err := decodeAnchorString("state-id", val)
-			if err != nil {
-				return err
-			}
-			decoded.StateID = v
-		}
-		*cfg = decoded
-		return nil
 	default:
 		return fmt.Errorf("witness-trust-anchor must be a table, got %T", input)
 	}
+
+	decoded := *cfg
+	decoder, err := mapstructure.NewDecoder(&mapstructure.DecoderConfig{
+		Result:             &decoded,
+		DisableUnmarshaler: true, // avoid calling this method recursively
+		WeaklyTypedInput:   false,
+		ErrorUnused:        true,
+		DecodeHook:         mapstructure.ComposeDecodeHookFunc(parseAnchorDecimal, checkAnchorRange),
+	})
+	if err != nil {
+		return err
+	}
+	if err := decoder.Decode(input); err != nil {
+		return err
+	}
+	*cfg = decoded
+	return nil
 }
 
-func decodeAnchorUint32(field string, raw any) (uint32, error) {
-	switch v := raw.(type) {
-	case int:
-		if v < 0 || uint64(v) > math.MaxUint32 {
-			return 0, fmt.Errorf("%s out of uint32 range: %d", field, v)
+// The built-in string hooks interpret a leading zero as octal.
+func parseAnchorDecimal(from, to reflect.Value) (any, error) {
+	if from.Kind() == reflect.String {
+		switch to.Kind() {
+		case reflect.Int64:
+			return strconv.ParseInt(from.String(), 10, 64)
+		case reflect.Uint32:
+			return strconv.ParseUint(from.String(), 10, 32)
 		}
-		return uint32(v), nil
-	case int8:
-		if v < 0 {
-			return 0, fmt.Errorf("%s out of uint32 range: %d", field, v)
-		}
-		return uint32(v), nil
-	case int16:
-		if v < 0 {
-			return 0, fmt.Errorf("%s out of uint32 range: %d", field, v)
-		}
-		return uint32(v), nil
-	case int32:
-		if v < 0 {
-			return 0, fmt.Errorf("%s out of uint32 range: %d", field, v)
-		}
-		return uint32(v), nil
-	case int64:
-		if v < 0 || v > math.MaxUint32 {
-			return 0, fmt.Errorf("%s out of uint32 range: %d", field, v)
-		}
-		return uint32(v), nil
-	case uint:
-		if uint64(v) > math.MaxUint32 {
-			return 0, fmt.Errorf("%s out of uint32 range: %d", field, v)
-		}
-		return uint32(v), nil
-	case uint8:
-		return uint32(v), nil
-	case uint16:
-		return uint32(v), nil
-	case uint32:
-		return v, nil
-	case uint64:
-		if v > math.MaxUint32 {
-			return 0, fmt.Errorf("%s out of uint32 range: %d", field, v)
-		}
-		return uint32(v), nil
-	case string:
-		parsed, err := strconv.ParseUint(v, 10, 32)
-		if err != nil {
-			return 0, fmt.Errorf("%s must be a non-negative 32-bit integer, got %q: %w", field, v, err)
-		}
-		return uint32(parsed), nil
-	default:
-		return 0, fmt.Errorf("%s must be an integer, got %T", field, raw)
 	}
+	return from.Interface(), nil
 }
 
-func decodeAnchorInt64(field string, raw any) (int64, error) {
-	switch v := raw.(type) {
-	case int:
-		return int64(v), nil
-	case int8:
-		return int64(v), nil
-	case int16:
-		return int64(v), nil
-	case int32:
-		return int64(v), nil
-	case int64:
-		return v, nil
-	case uint:
-		if uint64(v) > math.MaxInt64 {
-			return 0, fmt.Errorf("%s out of int64 range: %d", field, v)
+// mapstructure narrows integers without checking for overflow.
+func checkAnchorRange(from, to reflect.Value) (any, error) {
+	switch to.Kind() {
+	case reflect.Int64:
+		if from.CanUint() && from.Uint() > math.MaxInt64 {
+			return nil, fmt.Errorf("%d overflows int64", from.Uint())
 		}
-		return int64(v), nil
-	case uint8:
-		return int64(v), nil
-	case uint16:
-		return int64(v), nil
-	case uint32:
-		return int64(v), nil
-	case uint64:
-		if v > math.MaxInt64 {
-			return 0, fmt.Errorf("%s out of int64 range: %d", field, v)
+	case reflect.Uint32:
+		if (from.CanInt() && from.Int() > math.MaxUint32) || (from.CanUint() && from.Uint() > math.MaxUint32) {
+			return nil, fmt.Errorf("%d overflows uint32", from.Interface())
 		}
-		return int64(v), nil
-	case string:
-		parsed, err := strconv.ParseInt(v, 10, 64)
-		if err != nil {
-			return 0, fmt.Errorf("%s must be a 64-bit integer, got %q: %w", field, v, err)
-		}
-		return parsed, nil
-	default:
-		return 0, fmt.Errorf("%s must be an integer, got %T", field, raw)
 	}
-}
-
-func decodeAnchorString(field string, raw any) (string, error) {
-	v, ok := raw.(string)
-	if !ok {
-		return "", fmt.Errorf("%s must be a string, got %T", field, raw)
-	}
-	return v, nil
+	return from.Interface(), nil
 }
 
 // ValidateBasic checks that the anchor is either completely unset or a valid

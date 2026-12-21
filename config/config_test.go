@@ -180,6 +180,36 @@ func TestStateSyncConfigValidateBasic(t *testing.T) {
 	require.NoError(t, cfg.ValidateBasic())
 }
 
+func TestWitnessTrustAnchorConfigUnmarshalMapstructure(t *testing.T) {
+	cfg := WitnessTrustAnchorConfig{Hash: "unchanged"}
+	require.NoError(t, cfg.UnmarshalMapstructure(map[string]any{
+		"HEIGHT": "010", "Parts-Total": "008",
+	}))
+	require.Equal(t, WitnessTrustAnchorConfig{Height: 10, PartsTotal: 8, Hash: "unchanged"}, cfg)
+
+	require.NoError(t, cfg.UnmarshalMapstructure(map[string]any{
+		"height": uint64(math.MaxInt64), "parts-total": int64(math.MaxUint32),
+	}))
+	require.Equal(t, int64(math.MaxInt64), cfg.Height)
+	require.Equal(t, uint32(math.MaxUint32), cfg.PartsTotal)
+
+	for name, input := range map[string]map[string]any{
+		"unknown key":     {"height": 42, "part-total": 2},
+		"height overflow": {"height": uint64(math.MaxInt64) + 1},
+		"parts overflow":  {"height": 42, "parts-total": uint64(5_000_000_000)},
+		"hex height":      {"height": "0x10"},
+		"hex parts":       {"parts-total": "0x10"},
+		"nil value":       {"height": nil},
+		"non-string hash": {"hash": 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			anchor := cfg
+			require.Error(t, anchor.UnmarshalMapstructure(input))
+			require.Equal(t, cfg, anchor)
+		})
+	}
+}
+
 func TestWitnessTrustAnchorConfigValidateBasic(t *testing.T) {
 	validHash := "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
 	validPartsHash := "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40"

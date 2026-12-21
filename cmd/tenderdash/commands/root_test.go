@@ -306,6 +306,7 @@ state-id = %q
 	})
 
 	invalidTOML := map[string]string{
+		"unknown anchor field":                    validTOML("42", "2") + "part-total = 3\n",
 		"parts-total overflows uint32 to 1":       validTOML("42", "4294967297"),
 		"parts-total overflows uint32 to 0":       validTOML("42", "4294967296"),
 		"parts-total overflows uint32 to 0 unset": "[witness-trust-anchor]\nparts-total = 4294967296\n",
