@@ -36,8 +36,7 @@ import (
 const testMaxWitnessBytes = 1 << 20
 
 // enableWitnesses puts CONSENSUS_VERSION_3 in force with witnesses allowed.
-func enableWitnesses(t *testing.T) func(*sm.State) {
-	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
+func enableWitnesses() func(*sm.State) {
 	return func(state *sm.State) {
 		zero := uint64(0)
 		state.ConsensusParams.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
@@ -100,7 +99,7 @@ func newWitnessApplier(ctx context.Context, t *testing.T) (*blockApplier, witnes
 	t.Helper()
 	genDoc, privVals := factory.RandGenesisDoc(1, factory.ConsensusParams())
 	app := &processProposalRecorder{}
-	applier, _ := newRealApplier(ctx, t, genDoc, app, enableWitnesses(t))
+	applier, _ := newRealApplier(ctx, t, genDoc, app, enableWitnesses())
 	wb := makeWitnessBlock(ctx, t, applier.State(), privVals[0], 1,
 		types.NewCommit(0, 0, types.BlockID{}, nil, nil), []byte("witness"))
 	return applier, wb, app
@@ -763,7 +762,7 @@ func TestMalformedWitnessFieldRefusedFromActivation(t *testing.T) {
 			defer cancel()
 			genDoc, privVals := factory.RandGenesisDoc(1, factory.ConsensusParams())
 			app := &processProposalRecorder{}
-			applier, blockStore := newRealApplier(ctx, t, genDoc, app, enableWitnesses(t))
+			applier, blockStore := newRealApplier(ctx, t, genDoc, app, enableWitnesses())
 			wb := makeWitnessBlock(ctx, t, applier.State(), privVals[0], 1,
 				types.NewCommit(0, 0, types.BlockID{}, nil, nil), []byte("witness"))
 			served := append(slices.Clone(wb.served), field...)

@@ -240,6 +240,74 @@ func TestConsensusParamsUpdate(t *testing.T) {
 	}
 }
 
+func TestInitChainConsensusParams(t *testing.T) {
+	testCases := []struct {
+		name           string
+		initialHeight  int64
+		scheduleHeight int64
+		scheduled      *tmproto.ConsensusParams
+		want           *tmproto.ConsensusParams
+	}{
+		{
+			name:          "unscheduled returns nil",
+			initialHeight: 1,
+		},
+		{
+			name:           "scheduled at later height returns nil",
+			initialHeight:  1,
+			scheduleHeight: 2,
+			scheduled: &tmproto.ConsensusParams{
+				Abci: &tmproto.ABCIParams{RecheckTx: true},
+			},
+		},
+		{
+			name:           "explicit empty update at initial height is preserved",
+			initialHeight:  1,
+			scheduleHeight: 1,
+			scheduled:      &tmproto.ConsensusParams{},
+			want:           &tmproto.ConsensusParams{},
+		},
+		{
+			name:           "explicit update at initial height is preserved",
+			initialHeight:  100,
+			scheduleHeight: 100,
+			scheduled: &tmproto.ConsensusParams{
+				Abci: &tmproto.ABCIParams{RecheckTx: true},
+			},
+			want: &tmproto.ConsensusParams{
+				Abci: &tmproto.ABCIParams{RecheckTx: true},
+			},
+		},
+	}
+
+	for _, tc := range testCases {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			app, err := NewMemoryApp()
+			require.NoError(t, err)
+			t.Cleanup(func() { _ = app.Close() })
+
+			if tc.scheduled != nil {
+				app.AddConsensusParamsUpdate(*tc.scheduled, tc.scheduleHeight)
+			}
+
+			vset := RandValidatorSetUpdate(1)
+			resp, err := app.InitChain(ctx, &types.RequestInitChain{
+				InitialHeight: tc.initialHeight,
+				ValidatorSet:  &vset,
+			})
+			require.NoError(t, err)
+
+			if tc.want == nil {
+				assert.Nil(t, resp.ConsensusParams)
+				return
+			}
+			require.NotNil(t, resp.ConsensusParams)
+			assert.Equal(t, tc.want, resp.ConsensusParams)
+		})
+	}
+}
+
 // add a validator, remove a validator, update a validator
 func TestValUpdates(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

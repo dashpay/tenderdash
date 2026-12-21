@@ -37,23 +37,14 @@ func envelopeOf(witness []byte, body string) types.Tx {
 	return append(tx, body...)
 }
 
-// version3Params are the genesis parameters of CONSENSUS_VERSION_3.
+// version3Params are the genesis parameters of CONSENSUS_VERSION_3, which
+// state both witness limits.
 func version3Params(c *types.ConsensusParams) {
 	zero := uint64(0)
 	c.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
 	c.Validator.VotingPowerThreshold = &zero
 	c.Timeout.ProposerHeartbeat, c.Timeout.ProposerSilence = 2*time.Second, 9*time.Second
-}
-
-// allowWitnesses sets the witness parameters of cs's first height. Parameter
-// validation still refuses them in a genesis document, so they are set on the
-// state the genesis produced.
-func allowWitnesses(t *testing.T, cs *State) {
-	t.Helper()
-	stateData := cs.GetStateData()
-	stateData.state.ConsensusParams.Block.MaxWitnessBytes = 1 << 20
-	stateData.state.ConsensusParams.Block.WitnessRetention = 10
-	require.NoError(t, stateData.Save())
+	c.Block.MaxWitnessBytes, c.Block.WitnessRetention = 1<<20, 10
 }
 
 // prepareWithEnvelope is a kvstore PrepareProposal that adds, to the
@@ -131,7 +122,6 @@ func (a *recordingApp) requests() []*abci.RequestProcessProposal {
 // envelope to every block it builds, and the second validator proposes round 1.
 func newWitnessNode(ctx context.Context, t *testing.T, validators int) (*State, []*validatorStub, *recordingApp, sm.State) {
 	t.Helper()
-	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	kv, err := kvstore.NewMemoryApp(kvstore.WithPrepareTxsFunc(prepareWithEnvelope(testWitnessSize)),
 		kvstore.WithDuplicateRequestDetection(false))
 	require.NoError(t, err)
@@ -141,7 +131,6 @@ func newWitnessNode(ctx context.Context, t *testing.T, validators int) (*State, 
 		application:     app,
 		consensusParams: factory.ConsensusParams(version3Params),
 	})
-	allowWitnesses(t, cs)
 	genesis := cs.GetStateData().state.Copy()
 	cs.config.DontAutoPropose = true
 	incrementRound(vss[1:]...)
