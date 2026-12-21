@@ -61,7 +61,9 @@ processed as `spec/core/segregated-witness.md` ("ABCI handshake") requires
 
 | Sidecar held | Witness status | Block applied (height ≤ state height) | `ProcessProposal` |
 | -------------- | ---------------- | --------------------------------------- | ------------------- |
-| yes | any | either | with the sidecar |
+| yes | any | yes | with the sidecar |
+| yes | `validated` or none | no | with the sidecar |
+| yes | `omitted` | no | `witnesses_omitted` |
 | no | `validated` or `omitted` | yes | `witnesses_omitted` |
 | no | `omitted` | no | `witnesses_omitted` |
 | no | none | either | replay stops |
@@ -128,7 +130,7 @@ Then `receiveRoutine` starts and `ScheduleRound0` arms the first tock.
 | Crash point | Recovery |
 | ------------- | ---------- |
 | Before `SaveBlock` | WAL replay re-delivers the height's messages and timeouts; the node re-reaches the same step |
-| After `SaveBlock`, before `FinalizeBlock` completed (with or without `EndHeightMessage{h}`) | handshake case "store = state + 1, app = state": `ApplyBlockWithWitnesses` with the real application; a block with a sidecar was saved with it and its witness status in the same write. Without the marker, `catchupReplay(h + 1)` then fails with "WAL does not contain #ENDHEIGHT for h"; the error is not a corruption error, so `State.OnStart` logs it and starts without replay |
+| After `SaveBlock`, before `FinalizeBlock` completed (with or without `EndHeightMessage{h}`) | handshake case "store = state + 1, app = state": `ApplyBlockWithWitnesses` with the real application; a block with a witness commitment was saved with its witness status in the same write, `validated` with its sidecar or `omitted` without one. Without the marker, `catchupReplay(h + 1)` then fails with "WAL does not contain #ENDHEIGHT for h"; the error is not a corruption error, so `State.OnStart` logs it and starts without replay |
 | After `FinalizeBlock`, before `stateStore.Save` | handshake case "app = store": mock replay from saved `ABCIResponses` (`BlockExecutor.FinalizeBlock` saves them **before** calling the application) |
 
 ## Block-sync handover

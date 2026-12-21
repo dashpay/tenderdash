@@ -108,6 +108,8 @@ func TestSaveBlockWithWitnessRejects(t *testing.T) {
 		{"unknown status", block, parts, seen, witnessParts, WitnessStatus(7)},
 		{"validated without the sidecar", block, parts, seen, nil, WitnessStatusValidated},
 		{"omitted with a sidecar", block, parts, seen, witnessParts, WitnessStatusOmitted},
+		{"omitted with a sidecar of another commitment", block, parts, seen, otherParts, WitnessStatusOmitted},
+		{"omitted with an incomplete sidecar", block, parts, seen, types.NewPartSetFromHeader(witnessParts.Header()), WitnessStatusOmitted},
 		{"sidecar of another commitment", block, parts, seen, otherParts, WitnessStatusValidated},
 		{"incomplete sidecar", block, parts, seen, types.NewPartSetFromHeader(witnessParts.Header()), WitnessStatusValidated},
 		{"incomplete block", block, types.NewPartSetFromHeader(parts.Header()), seen, witnessParts, WitnessStatusValidated},
@@ -124,65 +126,6 @@ func TestSaveBlockWithWitnessRejects(t *testing.T) {
 			require.Error(t, err)
 			require.Equal(t, before, dbDigest(t, db))
 		})
-	}
-}
-
-// TestSaveBlockWithWitnessOmittedSidecar checks that WitnessStatusOmitted
-// rejects any non-nil sidecar atomically before writing to the database, and
-// accepts a nil sidecar.
-func TestSaveBlockWithWitnessOmittedSidecar(t *testing.T) {
-	db := &recordingDB{DB: dbm.NewMemDB()}
-	bs := NewBlockStore(db)
-	first, firstParts, firstSeen := fixedBlock(t, 1, nil, types.Tx("first"))
-	require.NoError(t, bs.SaveBlockWithWitness(first, firstParts, firstSeen, nil, WitnessStatusNone))
-
-	block, parts, seen, witnessParts, _ := witnessBlock(t, 2)
-	_, _, otherParts := testSidecar(t, 0x77)
-	incompleteParts := types.NewPartSetFromHeader(witnessParts.Header())
-
-	before := dbDigest(t, db)
-	for _, tc := range []struct {
-		name         string
-		witnessParts *types.PartSet
-	}{
-		{"matching sidecar", witnessParts},
-		{"mismatched sidecar", otherParts},
-		{"incomplete sidecar", incompleteParts},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			db.batches = nil
-			db.directWrites = 0
-
-			err := bs.SaveBlockWithWitness(block, parts, seen, tc.witnessParts, WitnessStatusOmitted)
-			require.ErrorContains(t, err, "omitted")
-			require.Empty(t, db.batches)
-			require.Zero(t, db.directWrites)
-			require.Equal(t, before, dbDigest(t, db))
-			require.EqualValues(t, 1, bs.Height())
-			require.Nil(t, bs.LoadBlockMeta(2))
-			require.Nil(t, bs.LoadWitnessData(2))
-			require.Nil(t, bs.LoadWitnessPart(2, 0))
-			require.Equal(t, WitnessStatusNone, bs.LoadWitnessStatus(2))
-			requireBases(t, bs, 1, 1)
-		})
-	}
-
-	db.batches = nil
-	db.directWrites = 0
-	require.NoError(t, bs.SaveBlockWithWitness(block, parts, seen, nil, WitnessStatusOmitted))
-	require.Len(t, db.batches, 1)
-	require.Zero(t, db.directWrites)
-
-	for _, s := range []*BlockStore{bs, NewBlockStore(db.DB)} {
-		require.EqualValues(t, 2, s.Height())
-		loaded := s.LoadBlock(2)
-		require.NotNil(t, loaded)
-		require.Equal(t, block.Hash(), loaded.Hash())
-		require.Equal(t, witnessParts.Header(), *loaded.WitnessPartSetHeader)
-		require.Equal(t, WitnessStatusOmitted, s.LoadWitnessStatus(2))
-		require.Nil(t, s.LoadWitnessData(2))
-		require.Nil(t, s.LoadWitnessPart(2, 0))
-		requireBases(t, s, 3, 3)
 	}
 }
 

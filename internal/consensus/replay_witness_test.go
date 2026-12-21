@@ -379,9 +379,11 @@ func TestReplayWitnessMode(t *testing.T) {
 		want    string
 	}{
 		{"W1 held, validated, applied", savedValidated, false, nil, true, withParts},
+		{"W1 held, omitted, applied", savedValidated, false, &omit, true, withParts},
 		{"W1 held, no status, applied", savedValidated, false, &none, true, withParts},
 		{"W2 held, validated, not applied", savedValidated, false, nil, false, withParts},
 		{"W2 held, no status, not applied", savedValidated, false, &none, false, withParts},
+		{"W3 held, omitted, not applied", savedValidated, false, &omit, false, omitted},
 		{"W4 pruned, validated, applied", savedValidated, true, nil, true, omitted},
 		{"W4 not held, omitted, applied", savedOmitted, false, nil, true, omitted},
 		{"W5 not held, omitted, not applied", savedOmitted, false, nil, false, omitted},

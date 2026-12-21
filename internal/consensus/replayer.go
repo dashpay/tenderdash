@@ -369,8 +369,9 @@ var errReplaySidecarMissing = errors.New("the block store does not hold the witn
 // replayWitnesses returns the witnesses with which to replay block, stored at
 // height, under params, the consensus parameters in force at height. applied
 // tells whether the node's state already includes the block. The sidecar is
-// supplied when held; otherwise the witnesses are omitted when the status is
-// omitted, or validated for an applied block (S "ABCI handshake").
+// supplied when held, except for a block not applied whose witness status is
+// omitted; otherwise the witnesses are omitted when the status is omitted, or
+// validated for an applied block (S "ABCI handshake").
 func (r *BlockReplayer) replayWitnesses(
 	block *types.Block,
 	height int64,
@@ -385,7 +386,7 @@ func (r *BlockReplayer) replayWitnesses(
 		return sm.BlockWitnesses{}, err
 	}
 	switch {
-	case sidecar != nil:
+	case sidecar != nil && (applied || status != types.WitnessStatusOmitted):
 		parts, err := types.MakeWitnessPartSet(sidecar)
 		if err != nil {
 			return sm.BlockWitnesses{}, replayStopError(height, "cut the stored witness sidecar", err)
