@@ -99,14 +99,14 @@ func (env *Environment) Block(_ctx context.Context, req *coretypes.RequestBlockI
 		return &coretypes.ResultBlock{BlockID: types.BlockID{}, Block: nil}, nil
 	}
 
-	block := env.BlockStore.LoadBlock(height)
+	block := env.blockView(env.BlockStore.LoadBlock(height))
 	return &coretypes.ResultBlock{BlockID: blockMeta.BlockID, Block: block}, nil
 }
 
 // BlockByHash gets block by hash.
 // More: https://docs.tendermint.com/master/rpc/#/Info/block_by_hash
 func (env *Environment) BlockByHash(_ctx context.Context, req *coretypes.RequestBlockByHash) (*coretypes.ResultBlock, error) {
-	block := env.BlockStore.LoadBlockByHash(req.Hash)
+	block := env.blockView(env.BlockStore.LoadBlockByHash(req.Hash))
 	if block == nil {
 		return &coretypes.ResultBlock{BlockID: types.BlockID{}, Block: nil}, nil
 	}
@@ -259,7 +259,7 @@ func (env *Environment) BlockSearch(ctx context.Context, req *coretypes.RequestB
 
 	apiResults := make([]*coretypes.ResultBlock, 0, pageSize)
 	for i := skipCount; i < skipCount+pageSize; i++ {
-		block := env.BlockStore.LoadBlock(results[i])
+		block := env.blockView(env.BlockStore.LoadBlock(results[i]))
 		if block != nil {
 			blockMeta := env.BlockStore.LoadBlockMeta(block.Height)
 			if blockMeta != nil {

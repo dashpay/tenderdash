@@ -33,17 +33,27 @@ func (env *Environment) Tx(_ctx context.Context, req *coretypes.RequestTx) (*cor
 			var proof types.TxProof
 			if req.Prove {
 				block := env.BlockStore.LoadBlock(r.Height)
+				if block == nil {
+					return nil, fmt.Errorf("tx proof unavailable at height %d: %w", r.Height, coretypes.ErrHeightNotAvailable)
+				}
+				if int64(r.Index) >= int64(len(block.Txs)) {
+					return nil, fmt.Errorf("tx proof unavailable at height %d: index %d out of range (%d txs)", r.Height, r.Index, len(block.Txs))
+				}
 				proof = block.Data.Txs.Proof(int(r.Index))
 			}
 
-			return &coretypes.ResultTx{
+			res := &coretypes.ResultTx{
 				Hash:     req.Hash,
 				Height:   r.Height,
 				Index:    r.Index,
 				TxResult: r.Result,
 				Tx:       r.Tx,
 				Proof:    proof,
-			}, nil
+			}
+			if err := env.setTxWitness(res); err != nil {
+				return nil, err
+			}
+			return res, nil
 		}
 	}
 

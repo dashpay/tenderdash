@@ -189,6 +189,21 @@ The gRPC ABCI server and client in `abci/` receive messages up to
 instead of grpc-go's default of 4 MiB. An application with its own gRPC server
 must accept requests of that size before witnesses are enabled.
 
+### RPC: witnesses in `/tx`, `/block`, `/block_witness` and `/status`
+
+The state store records each consensus version's first effective activation
+height in a small non-pruned table so `/tx` can determine whether segregated
+witness applied at an indexed transaction's height even after blocks and
+consensus parameters are pruned. Existing pre-v3 transaction indexes need no
+migration: when no consensus version 3 activation height is recorded on a
+pre-v3 chain, `/tx` treats indexed transactions as having no witnesses (even
+after their blocks are pruned), and once consensus version 3 activates, its
+activation height is persisted so pre-activation transactions remain without
+witness fields after pruning. A node bootstrapped via state sync after
+consensus version 3 is already active persists a separate non-pruned bootstrap
+lower bound so heights executed locally at or after bootstrap stay attested
+across pruning and restarts without backdating older heights.
+
 ### RPC and mempool: transactions with witnesses
 
 `broadcast_tx`, its deprecated variants and `check_tx` take an optional
