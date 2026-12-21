@@ -1756,11 +1756,8 @@ func TestWitnessArchivePeersArePersistentPeers(t *testing.T) {
 
 func testWitnessTrustAnchor() *config.WitnessTrustAnchorConfig {
 	return &config.WitnessTrustAnchorConfig{
-		Height:     10,
-		Hash:       strings.Repeat("01", 32),
-		PartsTotal: 1,
-		PartsHash:  strings.Repeat("02", 32),
-		StateID:    strings.Repeat("03", 32),
+		Height: 10,
+		Hash:   strings.Repeat("01", 32),
 	}
 }
 
@@ -1794,7 +1791,7 @@ func TestWitnessTrustAnchorOptions(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, opts, 1)
 
-	cfg.WitnessTrustAnchor.PartsHash = ""
+	cfg.WitnessTrustAnchor.Hash = ""
 	_, err = witnessTrustAnchorOptions(cfg.WitnessTrustAnchor, 10, nil)
 	require.ErrorContains(t, err, "witness-trust-anchor")
 }

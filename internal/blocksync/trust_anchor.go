@@ -42,11 +42,11 @@ var (
 )
 
 // TrustAnchor is the witness trust anchor an operator configured: a height and
-// the complete block ID of the block at that height. Block sync may process that
+// the header hash at that height. Block sync may process that
 // block and its ancestors with their witnesses omitted.
 type TrustAnchor struct {
-	Height  int64
-	BlockID types.BlockID
+	Height int64
+	Hash   []byte
 }
 
 // LightBlockFetcher requests the light block at height from peer on the light
@@ -73,7 +73,7 @@ func WithTrustAnchor(anchor TrustAnchor, lightBlocks LightBlockFetcher) OptionFu
 	}
 }
 
-// anchoredID is a complete block ID held in arrays: a walk holds one per height.
+// anchoredID is a complete block ID held in arrays: one per ancestor.
 type anchoredID struct {
 	hash, partsHash, stateID [crypto.HashSize]byte
 	total                    uint32
@@ -97,14 +97,15 @@ func (a *anchoredID) blockID() types.BlockID {
 	}
 }
 
-// anchorChain holds the block IDs a trust anchor establishes once its walk
-// connected it to this node's chain. A nil anchorChain is no anchor. No other
+// anchorChain holds the ancestor IDs established by the walk once the anchor
+// connects to this node's chain. A nil anchorChain is no anchor. No other
 // lock is taken while mtx is held.
 type anchorChain struct {
 	anchor TrustAnchor
 
 	mtx sync.RWMutex
-	// low is the height of ids[0].
+	// low is the first covered height, zero until connected or once released.
+	// ids holds complete IDs for [low, anchor.Height), empty at the anchor alone.
 	low int64
 	ids []anchoredID
 	// rejected says the anchor turned out not to name this node's chain.
@@ -113,21 +114,30 @@ type anchorChain struct {
 	heldChecked bool
 }
 
-// blockID returns the block ID established for height, if any.
-func (c *anchorChain) blockID(height int64) (types.BlockID, bool) {
+// omits checks a verified block against the connected anchor. The anchor
+// supplies only the header hash. Each ancestor must match the complete ID
+// committed by the header above it.
+func (c *anchorChain) omits(block *types.Block, id types.BlockID) (bool, error) {
 	if c == nil {
-		return types.BlockID{}, false
+		return false, nil
 	}
 	c.mtx.RLock()
 	defer c.mtx.RUnlock()
-	if !c.coversLocked(height) {
-		return types.BlockID{}, false
+	if !c.coversLocked(block.Height) {
+		return false, nil
 	}
-	return c.ids[height-c.low].blockID(), true
+	if block.Height == c.anchor.Height {
+		if !bytes.Equal(id.Hash, c.anchor.Hash) {
+			return false, fmt.Errorf("%w at height %d: served hash %X, anchor hash %X",
+				errNotAnchoredBlock, block.Height, []byte(id.Hash), c.anchor.Hash)
+		}
+	} else if want := c.ids[block.Height-c.low].blockID(); !want.Equals(id) {
+		return false, fmt.Errorf("%w at height %d: served %v, established %v", errNotAnchoredBlock, block.Height, id, want)
+	}
+	return block.WitnessPartSetHeader != nil, nil
 }
 
-// covers says the block ID of height is established, so its block's witnesses
-// are omitted unless another block is served.
+// covers says the walk connected and established the block at height.
 func (c *anchorChain) covers(height int64) bool {
 	if c == nil {
 		return false
@@ -138,7 +148,7 @@ func (c *anchorChain) covers(height int64) bool {
 }
 
 func (c *anchorChain) coversLocked(height int64) bool {
-	return !c.rejected && height >= c.low && height < c.low+int64(len(c.ids))
+	return !c.rejected && c.low > 0 && height >= c.low && height <= c.anchor.Height
 }
 
 // holdsHandover says block sync, waiting to apply nextHeight, stays below the
@@ -191,7 +201,7 @@ func (c *anchorChain) releaseThrough(height int64) {
 	}
 	c.mtx.Lock()
 	defer c.mtx.Unlock()
-	if len(c.ids) > 0 && height >= c.low+int64(len(c.ids))-1 {
+	if height >= c.anchor.Height {
 		c.low = 0
 		c.ids = nil
 	}
@@ -213,7 +223,7 @@ func (c *anchorChain) claimHeldCheck() bool {
 }
 
 // heldAnchorMismatch compares the anchor of a node whose last applied height is
-// at or above it with the complete block ID the node holds for its height:
+// at or above it with the header hash the node holds for its height:
 // state's LastBlockID at that height, otherwise the stored block. It returns
 // nil when they are equal or the node holds neither.
 func heldAnchorMismatch(state sm.State, blockStore sm.BlockStore, anchor TrustAnchor) error {
@@ -225,10 +235,11 @@ func heldAnchorMismatch(state sm.State, blockStore sm.BlockStore, anchor TrustAn
 			held = meta.BlockID
 		}
 	}
-	if held.IsNil() || held.Equals(anchor.BlockID) {
+	if held.IsNil() || bytes.Equal(held.Hash, anchor.Hash) {
 		return nil
 	}
-	return fmt.Errorf("witness trust anchor at height %d is %v, this node holds %v", anchor.Height, anchor.BlockID, held)
+	return fmt.Errorf("witness trust anchor at height %d is %X, this node holds %X",
+		anchor.Height, anchor.Hash, []byte(held.Hash))
 }
 
 // anchorWalker fetches the headers below a trust anchor.
@@ -248,12 +259,10 @@ type servedHeader struct {
 	peer   types.NodeID
 }
 
-// walk establishes the complete block ID of every height from the one above
-// state's last block, or the initial height for an empty state, up to the
-// anchor. The anchor gives the highest; each lower one is the LastBlockID of
-// the header above. Both the header hash and its state ID must match. walk returns the
-// lowest height and the block IDs from it up, or errAnchorNotConnected when the
-// headers do not lead to state's last block.
+// walk checks the anchor's header hash, then follows LastBlockID down to
+// state's last block or the initial height. Each lower header must match the
+// hash and state ID from the header above. It returns the first covered height
+// and the complete IDs below the anchor in ascending order.
 func (w *anchorWalker) walk(ctx context.Context, anchor TrustAnchor, state sm.State) (int64, []anchoredID, error) {
 	low := state.LastBlockHeight + 1
 	if state.LastBlockHeight == 0 {
@@ -267,9 +276,12 @@ func (w *anchorWalker) walk(ctx context.Context, anchor TrustAnchor, state sm.St
 	var ids []anchoredID
 	fetched := map[int64]servedHeader{}
 	refused := map[int64]map[types.NodeID]bool{}
-	want := anchor.BlockID
+	if len(anchor.Hash) != crypto.HashSize {
+		return 0, nil, fmt.Errorf("%w: invalid anchor hash length %d", errAnchorNotConnected, len(anchor.Hash))
+	}
+	var want types.BlockID
 	for height := anchor.Height; height >= low; {
-		if !want.IsComplete() {
+		if height < anchor.Height && !want.IsComplete() {
 			return 0, nil, fmt.Errorf("%w: the block ID established for height %d is incomplete: %v",
 				errAnchorNotConnected, height, want)
 		}
@@ -281,11 +293,18 @@ func (w *anchorWalker) walk(ctx context.Context, anchor TrustAnchor, state sm.St
 			continue
 		}
 		delete(fetched, height)
-		if !bytes.Equal(served.header.Hash(), want.Hash) || !bytes.Equal(served.header.StateID().Hash(), want.StateID) {
-			refuse(refused, height, served.peer, true)
-			continue
+		if height == anchor.Height {
+			if !bytes.Equal(served.header.Hash(), anchor.Hash) {
+				refuse(refused, height, served.peer, true)
+				continue
+			}
+		} else {
+			if !bytes.Equal(served.header.Hash(), want.Hash) || !bytes.Equal(served.header.StateID().Hash(), want.StateID) {
+				refuse(refused, height, served.peer, true)
+				continue
+			}
+			ids = append(ids, packBlockID(want))
 		}
-		ids = append(ids, packBlockID(want))
 		delete(refused, height)
 		want = served.header.LastBlockID
 		height--
@@ -413,8 +432,8 @@ func (w *anchorWalker) reportUnserved(anchorHeight, top int64, peers []PeerData,
 			"setting", "witness-trust-anchor",
 			"retry_in", w.retry)
 	case mismatched && top == anchorHeight:
-		w.logger.Error("peers serve a header at the witness trust anchor height with a different hash or state ID, "+
-			"asking again; check the anchor hash and state ID",
+		w.logger.Error("peers serve a header at the witness trust anchor height with a different hash, "+
+			"asking again; check the anchor hash",
 			"anchor_height", anchorHeight,
 			"setting", "witness-trust-anchor",
 			"retry_in", w.retry)

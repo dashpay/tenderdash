@@ -1,7 +1,6 @@
 package blocksync
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -48,8 +47,8 @@ type (
 		processedState *sm.CurrentRoundState
 		// processedBlockID is the complete block ID of processedState's block.
 		processedBlockID types.BlockID
-		// anchor holds the block IDs whose blocks are processed with their
-		// witnesses omitted; nil without a witness trust anchor.
+		// anchor identifies the blocks whose witnesses may be omitted.
+		// It is nil without a witness trust anchor.
 		anchor *anchorChain
 	}
 )
@@ -172,7 +171,9 @@ func (e *blockApplier) apply(
 		return err
 	}
 	verifyTime := time.Since(start)
-	omit, err := e.anchorOmits(block, blockID)
+	// The anchor covers the header hash. Only consider omission after
+	// verifying the current quorum's commit for the full ID and the block.
+	omit, err := e.anchor.omits(block, blockID)
 	if err != nil {
 		return err
 	}
@@ -241,33 +242,6 @@ func (e *blockApplier) apply(
 	return nil
 }
 
-// anchorOmits says the verified block, with blockID, is processed with its
-// witnesses omitted: the trust anchor establishes blockID for its height and the
-// block has a witness commitment. Another block at such a height is refused, as
-// its peer is faulty, unless it is the block at the anchor's height with the
-// anchor's hash: its commit verified, so the anchor's part-set header is wrong.
-// The anchor is then rejected and that block is validated with its sidecar; the
-// blocks below it, proven by the hash chain alone, may already be omitted.
-func (e *blockApplier) anchorOmits(block *types.Block, blockID types.BlockID) (bool, error) {
-	want, ok := e.anchor.blockID(block.Height)
-	switch {
-	case !ok:
-		return false, nil
-	case want.Equals(blockID):
-		return block.WitnessPartSetHeader != nil, nil
-	case block.Height == e.anchor.anchor.Height && bytes.Equal(want.Hash, blockID.Hash):
-		e.anchor.reject()
-		e.logger.Error("witness trust anchor names the committed block with another part-set header, validating every witness",
-			"height", block.Height,
-			"anchor", want,
-			"committed", blockID,
-			"setting", "witness-trust-anchor")
-		return false, nil
-	default:
-		return false, fmt.Errorf("%w at height %d: served %v, established %v", errNotAnchoredBlock, block.Height, blockID, want)
-	}
-}
-
 // setAnchor sets the trust anchor whose blocks are processed with their
 // witnesses omitted.
 func (e *blockApplier) setAnchor(anchor *anchorChain) {
@@ -276,9 +250,8 @@ func (e *blockApplier) setAnchor(anchor *anchorChain) {
 	e.anchor = anchor
 }
 
-// establishAnchor has the trust anchor omit the witnesses of the blocks whose
-// block IDs, from low up, its walk established, unless they disagree with the
-// last block applied meanwhile.
+// establishAnchor enables omission from low through the anchor height unless
+// the walk's ancestor IDs disagree with the last block applied meanwhile.
 func (e *blockApplier) establishAnchor(anchor *anchorChain, low int64, ids []anchoredID) error {
 	e.mtx.Lock()
 	defer e.mtx.Unlock()

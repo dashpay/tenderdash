@@ -342,7 +342,7 @@ func witnessTrustAnchorOptions(
 	initialHeight int64,
 	lightBlocks blocksync.LightBlockFetcher,
 ) ([]blocksync.OptionFunc, error) {
-	height, blockID, ok, err := cfg.Parse()
+	height, hash, ok, err := cfg.Parse()
 	switch {
 	case err != nil:
 		return nil, fmt.Errorf("invalid witness-trust-anchor: %w", err)
@@ -353,7 +353,7 @@ func witnessTrustAnchorOptions(
 			"correct or remove the anchor", height, initialHeight)
 	}
 	return []blocksync.OptionFunc{
-		blocksync.WithTrustAnchor(blocksync.TrustAnchor{Height: height, BlockID: blockID}, lightBlocks),
+		blocksync.WithTrustAnchor(blocksync.TrustAnchor{Height: height, Hash: hash}, lightBlocks),
 	}, nil
 }
 

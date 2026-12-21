@@ -698,18 +698,15 @@ namespace = "{{ .Instrumentation.Namespace }}"
 #######################################################
 [witness-trust-anchor]
 
-# Optional height and complete BlockID (including part-set header and state ID)
-# of a block whose witnesses, and those of its proven ancestors, block sync may
-# omit. Leave all fields unset (the default) to validate every witness.
+# Optional height and 32-byte header hash (hex) of a trusted block.
+# Block sync may omit witnesses for this block and its proven ancestors.
+# Leave both fields unset (the default) to validate every witness.
 # Releases ship no anchor. While the anchor height is above the synced height,
 # block sync does not hand over to consensus. Working name: the section and keys
 # may change before release.
 {{- with or .WitnessTrustAnchor DefaultWitnessTrustAnchor }}
 height = {{ .Height }}
 hash = "{{ .Hash }}"
-parts-total = {{ .PartsTotal }}
-parts-hash = "{{ .PartsHash }}"
-state-id = "{{ .StateID }}"
 {{- end }}
 `
 

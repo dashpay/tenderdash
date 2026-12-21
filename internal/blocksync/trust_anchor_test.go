@@ -111,11 +111,11 @@ func newTestWalker(logger log.Logger, peers *InMemPeerStore, fetcher LightBlockF
 	}
 }
 
-func requireEstablished(t *testing.T, want map[int64]types.BlockID, low int64, ids []anchoredID, from, to int64) {
+func requireEstablished(t *testing.T, want map[int64]types.BlockID, low int64, ids []anchoredID, from, anchorHeight int64) {
 	t.Helper()
 	require.Equal(t, from, low)
-	require.Len(t, ids, int(to-from+1))
-	for h := from; h <= to; h++ {
+	require.Len(t, ids, int(anchorHeight-from))
+	for h := from; h < anchorHeight; h++ {
 		require.True(t, want[h].Equals(ids[h-low].blockID()), "height %d", h)
 	}
 }
@@ -132,7 +132,7 @@ func TestAnchorWalkFromAnEmptyState(t *testing.T) {
 		}}
 
 		low, ids, err := newTestWalker(log.NewNopLogger(), peers, fetcher).walk(context.Background(),
-			TrustAnchor{Height: anchorHeight, BlockID: blockIDs[anchorHeight]}, sm.State{InitialHeight: initialHeight})
+			TrustAnchor{Height: anchorHeight, Hash: blockIDs[anchorHeight].Hash}, sm.State{InitialHeight: initialHeight})
 		require.NoError(t, err)
 		requireEstablished(t, blockIDs, low, ids, initialHeight, anchorHeight)
 	}
@@ -147,7 +147,7 @@ func TestAnchorWalkFromAnEmptyStateRefusesAPreviousBlockAtTheInitialHeight(t *te
 
 	// Initial height 2: its header names block 1.
 	_, _, err := newTestWalker(log.NewNopLogger(), peers, fetcher).walk(context.Background(),
-		TrustAnchor{Height: 3, BlockID: blockIDs[3]}, sm.State{InitialHeight: 2})
+		TrustAnchor{Height: 3, Hash: blockIDs[3].Hash}, sm.State{InitialHeight: 2})
 	require.ErrorIs(t, err, errAnchorNotConnected)
 	require.ErrorContains(t, err, "initial height 2")
 }
@@ -157,7 +157,7 @@ func TestAnchorWalkFromAnAppliedHeight(t *testing.T) {
 	peers := NewInMemPeerStore(newPeerData("a", 1, 7))
 	fetcher := &fakeLightBlockFetcher{byPeer: map[types.NodeID]map[int64]*types.LightBlock{"a": lightBlocks(headers)}}
 	walker := newTestWalker(log.NewNopLogger(), peers, fetcher)
-	anchor := TrustAnchor{Height: 5, BlockID: blockIDs[5]}
+	anchor := TrustAnchor{Height: 5, Hash: blockIDs[5].Hash}
 	state := sm.State{InitialHeight: 1, LastBlockHeight: 2, LastBlockID: blockIDs[2]}
 
 	low, ids, err := walker.walk(context.Background(), anchor, state)
@@ -176,14 +176,15 @@ func TestAnchorWalkFromAnAppliedHeight(t *testing.T) {
 
 // A state ID mismatch from every available provider leaves the walk pending.
 func TestAnchorWalkRetriesWhenStateIDIsUnavailable(t *testing.T) {
-	headers, blockIDs := buildAnchorTestChain(t, 1, 1)
-	peers := NewInMemPeerStore(newPeerData("a", 1, 2), newPeerData("b", 1, 2))
+	headers, _ := buildAnchorTestChain(t, 1, 2)
+	// Only the state ID below the anchor disagrees with the served header.
+	headers[2].LastBlockID.StateID[0] ^= 0xff
+	peers := NewInMemPeerStore(newPeerData("a", 1, 3), newPeerData("b", 1, 3))
 	fetcher := &fakeLightBlockFetcher{byPeer: map[types.NodeID]map[int64]*types.LightBlock{
 		"a": lightBlocks(headers),
 		"b": lightBlocks(headers),
 	}}
-	anchor := TrustAnchor{Height: 1, BlockID: blockIDs[1].Copy()}
-	anchor.BlockID.StateID[0] ^= 0xff
+	anchor := TrustAnchor{Height: 2, Hash: headers[2].Hash()}
 	walker := newTestWalker(log.NewNopLogger(), peers, fetcher)
 	walker.passed = func() bool { return fetcher.count() >= 3 }
 
@@ -213,7 +214,7 @@ func TestAnchorWalkAsksAnotherPeer(t *testing.T) {
 	}}
 
 	low, ids, err := newTestWalker(log.NewNopLogger(), peers, fetcher).walk(context.Background(),
-		TrustAnchor{Height: 4, BlockID: blockIDs[4]}, sm.State{InitialHeight: 1})
+		TrustAnchor{Height: 4, Hash: blockIDs[4].Hash}, sm.State{InitialHeight: 1})
 	require.NoError(t, err)
 	requireEstablished(t, blockIDs, low, ids, 1, 4)
 	require.False(t, fetcher.requested("at anchor", 4))
@@ -227,8 +228,8 @@ func TestAnchorWalkKeepsAskingWhileNoPeerServesTheAnchor(t *testing.T) {
 	headers, blockIDs := buildAnchorTestChain(t, 1, 3)
 	peers := NewInMemPeerStore(newPeerData("a", 1, 4))
 	fetcher := &fakeLightBlockFetcher{byPeer: map[types.NodeID]map[int64]*types.LightBlock{"a": lightBlocks(headers)}}
-	anchor := TrustAnchor{Height: 3, BlockID: blockIDs[3].Copy()}
-	anchor.BlockID.Hash[0] ^= 0xff
+	anchor := TrustAnchor{Height: 3, Hash: bytes.Clone(blockIDs[3].Hash)}
+	anchor.Hash[0] ^= 0xff
 	var logs bytes.Buffer
 	logger, err := log.NewLogger(log.LogLevelError, &logs)
 	require.NoError(t, err)
@@ -237,7 +238,7 @@ func TestAnchorWalkKeepsAskingWhileNoPeerServesTheAnchor(t *testing.T) {
 
 	_, _, err = walker.walk(context.Background(), anchor, sm.State{InitialHeight: 1})
 	require.ErrorIs(t, err, errAnchorPassed)
-	require.Contains(t, logs.String(), "with a different hash or state ID")
+	require.Contains(t, logs.String(), "with a different hash, asking again")
 }
 
 // An anchor height above every peer's latest block, such as a mistyped one,
@@ -256,7 +257,7 @@ func TestAnchorWalkAboveEveryPeerIsReportedWithoutAllocating(t *testing.T) {
 		return rounds > 3
 	}
 
-	_, _, err = walker.walk(context.Background(), TrustAnchor{Height: 1 << 50, BlockID: blockIDs[1]}, sm.State{InitialHeight: 1})
+	_, _, err = walker.walk(context.Background(), TrustAnchor{Height: 1 << 50, Hash: blockIDs[1].Hash}, sm.State{InitialHeight: 1})
 	require.ErrorIs(t, err, errAnchorPassed)
 	require.Zero(t, fetcher.count())
 	require.Contains(t, logs.String(), "no peer has reached the witness trust anchor height")
@@ -286,11 +287,6 @@ func TestHeldAnchorMismatch(t *testing.T) {
 		state.LastBlockID = bid
 		lastCommit = commit
 	}
-	otherPartSet := func(id types.BlockID) types.BlockID {
-		id = id.Copy()
-		id.PartSetHeader.Total++
-		return id
-	}
 	noLastBlockID := state
 	noLastBlockID.LastBlockID = types.BlockID{}
 
@@ -301,13 +297,13 @@ func TestHeldAnchorMismatch(t *testing.T) {
 		anchor   TrustAnchor
 		mismatch bool
 	}{
-		{"at the last height, equal", state, bs, TrustAnchor{3, blockIDs[3]}, false},
-		{"at the last height, another part-set header", state, bs, TrustAnchor{3, otherPartSet(blockIDs[3])}, true},
-		{"below the last height, equal", state, bs, TrustAnchor{1, blockIDs[1]}, false},
-		{"below the last height, another part-set header", state, bs, TrustAnchor{1, otherPartSet(blockIDs[1])}, true},
+		{"at the last height, equal", state, bs, TrustAnchor{3, blockIDs[3].Hash}, false},
+		{"at the last height, another hash", state, bs, TrustAnchor{3, blockIDs[1].Hash}, true},
+		{"below the last height, equal", state, bs, TrustAnchor{1, blockIDs[1].Hash}, false},
+		{"below the last height, another hash", state, bs, TrustAnchor{1, blockIDs[3].Hash}, true},
 		{"below the last height, block not held", state, store.NewBlockStore(dbm.NewMemDB()),
-			TrustAnchor{1, otherPartSet(blockIDs[1])}, false},
-		{"at the last height, no last block ID", noLastBlockID, bs, TrustAnchor{3, otherPartSet(blockIDs[3])}, false},
+			TrustAnchor{1, blockIDs[3].Hash}, false},
+		{"at the last height, no last block ID", noLastBlockID, bs, TrustAnchor{3, blockIDs[1].Hash}, false},
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -344,16 +340,12 @@ func newAnchoredWitnessChain(ctx context.Context, t *testing.T) anchoredWitnessC
 	}
 }
 
-func (wb witnessBlock) blockID() types.BlockID {
-	return wb.block.BlockID(types.NewPartSetFromData(wb.served, types.BlockPartSizeBytes))
-}
-
-// anchorAt establishes id as the anchor at height 1, as a connected walk does.
-func (c anchoredWitnessChain) anchorAt(t *testing.T, id types.BlockID) *anchorChain {
+// anchorAt establishes the anchor hash at height 1, as a connected walk does.
+func (c anchoredWitnessChain) anchorAt(t *testing.T, hash []byte) *anchorChain {
 	t.Helper()
-	anchor := &anchorChain{anchor: TrustAnchor{Height: 1, BlockID: id}}
+	anchor := &anchorChain{anchor: TrustAnchor{Height: 1, Hash: hash}}
 	c.applier.setAnchor(anchor)
-	require.NoError(t, c.applier.establishAnchor(anchor, 1, []anchoredID{packBlockID(id)}))
+	require.NoError(t, c.applier.establishAnchor(anchor, 1, nil))
 	return anchor
 }
 
@@ -364,7 +356,7 @@ func TestApplyOmitsTheWitnessesOfAnAnchoredBlock(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	c := newAnchoredWitnessChain(ctx, t)
-	c.anchorAt(t, c.block.blockID())
+	c.anchorAt(t, c.block.block.Header.Hash())
 
 	require.NoError(t, c.applier.ApplyBytes(ctx, c.block.served, c.block.commit, nil))
 
@@ -405,7 +397,7 @@ func TestApplyRefusesABlockOtherThanTheAnchoredOne(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	c := newAnchoredWitnessChain(ctx, t)
-	c.anchorAt(t, c.block.blockID())
+	c.anchorAt(t, c.block.block.Header.Hash())
 
 	err := c.applier.ApplyBytes(ctx, c.other.served, c.other.commit, c.other.sidecar)
 	require.ErrorIs(t, err, errNotAnchoredBlock)
@@ -418,7 +410,7 @@ func TestApplyChecksCommittedPartsBeforeOmittingWitnesses(t *testing.T) {
 	defer cancel()
 	c := newAnchoredWitnessChain(ctx, t)
 	committed := c.block.commit.BlockID
-	anchor := c.anchorAt(t, committed)
+	anchor := c.anchorAt(t, committed.Hash)
 
 	// The extra field changes the parts but leaves the decoded header intact.
 	served := withUnknownField(t, c.block.block)
@@ -441,25 +433,23 @@ func TestApplyChecksCommittedPartsBeforeOmittingWitnesses(t *testing.T) {
 	require.True(t, c.app.requests[0].WitnessesOmitted)
 }
 
-// Test vector: an anchor whose hash matches the served block and whose
-// part-set header does not omits nothing for the anchor block itself: the
-// anchor is rejected and that block is processed with its witnesses.
-func TestApplyAnchorWithTheBlockHashAndAnotherPartSetHeaderOmitsNothingForTheAnchorBlock(t *testing.T) {
+// Below the anchor even a verified block with the expected hash must match
+// the complete LastBlockID from the next header.
+func TestApplyChecksAncestorPartsBelowTheAnchor(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	c := newAnchoredWitnessChain(ctx, t)
-	id := c.block.blockID().Copy()
-	id.PartSetHeader.Total++
-	anchor := c.anchorAt(t, id)
+	r := newAnchoredRange(ctx, t, 2)
+	ancestor := r.blocks[0]
+	header := r.blocks[1].block.Header
+	header.LastBlockID.PartSetHeader.Total++
+	anchor := &anchorChain{anchor: TrustAnchor{Height: 2, Hash: header.Hash()}}
+	r.applier.setAnchor(anchor)
+	require.NoError(t, r.applier.establishAnchor(anchor, 1, []anchoredID{packBlockID(header.LastBlockID)}))
 
-	require.ErrorIs(t, c.applier.ApplyBytes(ctx, c.block.served, c.block.commit, nil), errSidecarNeeded)
-	require.Empty(t, c.app.requests)
-	require.False(t, anchor.covers(1))
-	require.False(t, anchor.holdsHandover(1))
-
-	require.NoError(t, c.applier.ApplyBytes(ctx, c.block.served, c.block.commit, c.block.sidecar))
-	require.Equal(t, types.WitnessStatusValidated, c.applier.store.(*store.BlockStore).LoadWitnessStatus(1))
-	require.False(t, c.app.requests[0].WitnessesOmitted)
+	err := r.applier.ApplyBytes(ctx, ancestor.served, ancestor.commit, nil)
+	require.ErrorIs(t, err, errNotAnchoredBlock)
+	require.Zero(t, r.applier.store.Height())
+	require.Empty(t, r.app.requests)
 }
 
 // A walk that connects lets the block waiting for its sidecar apply with its
@@ -474,7 +464,7 @@ func TestConnectedAnchorAppliesTheBlockWaitingForItsSidecar(t *testing.T) {
 	resultCh := make(chan workerpool.Result, 1)
 	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), c.applier,
 		WithWorkerPool(workerpool.New(1, workerpool.WithResultCh(resultCh))),
-		WithTrustAnchor(TrustAnchor{Height: 1, BlockID: c.block.blockID()}, fetcher))
+		WithTrustAnchor(TrustAnchor{Height: 1, Hash: c.block.block.Header.Hash()}, fetcher))
 	pool.setWitnessParams(c.applier.State().ConsensusParams)
 	pool.AddPeer(newPeerData("header peer", 1, 2))
 	resp, err := BlockResponseFromProto(&bcproto.BlockResponse{Block: c.block.served, Commit: c.block.commit.ToProto()},
@@ -508,7 +498,7 @@ func TestUnconnectedAnchorOmitsNothing(t *testing.T) {
 		"header peer": lightBlocks(headers),
 	}}
 	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), c.applier,
-		WithTrustAnchor(TrustAnchor{Height: 2, BlockID: blockIDs[2]}, fetcher))
+		WithTrustAnchor(TrustAnchor{Height: 2, Hash: blockIDs[2].Hash}, fetcher))
 	pool.AddPeer(newPeerData("header peer", 1, 3))
 
 	state := c.applier.State()
@@ -525,7 +515,7 @@ func TestPeerServingAnotherBlockForAnAnchoredHeightIsFaulty(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	c := newAnchoredWitnessChain(ctx, t)
-	c.anchorAt(t, c.block.blockID())
+	c.anchorAt(t, c.block.block.Header.Hash())
 	blockClient := clientmocks.NewBlockClient(t)
 	pool, resultCh := newWitnessPool(t, blockClient, c.applier, log.NewNopLogger(), newPeerData("bad", 1, 10))
 	resp, err := BlockResponseFromProto(&bcproto.BlockResponse{Block: c.other.served, Commit: c.other.commit.ToProto()},
@@ -623,8 +613,8 @@ func TestAnchorChainHoldsHandoverUpToTheAnchorHeight(t *testing.T) {
 // ran.
 func TestEstablishAnchorChecksTheBlockAppliedMeanwhile(t *testing.T) {
 	_, blockIDs := buildAnchorTestChain(t, 1, 5)
-	ids := make([]anchoredID, 0, 5)
-	for h := int64(1); h <= 5; h++ {
+	ids := make([]anchoredID, 0, 4)
+	for h := int64(1); h < 5; h++ {
 		ids = append(ids, packBlockID(blockIDs[h]))
 	}
 	other := blockIDs[2].Copy()
@@ -641,7 +631,7 @@ func TestEstablishAnchorChecksTheBlockAppliedMeanwhile(t *testing.T) {
 	}
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
-			anchor := &anchorChain{anchor: TrustAnchor{Height: 5, BlockID: blockIDs[5]}}
+			anchor := &anchorChain{anchor: TrustAnchor{Height: 5, Hash: blockIDs[5].Hash}}
 			applier := newBlockApplier(nil, nil, applierWithState(tc.state))
 
 			err := applier.establishAnchor(anchor, 1, ids)
@@ -661,11 +651,11 @@ func TestEstablishAnchorChecksTheBlockAppliedMeanwhile(t *testing.T) {
 func TestStallSnapshotDoesNotAwaitAnOmittedSidecar(t *testing.T) {
 	_, blockIDs := buildAnchorTestChain(t, 1, 1)
 	pool := NewSynchronizer(1, nil, newBlockApplier(nil, nil),
-		WithTrustAnchor(TrustAnchor{Height: 1, BlockID: blockIDs[1]}, nil))
+		WithTrustAnchor(TrustAnchor{Height: 1, Hash: blockIDs[1].Hash}, nil))
 	pool.pendingToApply[1] = pendingWitnessBlock(1, 1, true)
 	require.True(t, pool.stallSnapshot().awaitingSidecar)
 
-	pool.anchor.establish(1, []anchoredID{packBlockID(blockIDs[1])})
+	pool.anchor.establish(1, nil)
 	require.False(t, pool.stallSnapshot().awaitingSidecar)
 }
 
@@ -682,10 +672,10 @@ func TestAnchorWalkRefusesAResponseForAnotherHeight(t *testing.T) {
 	walker := newTestWalker(logger, peers, fetcher)
 	walker.passed = func() bool { return fetcher.count() >= 2 }
 
-	_, _, err = walker.walk(context.Background(), TrustAnchor{Height: 2, BlockID: blockIDs[2]}, sm.State{InitialHeight: 1})
+	_, _, err = walker.walk(context.Background(), TrustAnchor{Height: 2, Hash: blockIDs[2].Hash}, sm.State{InitialHeight: 1})
 	require.ErrorIs(t, err, errAnchorPassed)
 	require.Contains(t, logs.String(), "no peer serves a header below the witness trust anchor")
-	require.NotContains(t, logs.String(), "with a different hash or state ID")
+	require.NotContains(t, logs.String(), "with a different hash, asking again")
 }
 
 // anchoredRange is a chain of committed witness blocks from height 1 and an
@@ -742,7 +732,7 @@ func TestSynchronizerAppliesAnAnchoredRangeWithWitnessesOmitted(t *testing.T) {
 	defer cancel()
 	const anchorHeight = 3
 	r := newAnchoredRange(ctx, t, anchorHeight)
-	pool := r.syncFrom(ctx, t, TrustAnchor{Height: anchorHeight, BlockID: r.blocks[anchorHeight-1].blockID()})
+	pool := r.syncFrom(ctx, t, TrustAnchor{Height: anchorHeight, Hash: r.blocks[anchorHeight-1].block.Header.Hash()})
 
 	pool.connectAnchor(ctx, r.applier.State())
 	require.Empty(t, pool.witnessHeights())
@@ -751,62 +741,16 @@ func TestSynchronizerAppliesAnAnchoredRangeWithWitnessesOmitted(t *testing.T) {
 	height, _ := pool.GetStatus()
 	require.Equal(t, int64(anchorHeight+1), height)
 	bs := r.applier.store.(*store.BlockStore)
+	// The operator supplied only a hash. The full committed ID is retained.
+	committed := r.blocks[anchorHeight-1].commit.BlockID
+	require.Equal(t, committed, r.applier.State().LastBlockID)
+	require.Equal(t, committed, bs.LoadBlockMeta(anchorHeight).BlockID)
+	require.False(t, pool.anchor.covers(anchorHeight))
 	require.Len(t, r.app.requests, anchorHeight)
 	for h := int64(1); h <= anchorHeight; h++ {
 		require.Equal(t, types.WitnessStatusOmitted, bs.LoadWitnessStatus(h), "height %d", h)
 		require.True(t, r.app.requests[h-1].WitnessesOmitted, "height %d", h)
 	}
-}
-
-// An anchor with the hash of the committed block at its height and another
-// part-set header: the blocks below it, proven by the hash chain, are applied
-// with their witnesses omitted; at the anchor height the anchor is rejected with
-// an error naming the setting, the anchor block's sidecar is requested and the
-// block is validated with it, and the handover is no longer held.
-func TestSynchronizerRejectsAnAnchorWithAnotherPartSetHeaderAtItsHeight(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	const anchorHeight = 4
-	r := newAnchoredRange(ctx, t, anchorHeight)
-	var logs bytes.Buffer
-	logger, err := log.NewLogger(log.LogLevelError, &logs)
-	require.NoError(t, err)
-	r.applier.logger = logger
-	anchorID := r.blocks[anchorHeight-1].blockID().Copy()
-	anchorID.PartSetHeader.Total++
-	pool := r.syncFrom(ctx, t, TrustAnchor{Height: anchorHeight, BlockID: anchorID})
-
-	pool.connectAnchor(ctx, r.applier.State())
-	require.True(t, pool.anchor.covers(anchorHeight), "the walk checks hashes and state IDs only")
-	require.NoError(t, pool.consumeJobResult(ctx, ctx))
-
-	bs := r.applier.store.(*store.BlockStore)
-	require.Equal(t, int64(anchorHeight-1), bs.Height())
-	for h := int64(1); h < anchorHeight; h++ {
-		require.Equal(t, types.WitnessStatusOmitted, bs.LoadWitnessStatus(h), "height %d", h)
-	}
-	require.Contains(t, logs.String(), "witness trust anchor names the committed block with another part-set header")
-	require.Contains(t, logs.String(), "witness-trust-anchor")
-	require.False(t, pool.anchor.covers(anchorHeight))
-	require.False(t, pool.anchor.holdsHandover(anchorHeight))
-	idsLen, idsCap, rejected, _ := pool.anchor.snapshotState()
-	require.Zero(t, idsLen)
-	require.Zero(t, idsCap)
-	require.True(t, rejected)
-	require.Equal(t, []int64{anchorHeight}, pool.witnessHeights(), "the anchor block's sidecar is requested")
-
-	wb := r.blocks[anchorHeight-1]
-	reqID, _ := pool.reserveWitnessRequest(anchorHeight, "witness peer", nil)
-	require.True(t, pool.addWitness(WitnessResponse{
-		PeerID:    "witness peer",
-		Height:    anchorHeight,
-		Witness:   wb.sidecar,
-		requestID: reqID,
-	}))
-	require.NoError(t, pool.applyPending(ctx, ctx))
-	require.Equal(t, int64(anchorHeight), bs.Height())
-	require.Equal(t, types.WitnessStatusValidated, bs.LoadWitnessStatus(anchorHeight))
-	require.False(t, r.app.requests[len(r.app.requests)-1].WitnessesOmitted)
 }
 
 type syncBuffer struct {
@@ -850,17 +794,16 @@ func (r anchoredRange) applyAllWithWitnesses(ctx context.Context, t *testing.T, 
 }
 
 // newMismatchedAnchorSync builds a synchronizer over an anchoredRange with a
-// mismatched anchor ID and a peer advertising its tip at anchorHeight.
+// mismatched anchor hash and a peer advertising its tip at anchorHeight.
 func newMismatchedAnchorSync(
 	ctx context.Context,
 	t *testing.T,
 	anchorHeight int64,
-	mutate func(*types.BlockID),
 ) (anchoredRange, *Synchronizer, *clockwork.FakeClock, *syncBuffer) {
 	t.Helper()
 	r := newAnchoredRange(ctx, t, anchorHeight)
-	badID := r.blocks[anchorHeight-1].blockID().Copy()
-	mutate(&badID)
+	badHash := r.blocks[anchorHeight-1].block.Header.Hash()
+	badHash[0] ^= 0xff
 	clock := clockwork.NewFakeClock()
 	logs := &syncBuffer{}
 	logger, err := log.NewLogger(log.LogLevelError, logs)
@@ -868,7 +811,7 @@ func newMismatchedAnchorSync(
 	pool := NewSynchronizer(1, clientmocks.NewBlockClient(t), r.applier,
 		WithClock(clock),
 		WithLogger(logger),
-		WithTrustAnchor(TrustAnchor{Height: anchorHeight, BlockID: badID}, &fakeLightBlockFetcher{}))
+		WithTrustAnchor(TrustAnchor{Height: anchorHeight, Hash: badHash}, &fakeLightBlockFetcher{}))
 	pool.lastAdvance = clock.Now()
 	pool.lastBlockTime = clock.Now()
 	pool.setWitnessParams(r.applier.State().ConsensusParams)
@@ -887,9 +830,7 @@ func TestWaitForSyncReportsHeldAnchorMismatchOnHandoverWhileWalkerWaits(t *testi
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	r, pool, clock, logs := newMismatchedAnchorSync(ctx, t, anchorHeight, func(id *types.BlockID) {
-		id.Hash[0] ^= 0xff
-	})
+	r, pool, clock, logs := newMismatchedAnchorSync(ctx, t, anchorHeight)
 
 	walkCtx, cancelWalk := context.WithCancel(ctx)
 	walkDone := make(chan struct{})
@@ -932,9 +873,7 @@ func TestWaitForSyncShutdownDoesNotEmitHandoverAnchorMismatch(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	r, pool, clock, logs := newMismatchedAnchorSync(ctx, t, anchorHeight, func(id *types.BlockID) {
-		id.Hash[0] ^= 0xff
-	})
+	r, pool, clock, logs := newMismatchedAnchorSync(ctx, t, anchorHeight)
 
 	syncCtx, cancelSync := context.WithCancel(ctx)
 	walkDone := make(chan struct{})
@@ -968,29 +907,25 @@ func TestHeldAnchorMismatchDiagnosticEmittedOnce(t *testing.T) {
 
 	cases := []struct {
 		name      string
-		mutate    func(*types.BlockID)
 		before    func(context.Context, *Synchronizer, sm.State)
 		wantCount int
 	}{
 		{
-			name:   "startup check followed by handover",
-			mutate: func(id *types.BlockID) { id.Hash[0] ^= 0xff },
+			name: "startup check followed by handover",
 			before: func(ctx context.Context, pool *Synchronizer, state sm.State) {
 				pool.startAnchor(ctx, state)
 			},
 			wantCount: 1,
 		},
 		{
-			name:   "walker errAnchorPassed followed by handover",
-			mutate: func(id *types.BlockID) { id.Hash[0] ^= 0xff },
+			name: "walker errAnchorPassed followed by handover",
 			before: func(ctx context.Context, pool *Synchronizer, state sm.State) {
 				pool.connectAnchor(ctx, state)
 			},
 			wantCount: 1,
 		},
 		{
-			name:   "rejected anchor does not emit held mismatch on handover",
-			mutate: func(id *types.BlockID) { id.PartSetHeader.Total++ },
+			name: "rejected anchor does not emit held mismatch on handover",
 			before: func(_ context.Context, pool *Synchronizer, _ sm.State) {
 				pool.anchor.reject()
 			},
@@ -1002,7 +937,7 @@ func TestHeldAnchorMismatchDiagnosticEmittedOnce(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
-			r, pool, clock, logs := newMismatchedAnchorSync(ctx, t, anchorHeight, tc.mutate)
+			r, pool, clock, logs := newMismatchedAnchorSync(ctx, t, anchorHeight)
 			r.applyAllWithWitnesses(ctx, t, pool)
 
 			tc.before(ctx, pool, r.applier.State())
@@ -1050,7 +985,7 @@ func TestSynchronizerReleasesAnchorIDsAfterSyncAndHandover(t *testing.T) {
 
 	releaseBlocks := make(chan struct{})
 	releaseWitnesses := make(chan struct{})
-	anchor := TrustAnchor{Height: anchorHeight, BlockID: r.blocks[anchorHeight-1].blockID()}
+	anchor := TrustAnchor{Height: anchorHeight, Hash: r.blocks[anchorHeight-1].block.Header.Hash()}
 	fetcher := &fakeLightBlockFetcher{byPeer: map[types.NodeID]map[int64]*types.LightBlock{
 		"header peer": r.lightBlocks,
 	}}
@@ -1109,8 +1044,8 @@ func TestSynchronizerReleasesAnchorIDsAfterSyncAndHandover(t *testing.T) {
 	}, 5*time.Second, time.Millisecond)
 
 	idsLen, idsCap, rejected, _ := pool.anchor.snapshotState()
-	require.Equal(t, anchorHeight, idsLen)
-	require.GreaterOrEqual(t, idsCap, anchorHeight)
+	require.Equal(t, anchorHeight-1, idsLen)
+	require.GreaterOrEqual(t, idsCap, anchorHeight-1)
 	require.False(t, rejected)
 
 	// Serve blocks: heights 1..anchorHeight apply without witnesses; higher blocks wait for sidecars.
@@ -1190,7 +1125,7 @@ func TestSynchronizerDrainReleasesAnchorIDsOnShutdownBeforeAnchor(t *testing.T) 
 	logger, err := log.NewLogger(log.LogLevelError, logs)
 	require.NoError(t, err)
 
-	anchor := TrustAnchor{Height: anchorHeight, BlockID: r.blocks[anchorHeight-1].blockID()}
+	anchor := TrustAnchor{Height: anchorHeight, Hash: r.blocks[anchorHeight-1].block.Header.Hash()}
 	fetcher := &fakeLightBlockFetcher{byPeer: map[types.NodeID]map[int64]*types.LightBlock{
 		"header peer": r.lightBlocks,
 	}}
@@ -1218,8 +1153,8 @@ func TestSynchronizerDrainReleasesAnchorIDsOnShutdownBeforeAnchor(t *testing.T) 
 	}, 5*time.Second, time.Millisecond)
 
 	idsLen, idsCap, rejected, heldChecked := pool.anchor.snapshotState()
-	require.Equal(t, anchorHeight, idsLen)
-	require.GreaterOrEqual(t, idsCap, anchorHeight)
+	require.Equal(t, anchorHeight-1, idsLen)
+	require.GreaterOrEqual(t, idsCap, anchorHeight-1)
 	require.False(t, rejected)
 	require.False(t, heldChecked)
 
@@ -1244,8 +1179,8 @@ func TestSynchronizerHandoverJoinsWalkerAndPreservesMismatchDiagnostic(t *testin
 	defer cancel()
 
 	r := newAnchoredRange(ctx, t, anchorHeight)
-	badID := r.blocks[anchorHeight-1].blockID().Copy()
-	badID.Hash[0] ^= 0xff
+	badHash := r.blocks[anchorHeight-1].block.Header.Hash()
+	badHash[0] ^= 0xff
 	clock := clockwork.NewFakeClock()
 	logs := &syncBuffer{}
 	logger, err := log.NewLogger(log.LogLevelError, logs)
@@ -1292,7 +1227,7 @@ func TestSynchronizerHandoverJoinsWalkerAndPreservesMismatchDiagnostic(t *testin
 		WithClock(clock),
 		WithLogger(logger),
 		WithWorkerPool(workerpool.New(4)),
-		WithTrustAnchor(TrustAnchor{Height: anchorHeight, BlockID: badID}, &fakeLightBlockFetcher{}))
+		WithTrustAnchor(TrustAnchor{Height: anchorHeight, Hash: badHash}, &fakeLightBlockFetcher{}))
 	pool.AddPeer(peerWithWitnessBase("peer", 1, anchorHeight, 1))
 
 	require.NoError(t, pool.Start(ctx))

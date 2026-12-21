@@ -1169,11 +1169,8 @@ func (cfg *StateSyncConfig) ValidateBasic() error {
 // (no anchor). While the anchor height is above the synced height, block sync
 // does not hand over to consensus. The section and key names are working names.
 type WitnessTrustAnchorConfig struct {
-	Height     int64  `mapstructure:"height"`
-	Hash       string `mapstructure:"hash"`
-	PartsTotal uint32 `mapstructure:"parts-total"`
-	PartsHash  string `mapstructure:"parts-hash"`
-	StateID    string `mapstructure:"state-id"`
+	Height int64  `mapstructure:"height"`
+	Hash   string `mapstructure:"hash"`
 }
 
 // DefaultWitnessTrustAnchorConfig returns an unset witness trust anchor config.
@@ -1205,7 +1202,7 @@ func (cfg *WitnessTrustAnchorConfig) UnmarshalMapstructure(input any) error {
 		DisableUnmarshaler: true, // avoid calling this method recursively
 		WeaklyTypedInput:   false,
 		ErrorUnused:        true,
-		DecodeHook:         mapstructure.ComposeDecodeHookFunc(parseAnchorDecimal, checkAnchorRange),
+		DecodeHook:         parseAnchorHeight,
 		// Match Viper's lowercase keys without EqualFold's extra Unicode aliases.
 		MatchName: func(key, tag string) bool {
 			return strings.ToLower(key) == tag
@@ -1221,94 +1218,46 @@ func (cfg *WitnessTrustAnchorConfig) UnmarshalMapstructure(input any) error {
 	return nil
 }
 
-// The built-in string hooks interpret a leading zero as octal.
-func parseAnchorDecimal(from, to reflect.Value) (any, error) {
-	if from.Kind() == reflect.String {
-		switch to.Kind() {
-		case reflect.Int64:
+// parseAnchorHeight keeps leading zeros decimal and rejects unsigned overflow.
+// The built-in hook uses base zero and mapstructure narrows integers unchecked.
+func parseAnchorHeight(from, to reflect.Value) (any, error) {
+	if to.Kind() == reflect.Int64 {
+		if from.Kind() == reflect.String {
 			return strconv.ParseInt(from.String(), 10, 64)
-		case reflect.Uint32:
-			return strconv.ParseUint(from.String(), 10, 32)
 		}
-	}
-	return from.Interface(), nil
-}
-
-// mapstructure narrows integers without checking for overflow.
-func checkAnchorRange(from, to reflect.Value) (any, error) {
-	switch to.Kind() {
-	case reflect.Int64:
 		if from.CanUint() && from.Uint() > math.MaxInt64 {
 			return nil, fmt.Errorf("%d overflows int64", from.Uint())
 		}
-	case reflect.Uint32:
-		if (from.CanInt() && from.Int() > math.MaxUint32) || (from.CanUint() && from.Uint() > math.MaxUint32) {
-			return nil, fmt.Errorf("%d overflows uint32", from.Interface())
-		}
 	}
 	return from.Interface(), nil
 }
 
-// ValidateBasic checks that the anchor is either completely unset or a valid
-// height and complete BlockID.
+// ValidateBasic checks that the anchor is unset or a valid height and header hash.
 func (cfg *WitnessTrustAnchorConfig) ValidateBasic() error {
 	_, _, _, err := cfg.Parse()
 	return err
 }
 
-// Parse decodes the anchor into a height and complete BlockID. It reports
-// ok == false when no anchor is configured.
-func (cfg *WitnessTrustAnchorConfig) Parse() (int64, types.BlockID, bool, error) {
-	if cfg == nil || (cfg.Height == 0 && cfg.Hash == "" && cfg.PartsTotal == 0 && cfg.PartsHash == "" && cfg.StateID == "") {
-		return 0, types.BlockID{}, false, nil
+// Parse decodes the anchor height and header hash. It reports ok == false
+// when no anchor is configured.
+func (cfg *WitnessTrustAnchorConfig) Parse() (int64, []byte, bool, error) {
+	if cfg == nil || (cfg.Height == 0 && cfg.Hash == "") {
+		return 0, nil, false, nil
 	}
 	if cfg.Height <= 0 {
-		return 0, types.BlockID{}, false, errors.New("height must be positive")
+		return 0, nil, false, errors.New("height must be positive")
 	}
-	hash, err := decodeAnchorHash("hash", cfg.Hash)
+	if cfg.Hash == "" {
+		return 0, nil, false, errors.New("hash is required when witness-trust-anchor is set")
+	}
+	hash, err := hex.DecodeString(cfg.Hash)
 	if err != nil {
-		return 0, types.BlockID{}, false, err
+		return 0, nil, false, fmt.Errorf("invalid hex in hash: %w", err)
 	}
-	if cfg.PartsTotal == 0 {
-		return 0, types.BlockID{}, false, errors.New("parts-total must be positive")
+	if len(hash) != crypto.HashSize {
+		return 0, nil, false, fmt.Errorf("hash must be %d bytes, got %d", crypto.HashSize, len(hash))
 	}
-	partsHash, err := decodeAnchorHash("parts-hash", cfg.PartsHash)
-	if err != nil {
-		return 0, types.BlockID{}, false, err
-	}
-	stateID, err := decodeAnchorHash("state-id", cfg.StateID)
-	if err != nil {
-		return 0, types.BlockID{}, false, err
-	}
-	blockID := types.BlockID{
-		Hash: hash,
-		PartSetHeader: types.PartSetHeader{
-			Total: cfg.PartsTotal,
-			Hash:  partsHash,
-		},
-		StateID: stateID,
-	}
-	if err := blockID.ValidateBasic(); err != nil {
-		return 0, types.BlockID{}, false, fmt.Errorf("invalid block ID: %w", err)
-	}
-	if !blockID.IsComplete() {
-		return 0, types.BlockID{}, false, errors.New("block ID must be complete")
-	}
-	return cfg.Height, blockID, true, nil
-}
-
-func decodeAnchorHash(field, raw string) ([]byte, error) {
-	if raw == "" {
-		return nil, fmt.Errorf("%s is required when witness-trust-anchor is set", field)
-	}
-	bz, err := hex.DecodeString(raw)
-	if err != nil {
-		return nil, fmt.Errorf("invalid hex in %s: %w", field, err)
-	}
-	if len(bz) != crypto.HashSize {
-		return nil, fmt.Errorf("%s must be %d bytes, got %d", field, crypto.HashSize, len(bz))
-	}
-	return bz, nil
+	return cfg.Height, hash, true, nil
 }
 
 //-----------------------------------------------------------------------------

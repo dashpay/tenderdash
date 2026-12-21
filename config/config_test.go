@@ -14,8 +14,6 @@ import (
 	"github.com/spf13/viper"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-
-	"github.com/dashpay/tenderdash/types"
 )
 
 func TestDefaultConfig(t *testing.T) {
@@ -184,26 +182,23 @@ func TestStateSyncConfigValidateBasic(t *testing.T) {
 func TestWitnessTrustAnchorConfigUnmarshalMapstructure(t *testing.T) {
 	cfg := WitnessTrustAnchorConfig{Hash: "unchanged"}
 	require.NoError(t, cfg.UnmarshalMapstructure(map[string]any{
-		"HEIGHT": "010", "Parts-Total": "008",
+		"HEIGHT": "010",
 	}))
-	require.Equal(t, WitnessTrustAnchorConfig{Height: 10, PartsTotal: 8, Hash: "unchanged"}, cfg)
+	require.Equal(t, WitnessTrustAnchorConfig{Height: 10, Hash: "unchanged"}, cfg)
 
 	require.NoError(t, cfg.UnmarshalMapstructure(map[string]any{
-		"height": uint64(math.MaxInt64), "parts-total": int64(math.MaxUint32),
+		"height": uint64(math.MaxInt64),
 	}))
 	require.Equal(t, int64(math.MaxInt64), cfg.Height)
-	require.Equal(t, uint32(math.MaxUint32), cfg.PartsTotal)
 
 	for name, input := range map[string]map[string]any{
-		"unknown key":     {"height": 42, "part-total": 2},
-		"long s in key":   {"ſtate-id": "value"},
+		"unknown key":     {"height": 42, "parts-total": 2},
+		"long s in key":   {"haſh": "value"},
 		"duplicate key":   {"height": 42, "HEIGHT": 43},
 		"named integer":   {"height": time.Duration(42)},
-		"named string":    {"parts-total": json.Number("3")},
+		"named string":    {"height": json.Number("3")},
 		"height overflow": {"height": uint64(math.MaxInt64) + 1},
-		"parts overflow":  {"height": 42, "parts-total": uint64(5_000_000_000)},
 		"hex height":      {"height": "0x10"},
-		"hex parts":       {"parts-total": "0x10"},
 		"nil value":       {"height": nil},
 		"non-string hash": {"hash": 1},
 	} {
@@ -217,8 +212,6 @@ func TestWitnessTrustAnchorConfigUnmarshalMapstructure(t *testing.T) {
 
 func TestWitnessTrustAnchorConfigValidateBasic(t *testing.T) {
 	validHash := "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
-	validPartsHash := "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40"
-	validStateID := "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60"
 
 	// Default has no anchor.
 	def := DefaultWitnessTrustAnchorConfig()
@@ -236,51 +229,33 @@ func TestWitnessTrustAnchorConfigValidateBasic(t *testing.T) {
 
 	valid := func() *WitnessTrustAnchorConfig {
 		return &WitnessTrustAnchorConfig{
-			Height:     42,
-			Hash:       validHash,
-			PartsTotal: 2,
-			PartsHash:  validPartsHash,
-			StateID:    validStateID,
+			Height: 42,
+			Hash:   validHash,
 		}
 	}
 
-	// Valid complete anchor parses to exact height and BlockID.
+	// The anchor parses to the exact height and header hash.
 	cfg := valid()
 	require.NoError(t, cfg.ValidateBasic())
-	h, blockID, ok, err := cfg.Parse()
+	h, hash, ok, err := cfg.Parse()
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, int64(42), h)
-	require.True(t, blockID.IsComplete())
-	require.Equal(t, uint32(2), blockID.PartSetHeader.Total)
-	require.Equal(t, strings.ToUpper(validHash), blockID.Hash.String())
-	require.Equal(t, strings.ToUpper(validPartsHash), blockID.PartSetHeader.Hash.String())
-	require.Equal(t, strings.ToUpper(validStateID), blockID.StateID.String())
+	require.Equal(t, validHash, fmt.Sprintf("%x", hash))
 
 	// Uppercase hex is accepted.
 	upper := valid()
 	upper.Hash = strings.ToUpper(validHash)
-	upper.PartsHash = strings.ToUpper(validPartsHash)
-	upper.StateID = strings.ToUpper(validStateID)
 	require.NoError(t, upper.ValidateBasic())
 
 	testcases := map[string]func(*WitnessTrustAnchorConfig){
-		"negative height":      func(c *WitnessTrustAnchorConfig) { c.Height = -1 },
-		"zero height":          func(c *WitnessTrustAnchorConfig) { c.Height = 0 },
-		"height only":          func(c *WitnessTrustAnchorConfig) { *c = WitnessTrustAnchorConfig{Height: 10} },
-		"missing hash":         func(c *WitnessTrustAnchorConfig) { c.Hash = "" },
-		"invalid hex hash":     func(c *WitnessTrustAnchorConfig) { c.Hash = "zzzz" },
-		"short hash":           func(c *WitnessTrustAnchorConfig) { c.Hash = validHash[:62] },
-		"long hash":            func(c *WitnessTrustAnchorConfig) { c.Hash = validHash + "00" },
-		"zero parts-total":     func(c *WitnessTrustAnchorConfig) { c.PartsTotal = 0 },
-		"too many parts":       func(c *WitnessTrustAnchorConfig) { c.PartsTotal = types.MaxBlockPartsCount + 1 },
-		"missing parts-hash":   func(c *WitnessTrustAnchorConfig) { c.PartsHash = "" },
-		"invalid parts-hash":   func(c *WitnessTrustAnchorConfig) { c.PartsHash = "not-hex" },
-		"short parts-hash":     func(c *WitnessTrustAnchorConfig) { c.PartsHash = validPartsHash[:62] },
-		"missing state-id":     func(c *WitnessTrustAnchorConfig) { c.StateID = "" },
-		"invalid state-id":     func(c *WitnessTrustAnchorConfig) { c.StateID = "not-hex" },
-		"short state-id":       func(c *WitnessTrustAnchorConfig) { c.StateID = validStateID[:62] },
-		"only parts-total set": func(c *WitnessTrustAnchorConfig) { *c = WitnessTrustAnchorConfig{PartsTotal: 1} },
+		"negative height":  func(c *WitnessTrustAnchorConfig) { c.Height = -1 },
+		"zero height":      func(c *WitnessTrustAnchorConfig) { c.Height = 0 },
+		"height only":      func(c *WitnessTrustAnchorConfig) { *c = WitnessTrustAnchorConfig{Height: 10} },
+		"missing hash":     func(c *WitnessTrustAnchorConfig) { c.Hash = "" },
+		"invalid hex hash": func(c *WitnessTrustAnchorConfig) { c.Hash = "zzzz" },
+		"short hash":       func(c *WitnessTrustAnchorConfig) { c.Hash = validHash[:62] },
+		"long hash":        func(c *WitnessTrustAnchorConfig) { c.Hash = validHash + "00" },
 	}
 	for name, mutate := range testcases {
 		t.Run(name, func(t *testing.T) {

@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -221,11 +222,8 @@ func TestGeneratedConfigWitnessTrustAnchor(t *testing.T) {
 	require.Contains(t, rendered, "\nheight = 0\n")
 
 	cfg.WitnessTrustAnchor = &WitnessTrustAnchorConfig{
-		Height:     123,
-		Hash:       "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
-		PartsTotal: 3,
-		PartsHash:  "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
-		StateID:    "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60",
+		Height: 123,
+		Hash:   "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
 	}
 	buf.Reset()
 	require.NoError(t, configTemplate.Execute(&buf, cfg))
@@ -275,11 +273,8 @@ func TestWriteToTemplateWithNilWitnessTrustAnchor(t *testing.T) {
 
 	configured := DefaultConfig()
 	configured.WitnessTrustAnchor = &WitnessTrustAnchorConfig{
-		Height:     456,
-		Hash:       "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
-		PartsTotal: 2,
-		PartsHash:  "2122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f40",
-		StateID:    "4142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f60",
+		Height: 456,
+		Hash:   "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
 	}
 	configuredPath := filepath.Join(t.TempDir(), "configured.toml")
 	require.NoError(t, configured.WriteToTemplate(configuredPath))
@@ -293,11 +288,11 @@ func TestWriteToTemplateWithNilWitnessTrustAnchor(t *testing.T) {
 	require.NoError(t, vConfigured.Unmarshal(readConfigured))
 	require.Equal(t, configured.WitnessTrustAnchor, readConfigured.WitnessTrustAnchor)
 	require.NoError(t, readConfigured.ValidateBasic())
-	height, blockID, ok, err := readConfigured.WitnessTrustAnchor.Parse()
+	height, hash, ok, err := readConfigured.WitnessTrustAnchor.Parse()
 	require.NoError(t, err)
 	require.True(t, ok)
 	require.Equal(t, int64(456), height)
-	require.True(t, blockID.IsComplete())
+	require.Equal(t, configured.WitnessTrustAnchor.Hash, hex.EncodeToString(hash))
 }
 
 func TestRecvBudgetConfigRoundTrip(t *testing.T) {
