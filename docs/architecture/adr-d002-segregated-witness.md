@@ -151,9 +151,10 @@ Summary of the design. The specification has the exact rules.
   node-local setting, `sidecar-retention`, which is neither hashed nor
   promised and shows to peers only as a lower witness base.
 * **D13. Archive nodes keep every sidecar, and the network relies on them.**
-  Sidecar pruning is a node setting, off by default: a node deletes no
-  sidecar unless its operator turns it on. Block pruning stays driven by
-  the application's `retain_height`. An archive node is an ordinary node
+  Sidecar pruning is a node setting, off by default: a node keeps a sidecar
+  it holds for as long as its block unless its operator turns it on. Block pruning stays
+  driven by the application's `retain_height` and deletes the sidecar with its
+  block. An archive node is an ordinary node
   that prunes neither and synced from the initial height without a trust
   anchor; no setting or
   `NodeInfo` flag declares it, and peers recognise it by a witness base at
@@ -163,8 +164,9 @@ Summary of the design. The specification has the exact rules.
   they are persistent peers, which
   hold reserved slots, and no node refuses to start without them.
   If no connected peer holds a sidecar, the node reports that, naming the
-  setting, and replaces peers that cannot serve the missing height, except persistent peers and reserved validator-quorum slots, with
-  untried ones, then retries known peers with backoff. Without a trust
+  setting, and replaces peers that cannot serve the missing height, except
+  persistent peers and reserved validator-quorum slots, with other known ones;
+  a replaced peer may come back after a growing delay. Without a trust
   anchor sync is best effort: the node keeps looking. A trust anchor stays an
   optional shortcut. Tenderdash cannot enforce how many archive nodes exist,
   or their inbound capacity; running enough of them is an operational
@@ -303,8 +305,9 @@ light clients.
   omit witnesses stop, or diverge silently in results that are not hashed.
 * ABCI, P2P and RPC grow new fields and messages. ABCI messages grow by the
   sidecar, and the ABCI transports have to carry them.
-* A wrong trust anchor, a mistyped hash included, is found only at its height,
-  after the blocks below are applied, and costs a full resync.
+* A wrong trust anchor above the last applied height, a mistyped hash
+  included, is found only at its height, after the blocks below are applied,
+  and costs a full resync.
 * A sidecar can be authenticated only with the bytes of its block. The block
   hash names the witnesses of the block's valid sidecar, but not the sidecar a
   proposal carries, which may not match.

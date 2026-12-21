@@ -28,8 +28,8 @@ Segregated witness splits what a client submits into two byte strings:
 
 The witnesses of a block travel and are stored next to the block, in a
 **witness sidecar**. The block commits to the sidecar, and validators need it
-to vote. By default a node keeps every sidecar; an operator may opt in to
-deleting sidecars of blocks older than the retention window, which a
+to vote. By default a node keeps a sidecar for as long as its block; an
+operator may opt in to deleting sidecars of blocks older than the retention window, which a
 consensus parameter sets as a minimum and a node setting may extend, and a node that
 syncs old blocks may be configured to skip them.
 
@@ -733,13 +733,12 @@ These are added to the [application requirements](../abci/app-requirements.md).
    not check the hash again.
 7. **A verdict belongs to a block and its witnesses.** `hash` does not
    identify the sidecar a proposal carries: a proposal with the same header
-   can carry a sidecar whose witnesses do not match. An application that keeps the verdict of
-   `ProcessProposal` for a block keys it on everything in the request that the
-   verdict depends on and `hash` does not cover: the round,
-   `core_chain_locked_height`, `core_chain_lock_update`,
-   `witness_part_set_header` and whether the witnesses were supplied. A
-   verdict reached with `witnesses_omitted` is never reused for a request that
-   supplies them. The execution context of an accepted block does
+   can carry a sidecar whose witnesses do not match, and `hash` does not cover
+   every other field of the request either. An application reuses a verdict of
+   `ProcessProposal` only for an identical request on the same last committed
+   state, and otherwise processes the block again. A
+   verdict reached with `witnesses_omitted` is thus never reused for a request
+   that supplies them. The execution context of an accepted block does
    not depend on the witnesses or their header (requirement 1), so it may
    stay keyed as today; `ExtendVote` and `VerifyVoteExtension` are answered
    from it. `FinalizeBlock` relies on the verdict and checks no witness.
@@ -818,8 +817,8 @@ match is rejected, and compare the complete responses and the vote extensions.
   status**: `validated`, when this node processed the block with its
   witnesses, or `omitted`.
 - **Sidecar pruning** is a node setting, off by default: by default a node
-  keeps every sidecar it holds. An operator who turns it on lets the node
-  delete sidecars, except the sidecar of a block that is saved and not yet
+  keeps the sidecars it holds for as long as their blocks. An operator who
+  turns it on lets the node delete sidecars, except the sidecar of a block that is saved and not yet
   applied and the sidecars in its effective window (below). Block pruning is
   unchanged: the application's `retain_height` drives it, as today, within
   the bound the retention window sets below. Deleting a sidecar does
@@ -920,10 +919,10 @@ and rotates its peers: while the sidecar of the lowest height it lacks is
 unavailable, it replaces connected peers that are neither persistent nor in
 a slot reserved for the active validator quorum, and that cannot serve it (the
 witness base is above that height, not reported or ignored, the latest block is
-below it, or the peer answered `NoWitnessResponse`), with peers from its address book that it has not tried
-yet. Once it has tried every known peer, it tries them again with increasing
-delays. It asks each new peer, repeating the error while none holds the
-sidecar. Without a trust anchor, sync is best effort in this sense: the node
+below it, or the peer answered `NoWitnessResponse`), with other peers from its
+address book. A replaced peer may come back only after a delay that grows each
+time it is replaced. The node asks each new peer, repeating the error while
+none holds the sidecar. Without a trust anchor, sync is best effort in this sense: the node
 keeps looking until a peer that holds the witnesses appears. It MUST NOT
 omit witnesses because peers lack them: peers are not trusted to decide what
 a node validates.
@@ -1030,13 +1029,13 @@ its witnesses, whatever the anchor.
 
 When stored blocks are replayed into the application at start-up
 ([ABCI handshake](../consensus/consensus-recovery.md#start-up-abci-handshake)),
-each block that has a sidecar is processed with the sidecar if the node holds
-it. Otherwise a block the node has already applied is processed with
+each block that has a sidecar and that the node has already applied is
+processed with the sidecar if the node holds it, and otherwise with
 `witnesses_omitted`, provided the store records a witness status for it.
 Replay relies on the node's own store, as it does today: these are blocks the
 node already applied, and their witness status says how. A block with a
-sidecar and no recorded witness status is treated as not yet validated: the
-node obtains the sidecar or stops.
+sidecar and no recorded witness status is treated as not yet validated: it is
+processed with the sidecar, which the node holds or obtains, or the node stops.
 
 An operator who starts a node from a store produced elsewhere trusts that
 store as a whole, as with a trust anchor at its latest height.
@@ -1054,11 +1053,13 @@ page apply:
   hash, the results hash, `NextValidatorsHash` and `NextConsensusHash`, with the
   state of that height. A mismatch stops the node.
 
-A block that was saved and not yet applied was saved together with its sidecar
-([Write-ahead log and storage](#write-ahead-log-and-storage)), and its sidecar
-is not eligible for deletion ([Storage and pruning](#storage-and-pruning)).
-It is processed with its witnesses, unless its witness status is `omitted`.
-If its status is `validated` and its sidecar is missing anyway, the node
+A block that was saved and not yet applied is processed as its witness status
+says. With the status `omitted` it is processed with `witnesses_omitted`, even
+if the node holds a sidecar for it. With the status `validated` it is processed
+with its sidecar, which was saved together with it
+([Write-ahead log and storage](#write-ahead-log-and-storage)) and is not
+eligible for deletion ([Storage and pruning](#storage-and-pruning)). If that
+sidecar is missing anyway, the node
 obtains the sidecar or stops, as for a block without a recorded witness
 status.
 
@@ -1185,7 +1186,9 @@ the mempool's cache, so a committed transaction is answered as committed:
 - the stored `CheckTx` response that refused it, when the pair was refused
   and its `TxID` is kept in the cache by `keep-invalid-txs-in-cache`, as
   Tenderdash answers a refused transaction today
-  ([#1530](https://github.com/dashpay/tenderdash/pull/1530)); a response too
+  ([#1530](https://github.com/dashpay/tenderdash/pull/1530));
+  `broadcast_tx_commit` reports it, like any refusal by `CheckTx`, as an error
+  that names only its code. A response too
   large to store is answered with `TxAlreadyExists`;
 - a new error, `TxAlreadyCommitted` (code -32006), when the `TxID` is in the
   [cache of committed `TxID`s](#mempool). Its `data` is a JSON string
