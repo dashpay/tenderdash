@@ -156,11 +156,10 @@ Operator rollout checklist:
 3. **Archive nodes and sidecar syncing.** New or late-joining nodes syncing
    blocks older than peers' retention windows fetch historical sidecars from
    archive nodes (ordinary nodes with `sidecar-pruning = false`, no block
-   pruning, synced from initial height without a witness trust anchor; peers
-   recognize them automatically by `witness_base` in `StatusResponse` /
-   `/status`). Ensure the network maintains archive nodes with sufficient
-   inbound capacity before activation. No trust anchor is shipped or required
-   for activation.
+   pruning, synced from initial height; peers recognize them automatically by
+   `witness_base` in `StatusResponse` / `/status`). Ensure the network maintains
+   archive nodes with sufficient inbound capacity before activation. No trust
+   anchor is shipped or required for activation.
 4. **Storage and sidecar pruning.** `sidecar-pruning` is `false` by default, so
    nodes retain every sidecar they receive unless configured otherwise. Enabling
    `sidecar-pruning = true` allows deleting sidecars older than the effective
