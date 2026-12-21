@@ -413,6 +413,34 @@ func TestApplyRefusesABlockOtherThanTheAnchoredOne(t *testing.T) {
 	require.Empty(t, c.app.requests)
 }
 
+func TestApplyChecksCommittedPartsBeforeOmittingWitnesses(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c := newAnchoredWitnessChain(ctx, t)
+	committed := c.block.commit.BlockID
+	anchor := c.anchorAt(t, committed)
+
+	// The extra field changes the parts but leaves the decoded header intact.
+	served := withUnknownField(t, c.block.block)
+	block, err := decodeBlockAt(served, true)
+	require.NoError(t, err)
+	id := block.BlockID(types.NewPartSetFromData(served, types.BlockPartSizeBytes))
+	require.Equal(t, committed.Hash, id.Hash)
+	require.Equal(t, committed.StateID, id.StateID)
+	require.NotEqual(t, committed.PartSetHeader, id.PartSetHeader)
+
+	err = c.applier.ApplyBytes(ctx, served, c.block.commit, nil)
+	require.ErrorContains(t, err, "invalid commit -- wrong block ID")
+	require.Zero(t, c.applier.store.Height())
+	require.Equal(t, types.WitnessStatusNone, c.applier.store.(*store.BlockStore).LoadWitnessStatus(1))
+	require.Empty(t, c.app.requests)
+	require.True(t, anchor.covers(1))
+
+	require.NoError(t, c.applier.ApplyBytes(ctx, c.block.served, c.block.commit, nil))
+	require.Len(t, c.app.requests, 1)
+	require.True(t, c.app.requests[0].WitnessesOmitted)
+}
+
 // Test vector: an anchor whose hash matches the served block and whose
 // part-set header does not omits nothing for the anchor block itself: the
 // anchor is rejected and that block is processed with its witnesses.
