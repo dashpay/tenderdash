@@ -920,8 +920,8 @@ unavailable, it replaces connected peers that are neither persistent nor in
 a slot reserved for the active validator quorum, and that cannot serve it (the
 witness base is above that height, not reported or ignored, the latest block is
 below it, or the peer answered `NoWitnessResponse`), with other peers from its
-address book. A replaced peer may come back only after a delay that grows each
-time it is replaced. The node asks each new peer, repeating the error while
+address book. A replaced peer may come back only after a delay that doubles
+each time it is replaced, up to 30 minutes. The node asks each new peer, repeating the error while
 none holds the sidecar. Without a trust anchor, sync is best effort in this sense: the node
 keeps looking until a peer that holds the witnesses appears. It MUST NOT
 omit witnesses because peers lack them: peers are not trusted to decide what

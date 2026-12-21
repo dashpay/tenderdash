@@ -120,8 +120,8 @@ Summary of the design. The specification has the exact rules.
   whole; a linked chain with verified commits is therefore the honest chain.
   Second, when a node replays blocks from its own store at start-up, by their
   recorded witness status: a block it already applied whose sidecar it no
-  longer holds, and a block it
-  saved with the status `omitted`, are processed with `witnesses_omitted`.
+  longer holds, and a block it saved with the status `omitted` and has not yet
+  applied, are processed with `witnesses_omitted`.
   Peers cannot cause omission.
 * **D9. The application guarantees that witnesses decide validity and nothing
   else**, and that a block containing an unauthorized transaction is rejected.
@@ -166,7 +166,7 @@ Summary of the design. The specification has the exact rules.
   If no connected peer holds a sidecar, the node reports that, naming the
   setting, and replaces peers that cannot serve the missing height, except
   persistent peers and reserved validator-quorum slots, with other known ones;
-  a replaced peer may come back after a growing delay. Without a trust
+  a replaced peer may come back after a growing, bounded delay. Without a trust
   anchor sync is best effort: the node keeps looking. A trust anchor stays an
   optional shortcut. Tenderdash cannot enforce how many archive nodes exist,
   or their inbound capacity; running enough of them is an operational
