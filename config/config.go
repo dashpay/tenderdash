@@ -1189,9 +1189,10 @@ func (cfg *WitnessTrustAnchorConfig) UnmarshalMapstructure(input any) error {
 	case map[string]any:
 		// Even in strict mode mapstructure skips nils and truncates floats.
 		for key, value := range raw {
-			v := reflect.ValueOf(value)
-			if !v.CanInt() && !v.CanUint() && v.Kind() != reflect.String {
-				return fmt.Errorf("%s must be an integer or string, got %T", key, value)
+			switch value.(type) {
+			case string, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
+			default:
+				return fmt.Errorf("%s has invalid type %T", key, value)
 			}
 		}
 	default:
@@ -1205,6 +1206,10 @@ func (cfg *WitnessTrustAnchorConfig) UnmarshalMapstructure(input any) error {
 		WeaklyTypedInput:   false,
 		ErrorUnused:        true,
 		DecodeHook:         mapstructure.ComposeDecodeHookFunc(parseAnchorDecimal, checkAnchorRange),
+		// Match Viper's lowercase keys without EqualFold's extra Unicode aliases.
+		MatchName: func(key, tag string) bool {
+			return strings.ToLower(key) == tag
+		},
 	})
 	if err != nil {
 		return err

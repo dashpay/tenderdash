@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -195,6 +196,10 @@ func TestWitnessTrustAnchorConfigUnmarshalMapstructure(t *testing.T) {
 
 	for name, input := range map[string]map[string]any{
 		"unknown key":     {"height": 42, "part-total": 2},
+		"long s in key":   {"ſtate-id": "value"},
+		"duplicate key":   {"height": 42, "HEIGHT": 43},
+		"named integer":   {"height": time.Duration(42)},
+		"named string":    {"parts-total": json.Number("3")},
 		"height overflow": {"height": uint64(math.MaxInt64) + 1},
 		"parts overflow":  {"height": 42, "parts-total": uint64(5_000_000_000)},
 		"hex height":      {"height": "0x10"},
