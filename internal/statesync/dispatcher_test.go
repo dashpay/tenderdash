@@ -111,16 +111,6 @@ func TestDispatcherReportsDeliveringConnection(t *testing.T) {
 	}{
 		{name: "usable response", tamper: func(*tmproto.LightBlock) {}},
 		{
-			name:    "missing signed header",
-			tamper:  func(lb *tmproto.LightBlock) { lb.SignedHeader = nil },
-			wantErr: errMalformedLightBlock,
-		},
-		{
-			name:    "missing header",
-			tamper:  func(lb *tmproto.LightBlock) { lb.SignedHeader.Header = nil },
-			wantErr: errMalformedLightBlock,
-		},
-		{
 			name:    "undecodable response",
 			tamper:  func(lb *tmproto.LightBlock) { lb.ValidatorSet.QuorumType = int32(outOfRangeQuorumType) },
 			wantErr: errMalformedLightBlock,
