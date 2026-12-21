@@ -236,12 +236,19 @@ merge rule of the threshold, the genesis requirements and the rule for
   derive identical next commitments before acceptance.
 * **Genesis.** Genesis validation rejects a genesis at consensus version 3 or
   later that leaves `timeout.proposer_heartbeat` or `timeout.proposer_silence`
-  unset or `0`, and Tenderdash fills in no values. Every other duration is either required or, when its whole group is omitted,
+  unset or `0`, and Tenderdash fills in no values. Every other duration is
+  either required or, when its whole `synchrony` or `timeout` group is omitted,
   filled with defaults when the genesis loads, so
-  `RequestInitChain.consensus_params` then carries every duration. A FULL genesis
+  `RequestInitChain.consensus_params` then carries every duration. A group given
+  only as `null` counts as omitted; a later `null` for the same key keeps an
+  earlier object. The defaults contain no proposer liveness duration, so from
+  version 3 an omitted `timeout` group still fails the requirement above. From
+  version 3 a group stated with every field `0`, including `{}`, is rejected,
+  not filled with defaults. A FULL genesis
   also explicitly sets `consensus_params.validator.threshold` to `0` for the
   quorum-type default or a positive override. Below version 3, the genesis may
-  leave the pair and threshold unset.
+  leave the pair and threshold unset, and an all-zero group is filled with
+  defaults as before.
 * **`ResponseInitChain.consensus_params`.** Tenderdash checks a response that
   raises the version from below 3 to 3 or later for completeness before merging
   (a proposer liveness duration counts as named only when positive),
