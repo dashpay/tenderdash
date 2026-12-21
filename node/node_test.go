@@ -1797,6 +1797,7 @@ func TestNodeStartsBlockSyncWithTheWitnessTrustAnchor(t *testing.T) {
 	cfg, err := config.ResetTestRoot(t.TempDir(), t.Name())
 	require.NoError(t, err)
 	cfg.RPC.ListenAddress = ""
+	cfg.P2P.ListenAddress = "tcp://127.0.0.1:0"
 	cfg.WitnessTrustAnchor = testWitnessTrustAnchor()
 	// The only validator of a chain does not run block sync, so this node is none.
 	genDoc, _ := factory.RandGenesisDoc(2, factory.ConsensusParams())

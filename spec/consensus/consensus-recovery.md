@@ -130,7 +130,7 @@ Then `receiveRoutine` starts and `ScheduleRound0` arms the first tock.
 | Crash point | Recovery |
 | ------------- | ---------- |
 | Before `SaveBlock` | WAL replay re-delivers the height's messages and timeouts; the node re-reaches the same step |
-| After `SaveBlock`, before `FinalizeBlock` completed (with or without `EndHeightMessage{h}`) | handshake case "store = state + 1, app = state": `ApplyBlockWithWitnesses` with the real application; a block with a witness commitment was saved with its witness status in the same write, `validated` with its sidecar or `omitted` without one. Without the marker, `catchupReplay(h + 1)` then fails with "WAL does not contain #ENDHEIGHT for h"; the error is not a corruption error, so `State.OnStart` logs it and starts without replay |
+| After `SaveBlock`, before `FinalizeBlock` completed (with or without `EndHeightMessage{h}`) | handshake case "store = state + 1, app = state": `ApplyBlockWithWitnesses` with the real application; a block with a witness commitment was saved with its witness status in the same write, `validated` with its sidecar or `omitted` without one. After a crash in consensus without the marker, `catchupReplay(h + 1)` then fails with "WAL does not contain #ENDHEIGHT for h"; the error is not a corruption error, so `State.OnStart` logs it and starts without replay. After a crash during block sync, the node may apply further blocks before consensus starts |
 | After `FinalizeBlock`, before `stateStore.Save` | handshake case "app = store": mock replay from saved `ABCIResponses` (`BlockExecutor.FinalizeBlock` saves them **before** calling the application) |
 
 ## Block-sync handover
