@@ -393,15 +393,6 @@ func ValidatorParamsFromProto(pbValParams *tmproto.ValidatorParams) ValidatorPar
 	return params
 }
 
-func (params *ConsensusParams) Complete() {
-	if params.Synchrony == (SynchronyParams{}) {
-		params.Synchrony = DefaultSynchronyParams()
-	}
-	if params.Timeout == (TimeoutParams{}) {
-		params.Timeout = DefaultTimeoutParams()
-	}
-}
-
 func (params ConsensusParams) IsZero() bool {
 	return params.Equals(&ConsensusParams{})
 }
@@ -486,7 +477,7 @@ func (params ConsensusParams) ValidateConsensusParams() error {
 	}
 
 	if params.Timeout.Propose <= 0 {
-		return fmt.Errorf("timeout.ProposeDelta must be greater than 0. Got: %d", params.Timeout.Propose)
+		return fmt.Errorf("timeout.Propose must be greater than 0. Got: %d", params.Timeout.Propose)
 	}
 
 	if params.Timeout.ProposeDelta <= 0 {

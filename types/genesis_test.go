@@ -5,7 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -310,8 +313,8 @@ func TestBasicGenesisDoc(t *testing.T) {
 
 // A genesis whose only timeout entries are consensus parameters that no longer
 // exist must load on the default timeouts instead of being rejected for the
-// timeouts it does not set. The removed keys are dropped during decoding, which
-// leaves the timeout block empty and lets ConsensusParams.Complete fill it in.
+// timeouts it does not set. The removed keys are dropped during decoding, so
+// every timeout keeps the default it was decoded onto.
 func TestGenesisDocFromJSON_OnlyRemovedTimeoutKeys(t *testing.T) {
 	genDocBytes := []byte(`{
 		"chain_id": "test-chain-removed-timeouts",
@@ -646,135 +649,154 @@ func TestGenesisDocCompleteVersion3(t *testing.T) {
 	}
 }
 
-// From consensus version 3, a synchrony or timeout group that the genesis JSON
-// states with every field zero is rejected, while an omitted one still takes
-// defaults. Below version 3 both take defaults.
-func TestGenesisDocStatedZeroGroupsFromVersion3(t *testing.T) {
-	const (
-		synchrony = `{"precision": "1", "message_delay": "10"}`
-		timeout   = `{"propose": "3000000000", "propose_delta": "500000000", "vote": "1000000000", "vote_delta": "500000000",
-			"proposer_heartbeat": "1000000000", "proposer_silence": "5000000000"}`
-	)
-	// The zero groups are what MarshalJSON writes for them, so they decode
-	// without a duration error and reach validation.
-	zeroJSON := func(v any) string {
-		bz, err := json.Marshal(v)
-		require.NoError(t, err)
-		return string(bz)
+// genesisWithParams returns a genesis whose consensus_params holds the given
+// members, each a raw JSON value keyed by its group name. A value may continue
+// with further `, "key": value` members to repeat a group.
+func genesisWithParams(groups map[string]string) []byte {
+	members := make([]string, 0, len(groups))
+	for _, name := range slices.Sorted(maps.Keys(groups)) {
+		members = append(members, fmt.Sprintf("%q: %s", name, groups[name]))
 	}
-	zeroSynchrony, zeroTimeout := zeroJSON(SynchronyParams{}), zeroJSON(TimeoutParams{})
-	require.Contains(t, zeroSynchrony, `"precision":"0"`)
-	require.Contains(t, zeroTimeout, `"proposer_silence":"0"`)
+	return []byte(`{"chain_id": "test-chain-group-presence", "validator_quorum_type": 100,
+		"consensus_params": {` + strings.Join(members, ", ") + `}}`)
+}
 
-	genesis := func(version, synchrony, timeout string) []byte {
-		groups, extra := "", ""
-		if synchrony != "" {
-			groups += `"synchrony": ` + synchrony + `,`
-		}
-		if timeout != "" {
-			groups += `"timeout": ` + timeout + `,`
-		}
-		threshold := ""
-		if version == "3" {
-			threshold = `, "threshold": 0`
-			extra = `, "max_witness_bytes": "1048576", "witness_retention": "100"`
-		}
-		return []byte(`{
-			"chain_id": "test-chain-stated-zero-groups",
-			"validator_quorum_type": 100,
-			"consensus_params": {
-				"version": {"consensus": "` + version + `"},` + groups + `
-				"validator": {"pub_key_types":["bls12381"]` + threshold + `},
-				"block": {"max_bytes": "100"` + extra + `},
-				"evidence": {"max_age_num_blocks": "100", "max_age_duration": "10"}
-			}
-		}`)
-	}
-	const (
-		synchronyErr = "must not state consensus_params.synchrony with every field zero"
-		timeoutErr   = "must not state consensus_params.timeout with every field zero"
-	)
+// Genesis decoding applies the rule of presence of the consensus parameter
+// commitment DIP: an omitted or null group takes its default, and a stated
+// group replaces it, so a block, evidence, ABCI or validator member it omits
+// is zero. Only the synchrony and timeout durations and the voting power
+// threshold keep their default when omitted; a stated zero is validated and
+// the error names the field. Repeated and differently cased groups merge as
+// encoding/json merges them, and a later null group is a no-op.
+func TestGenesisDocGroupPresence(t *testing.T) {
+	threshold := func(v uint64) *uint64 { return &v }
 	for _, tc := range []struct {
-		name, version, synchrony, timeout, err string
-		defaultSynchrony, defaultTimeout       bool
+		name   string
+		groups map[string]string
+		// want adjusts the defaults to the expected decoded parameters.
+		want func(cp *ConsensusParams)
+		err  string
 	}{
-		{"v3 every group", "3", synchrony, timeout, "", false, false},
-		{"v3 synchrony omitted", "3", "", timeout, "", true, false},
-		{"v3 synchrony null", "3", "null", timeout, "", true, false},
-		{"v3 synchrony empty", "3", "{}", timeout, synchronyErr, false, false},
-		{"v3 synchrony zero", "3", zeroSynchrony, timeout, synchronyErr, false, false},
-		{"v3 synchrony partial", "3", `{"precision": "1"}`, timeout, "synchrony.MessageDelay", false, false},
-		{"v3 timeout omitted", "3", synchrony, "", "proposer_heartbeat and proposer_silence", false, false},
-		{"v3 timeout empty", "3", synchrony, "{}", timeoutErr, false, false},
-		{"v3 timeout zero", "3", synchrony, zeroTimeout, timeoutErr, false, false},
-		{"v3 both zero", "3", zeroSynchrony, zeroTimeout, synchronyErr, false, false},
-		// A later null leaves the decoded group in place, so it stays stated.
-		{"v3 synchrony empty then null", "3", `{}, "synchrony": null`, timeout, synchronyErr, false, false},
-		{"v3 synchrony empty then cased null", "3", `{}, "Synchrony": null`, timeout, synchronyErr, false, false},
-		{"v3 synchrony null then empty", "3", `null, "synchrony": {}`, timeout, synchronyErr, false, false},
-		{"v3 synchrony empty then set", "3", `{}, "synchrony": ` + synchrony, timeout, "", false, false},
-		{"v3 timeout empty then null", "3", synchrony, `{}, "timeout": null`, timeoutErr, false, false},
-		{"v3 timeout empty then cased null", "3", synchrony, `{}, "TIMEOUT": null`, timeoutErr, false, false},
-		{"v2 both empty then null", "2", `{}, "synchrony": null`, `{}, "Timeout": null`, "", true, true},
-		{"v2 both omitted", "2", "", "", "", true, true},
-		{"v2 both empty", "2", "{}", "{}", "", true, true},
-		{"v2 both zero", "2", zeroSynchrony, zeroTimeout, "", true, true},
+		{name: "every group omitted"},
+		{name: "every group null", groups: map[string]string{"block": "null", "evidence": "null",
+			"validator": "null", "version": "null", "synchrony": "null", "timeout": "null", "abci": "null"}},
+		{name: "synchrony partial", groups: map[string]string{"synchrony": `{"precision": "7"}`},
+			want: func(cp *ConsensusParams) { cp.Synchrony.Precision = 7 }},
+		{name: "timeout heartbeat only", groups: map[string]string{"timeout": `{"proposer_heartbeat": "2000000000"}`},
+			want: func(cp *ConsensusParams) { cp.Timeout.ProposerHeartbeat = 2 * time.Second }},
+		{name: "synchrony zero precision", groups: map[string]string{"synchrony": `{"precision": "0"}`},
+			err: "synchrony.Precision must be greater than 0"},
+		{name: "timeout zero propose", groups: map[string]string{"timeout": `{"propose": "0"}`},
+			err: "timeout.Propose must be greater than 0"},
+		{name: "block max_bytes only", groups: map[string]string{"block": `{"max_bytes": "22020096"}`},
+			want: func(cp *ConsensusParams) { cp.Block = BlockParams{MaxBytes: 22020096} }},
+		{name: "block empty", groups: map[string]string{"block": "{}"},
+			err: "block.MaxBytes must be greater than 0"},
+		{name: "evidence without max_bytes",
+			groups: map[string]string{"evidence": `{"max_age_num_blocks": "100", "max_age_duration": "10"}`},
+			want:   func(cp *ConsensusParams) { cp.Evidence = EvidenceParams{MaxAgeNumBlocks: 100, MaxAgeDuration: 10} }},
+		{name: "evidence without max_age_duration", groups: map[string]string{"evidence": `{"max_age_num_blocks": "100"}`},
+			err: "evidence.MaxAgeDuration must be greater than 0"},
+		{name: "validator threshold only", groups: map[string]string{"validator": `{"threshold": 0}`},
+			err: "len(Validator.PubKeyTypes) must be greater than 0"},
+		{name: "abci empty", groups: map[string]string{"abci": "{}"},
+			want: func(cp *ConsensusParams) { cp.ABCI.RecheckTx = false }},
+		{name: "abci explicit false", groups: map[string]string{"abci": `{"recheck_tx": false}`},
+			want: func(cp *ConsensusParams) { cp.ABCI.RecheckTx = false }},
+		{name: "block repeated with different case merges",
+			groups: map[string]string{"block": `{"max_gas": "5"}, "BLOCK": {"max_bytes": "22020096"}`},
+			want:   func(cp *ConsensusParams) { cp.Block = BlockParams{MaxBytes: 22020096, MaxGas: 5} }},
+		{name: "abci then null", groups: map[string]string{"abci": `{}, "ABCI": null`},
+			want: func(cp *ConsensusParams) { cp.ABCI.RecheckTx = false }},
+		{name: "validator repeated keeps threshold",
+			groups: map[string]string{"validator": `{"pub_key_types": ["ed25519", "bls12381"], "threshold": 5},
+				"Validator": {"pub_key_types": ["bls12381"]}`},
+			want: func(cp *ConsensusParams) {
+				cp.Validator = ValidatorParams{PubKeyTypes: []string{"bls12381"}, VotingPowerThreshold: threshold(5)}
+			}},
+		// A repeated key list is decoded afresh, so a null key does not keep
+		// the key type stated before it.
+		{name: "validator key list repeated with null key",
+			groups: map[string]string{"validator": `{"pub_key_types": ["bls12381"]}, "validator": {"pub_key_types": [null]}`},
+			err:    "params.Validator.PubKeyTypes[0], , is an unknown pubkey type"},
+		{name: "validator key list of wrong type", groups: map[string]string{"validator": `{"pub_key_types": "bls12381"}`},
+			err: "validator.pub_key_types"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var genDoc GenesisDoc
-			require.NoError(t, json.Unmarshal(genesis(tc.version, tc.synchrony, tc.timeout), &genDoc))
-			err := genDoc.ValidateAndComplete()
+			genDoc, err := GenesisDocFromJSON(genesisWithParams(tc.groups))
 			if tc.err != "" {
 				assert.ErrorContains(t, err, tc.err)
 				return
 			}
 			require.NoError(t, err)
-			cp := genDoc.ConsensusParams
-			if tc.defaultSynchrony {
-				assert.Equal(t, DefaultSynchronyParams(), cp.Synchrony)
+			want := DefaultConsensusParams()
+			if tc.want != nil {
+				tc.want(want)
 			}
-			if tc.defaultTimeout {
-				assert.Equal(t, DefaultTimeoutParams(), cp.Timeout)
-			}
+			assert.Equal(t, want, genDoc.ConsensusParams)
 		})
 	}
 }
 
-// A null consensus_params discards the groups stated before it, as it does
-// for the decoded params; a later object without a null merges into them.
-func TestGenesisDocStatedZeroGroupsRepeatedConsensusParams(t *testing.T) {
-	const (
-		zeroGroups = `"synchrony": {}, "timeout": {}`
-		params     = `{
-			"version": {"consensus": "3"},
-			"timeout": {"propose": "3000000000", "propose_delta": "500000000", "vote": "1000000000",
-				"vote_delta": "500000000", "proposer_heartbeat": "1000000000", "proposer_silence": "5000000000"},
-			"validator": {"pub_key_types":["bls12381"], "threshold": 0},
-			"block": {"max_bytes": "100", "max_witness_bytes": "1048576", "witness_retention": "100"},
-			"evidence": {"max_age_num_blocks": "100", "max_age_duration": "10"}
-		}`
-	)
+// A null consensus_params discards everything decoded before it, while a
+// repeated object merges into the earlier one.
+func TestGenesisDocConsensusParamsRepeated(t *testing.T) {
+	const v3 = `{
+		"version": {"consensus": "3"},
+		"timeout": {"proposer_heartbeat": "1000000000", "proposer_silence": "5000000000"},
+		"validator": {"pub_key_types": ["bls12381"], "threshold": 0},
+		"block": {"max_bytes": "22020096", "max_witness_bytes": "1048576", "witness_retention": "100"}
+	}`
 	for _, tc := range []struct {
-		name, consensusParams, err string
+		name, earlier string
+		wantPrecision time.Duration
+		wantRecheckTx bool
 	}{
-		{"null resets", `{` + zeroGroups + `}, "consensus_params": null, "consensus_params": ` + params, ""},
-		{"object merges", `{"synchrony": {}}, "consensus_params": ` + params,
-			"must not state consensus_params.synchrony with every field zero"},
+		{"null resets", `{"synchrony": {"precision": "0"}, "abci": {}}, "consensus_params": null`,
+			DefaultSynchronyParams().Precision, true},
+		{"object merges", `{"synchrony": {"precision": "7"}, "abci": {}}`, 7, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var genDoc GenesisDoc
-			require.NoError(t, json.Unmarshal([]byte(`{
-				"chain_id": "test-chain-repeated-consensus-params",
+			genDoc, err := GenesisDocFromJSON([]byte(`{"chain_id": "test-chain-repeated-params",
 				"validator_quorum_type": 100,
-				"consensus_params": `+tc.consensusParams+`
-			}`), &genDoc))
-			err := genDoc.ValidateAndComplete()
-			if tc.err != "" {
-				assert.ErrorContains(t, err, tc.err)
-				return
-			}
+				"consensus_params": ` + tc.earlier + `, "Consensus_Params": ` + v3 + `}`))
 			require.NoError(t, err)
-			assert.Equal(t, DefaultSynchronyParams(), genDoc.ConsensusParams.Synchrony)
+			cp := genDoc.ConsensusParams
+			assert.Equal(t, tc.wantPrecision, cp.Synchrony.Precision)
+			assert.Equal(t, tc.wantRecheckTx, cp.ABCI.RecheckTx)
+			// Evidence is omitted, so it keeps its default at version 3 too.
+			assert.Equal(t, DefaultEvidenceParams(), cp.Evidence)
+		})
+	}
+}
+
+// A genesis document encodes its consensus params as ConsensusParams does and
+// decodes them back unchanged, zero, false and nil members included.
+func TestGenesisDocConsensusParamsRoundTrip(t *testing.T) {
+	v3 := DefaultConsensusParams()
+	v3.Version.ConsensusVersion = 3
+	v3.Validator.VotingPowerThreshold = new(uint64)
+	v3.Timeout.ProposerHeartbeat, v3.Timeout.ProposerSilence = time.Second, 5*time.Second
+	v3.Block.MaxWitnessBytes, v3.Block.WitnessRetention = 1048576, 100
+	v3.ABCI.RecheckTx = false
+	v3.Evidence.MaxBytes = 0
+
+	for name, params := range map[string]*ConsensusParams{"v3": v3, "zero": {}} {
+		t.Run(name, func(t *testing.T) {
+			bz, err := json.Marshal(GenesisDoc{ChainID: "test-chain-round-trip", ConsensusParams: params})
+			require.NoError(t, err)
+
+			var encoded struct {
+				ConsensusParams json.RawMessage `json:"consensus_params"`
+			}
+			require.NoError(t, json.Unmarshal(bz, &encoded))
+			want, err := json.Marshal(params)
+			require.NoError(t, err)
+			assert.JSONEq(t, string(want), string(encoded.ConsensusParams))
+
+			var decoded GenesisDoc
+			require.NoError(t, json.Unmarshal(bz, &decoded))
+			assert.Equal(t, params, decoded.ConsensusParams)
 		})
 	}
 }
