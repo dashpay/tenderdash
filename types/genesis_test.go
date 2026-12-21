@@ -590,9 +590,10 @@ func TestGenesisDocWitnessLimitsRequiredFromVersion3(t *testing.T) {
 // validator.threshold (0 quorum default or positive override), commits its
 // params by the full hash, and InitChain carries every group, duration and the
 // threshold. A synchrony group left out is filled with defaults when the
-// genesis loads; omitting validator.threshold is rejected, and a full v3
-// InitChain snapshot without an explicit threshold is rejected by
-// ValidateActivation.
+// genesis loads, a stated message_delay alone keeps the default precision, and
+// a stated zero precision fails validation; omitting validator.threshold is
+// rejected, and a full v3 InitChain snapshot without an explicit threshold is
+// rejected by ValidateActivation.
 func TestGenesisDocCompleteVersion3(t *testing.T) {
 	genesis := func(synchrony, threshold string) []byte {
 		return []byte(`{
@@ -608,17 +609,23 @@ func TestGenesisDocCompleteVersion3(t *testing.T) {
 			}
 		}`)
 	}
+	stated := SynchronyParams{Precision: 1, MessageDelay: 10}
+	delayOnly := SynchronyParams{Precision: DefaultSynchronyParams().Precision, MessageDelay: 3 * time.Second}
 	for _, tc := range []struct {
 		name          string
 		synchrony     string
 		threshold     string
 		wantThreshold uint64
+		wantSynchrony SynchronyParams
 		wantErr       string
 	}{
-		{"every group, zero threshold", `"synchrony": {"precision": "1", "message_delay": "10"},`, `, "threshold": 0`, 0, ""},
-		{"every group, positive threshold", `"synchrony": {"precision": "1", "message_delay": "10"},`, `, "threshold": 7`, 7, ""},
-		{"synchrony left out, zero threshold", "", `, "threshold": 0`, 0, ""},
-		{"every group, omitted threshold", `"synchrony": {"precision": "1", "message_delay": "10"},`, "", 0, "validator.threshold"},
+		{"every group, zero threshold", `"synchrony": {"precision": "1", "message_delay": "10"},`, `, "threshold": 0`, 0, stated, ""},
+		{"every group, positive threshold", `"synchrony": {"precision": "1", "message_delay": "10"},`, `, "threshold": 7`, 7, stated, ""},
+		{"synchrony left out, zero threshold", "", `, "threshold": 0`, 0, DefaultSynchronyParams(), ""},
+		{"synchrony message_delay only", `"synchrony": {"message_delay": "3000000000"},`, `, "threshold": 0`, 0, delayOnly, ""},
+		{"synchrony stated zero precision", `"synchrony": {"precision": "0", "message_delay": "10"},`, `, "threshold": 0`, 0,
+			SynchronyParams{}, "synchrony.Precision must be greater than 0"},
+		{"every group, omitted threshold", `"synchrony": {"precision": "1", "message_delay": "10"},`, "", 0, SynchronyParams{}, "validator.threshold"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			genDoc, err := GenesisDocFromJSON(genesis(tc.synchrony, tc.threshold))
@@ -631,6 +638,7 @@ func TestGenesisDocCompleteVersion3(t *testing.T) {
 			require.EqualValues(t, 3, params.Version.ConsensusVersion)
 			require.NotNil(t, params.Validator.VotingPowerThreshold)
 			assert.Equal(t, tc.wantThreshold, *params.Validator.VotingPowerThreshold)
+			assert.Equal(t, tc.wantSynchrony, params.Synchrony)
 
 			hash, err := params.Hash()
 			require.NoError(t, err)
