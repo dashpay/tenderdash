@@ -65,6 +65,11 @@ Block sync hands over to consensus when one of these holds:
   block less than a day old, or the node is within 10 blocks of every peer
   that reports the next height.
 
+None of these ends block sync while a
+[witness trust anchor](../../nodes/configuration.md#witness-trust-anchor) is at
+or above the next height: the node hands over only after it has applied the
+anchor's block.
+
 The heights peers report are not verified, so the last two rules rest on the
 time of the last applied block instead, which the validators commit to: a node
 far behind the network applies old blocks. Five minutes covers the three-minute
@@ -91,9 +96,9 @@ however slow the link.
 What operators can expect:
 
 - A node that has caught up hands over within two to four minutes, whatever
-  heights its peers report, provided a connected peer serves each new block
-  when asked. Peers that delay blocks can stretch this to about 20 minutes,
-  and a single block by about a minute.
+  heights its peers report, provided no witness trust anchor holds it and a
+  connected peer serves each new block when asked. Peers that delay blocks can
+  stretch this to about 20 minutes, and a single block by about a minute.
 - On a chain that has stopped producing blocks, a restarted node hands over
   after 10 minutes without a block. If the chain had been stopped for more
   than a day when the node started waiting, the node keeps waiting while a peer

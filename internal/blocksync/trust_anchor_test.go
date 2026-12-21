@@ -22,6 +22,7 @@ import (
 	"github.com/dashpay/tenderdash/internal/test/factory"
 	dbm "github.com/dashpay/tenderdash/libs/db"
 	"github.com/dashpay/tenderdash/libs/log"
+	"github.com/dashpay/tenderdash/libs/workerpool"
 	bcproto "github.com/dashpay/tenderdash/proto/tendermint/blocksync"
 	"github.com/dashpay/tenderdash/types"
 )
@@ -198,7 +199,8 @@ func TestAnchorMismatchPanicsAgainAfterEveryRestart(t *testing.T) {
 		require.Contains(t, message, fmt.Sprintf("witness trust anchor mismatch at height %d", anchorHeight))
 		require.Contains(t, message, fmt.Sprintf("configured hash %X", anchor.Hash))
 		require.Contains(t, message, fmt.Sprintf("committed hash %X", []byte(committed.block.Header.Hash())))
-		require.Regexp(t, "first check the height and hash configured .* then wipe this node's data.* resync", message)
+		require.Regexp(t, "first check the height and hash .* against a trusted source and correct them if they are wrong"+
+			".* then wipe this node's data.* resync", message)
 		require.Equal(t, int64(anchorHeight-1), r.blockStore().Height(), "run %d", run)
 		require.Len(t, r.app.requests, anchorHeight-1, "run %d", run)
 
@@ -439,9 +441,11 @@ func TestStartAtOrAboveTheAnchorReportsAMismatch(t *testing.T) {
 			var logs bytes.Buffer
 			logger, err := log.NewLogger(log.LogLevelError, &logs)
 			require.NoError(t, err)
-			pool, _ := r.syncTo(t, 2, WithLogger(logger), WithTrustAnchor(anchor))
+			pool, _ := r.syncTo(t, 2, WithLogger(logger), WithTrustAnchor(anchor), WithWorkerPool(workerpool.New(1)))
 
-			pool.startAnchor(r.applier.State())
+			require.NoError(t, pool.Start(ctx))
+			pool.Stop()
+			pool.Wait()
 
 			require.Equal(t, mismatch,
 				strings.Contains(logs.String(), "witness trust anchor differs from the block this node holds"),

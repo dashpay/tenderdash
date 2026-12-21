@@ -44,7 +44,8 @@ func (a *TrustAnchor) mustMatch(height int64, hash []byte) {
 	}
 	panic(fmt.Sprintf("witness trust anchor mismatch at height %d: configured hash %X, committed hash %X; "+
 		"the witnesses of the blocks up to it may not have been validated: first check the height and hash configured in "+
-		"[witness-trust-anchor], then wipe this node's data, the application's included, and resync", height, a.Hash, hash))
+		"[witness-trust-anchor] against a trusted source and correct them if they are wrong, "+
+		"then wipe this node's data, the application's included, and resync", height, a.Hash, hash))
 }
 
 // heldAnchorMismatch compares the anchor of a node whose last applied height is
@@ -96,7 +97,8 @@ func (s *Synchronizer) startAnchor(state sm.State) {
 	if s.anchor.covers(state.LastBlockHeight + 1) {
 		s.logger.Info("block sync omits witnesses up to the witness trust anchor",
 			"height", state.LastBlockHeight,
-			"anchor_height", s.anchor.Height)
+			"anchor_height", s.anchor.Height,
+			"anchor_hash", fmt.Sprintf("%X", s.anchor.Hash))
 		return
 	}
 	if err := heldAnchorMismatch(state, s.applier.store, *s.anchor); err != nil {

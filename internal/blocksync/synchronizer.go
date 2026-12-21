@@ -599,6 +599,9 @@ func (s *Synchronizer) IsCaughtUp() bool {
 // last block has got tipGain younger: the node is still closing the gap. A
 // stall of maxSyncStall that began on a block less than staleBlockAge old ends
 // block sync the same way.
+//
+// A witness trust anchor at or above the next height overrides all of this: block
+// sync does not end, unless ctx does, before the anchor's block is applied.
 func (s *Synchronizer) WaitForSync(ctx context.Context) (caughtUp bool, targetHeight int64) {
 	ticker := s.clock.NewTicker(switchToConsensusIntervalSeconds * time.Second)
 	defer ticker.Stop()
