@@ -9,14 +9,11 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"reflect"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/dashpay/dashd-go/btcjson"
-	"github.com/go-viper/mapstructure/v2"
 	"github.com/hashicorp/go-multierror"
 
 	"github.com/dashpay/tenderdash/crypto"
@@ -1176,60 +1173,6 @@ type WitnessTrustAnchorConfig struct {
 // DefaultWitnessTrustAnchorConfig returns an unset witness trust anchor config.
 func DefaultWitnessTrustAnchorConfig() *WitnessTrustAnchorConfig {
 	return &WitnessTrustAnchorConfig{}
-}
-
-// UnmarshalMapstructure decodes [witness-trust-anchor] without Viper's weak
-// conversions. Integral environment overrides are always decimal.
-func (cfg *WitnessTrustAnchorConfig) UnmarshalMapstructure(input any) error {
-	switch raw := input.(type) {
-	case WitnessTrustAnchorConfig, *WitnessTrustAnchorConfig:
-	case map[string]any:
-		// Even in strict mode mapstructure skips nils and truncates floats.
-		for key, value := range raw {
-			switch value.(type) {
-			case string, int, int8, int16, int32, int64, uint, uint8, uint16, uint32, uint64:
-			default:
-				return fmt.Errorf("%s has invalid type %T", key, value)
-			}
-		}
-	default:
-		return fmt.Errorf("witness-trust-anchor must be a table, got %T", input)
-	}
-
-	decoded := *cfg
-	decoder, err := mapstructure.NewDecoder(&mapstructure.DecoderConfig{
-		Result:             &decoded,
-		DisableUnmarshaler: true, // avoid calling this method recursively
-		WeaklyTypedInput:   false,
-		ErrorUnused:        true,
-		DecodeHook:         parseAnchorHeight,
-		// Match Viper's lowercase keys without EqualFold's extra Unicode aliases.
-		MatchName: func(key, tag string) bool {
-			return strings.ToLower(key) == tag
-		},
-	})
-	if err != nil {
-		return err
-	}
-	if err := decoder.Decode(input); err != nil {
-		return err
-	}
-	*cfg = decoded
-	return nil
-}
-
-// parseAnchorHeight keeps leading zeros decimal and rejects unsigned overflow.
-// The built-in hook uses base zero and mapstructure narrows integers unchecked.
-func parseAnchorHeight(from, to reflect.Value) (any, error) {
-	if to.Kind() == reflect.Int64 {
-		if from.Kind() == reflect.String {
-			return strconv.ParseInt(from.String(), 10, 64)
-		}
-		if from.CanUint() && from.Uint() > math.MaxInt64 {
-			return nil, fmt.Errorf("%d overflows int64", from.Uint())
-		}
-	}
-	return from.Interface(), nil
 }
 
 // ValidateBasic checks that the anchor is unset or a valid height and header hash.

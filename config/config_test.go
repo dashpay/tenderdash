@@ -2,7 +2,6 @@ package config
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"math"
 	"os"
@@ -177,37 +176,6 @@ func TestMempoolConfigValidateBasic(t *testing.T) {
 func TestStateSyncConfigValidateBasic(t *testing.T) {
 	cfg := TestStateSyncConfig()
 	require.NoError(t, cfg.ValidateBasic())
-}
-
-func TestWitnessTrustAnchorConfigUnmarshalMapstructure(t *testing.T) {
-	cfg := WitnessTrustAnchorConfig{Hash: "unchanged"}
-	require.NoError(t, cfg.UnmarshalMapstructure(map[string]any{
-		"HEIGHT": "010",
-	}))
-	require.Equal(t, WitnessTrustAnchorConfig{Height: 10, Hash: "unchanged"}, cfg)
-
-	require.NoError(t, cfg.UnmarshalMapstructure(map[string]any{
-		"height": uint64(math.MaxInt64),
-	}))
-	require.Equal(t, int64(math.MaxInt64), cfg.Height)
-
-	for name, input := range map[string]map[string]any{
-		"unknown key":     {"height": 42, "parts-total": 2},
-		"long s in key":   {"haſh": "value"},
-		"duplicate key":   {"height": 42, "HEIGHT": 43},
-		"named integer":   {"height": time.Duration(42)},
-		"named string":    {"height": json.Number("3")},
-		"height overflow": {"height": uint64(math.MaxInt64) + 1},
-		"hex height":      {"height": "0x10"},
-		"nil value":       {"height": nil},
-		"non-string hash": {"hash": 1},
-	} {
-		t.Run(name, func(t *testing.T) {
-			anchor := cfg
-			require.Error(t, anchor.UnmarshalMapstructure(input))
-			require.Equal(t, cfg, anchor)
-		})
-	}
 }
 
 func TestWitnessTrustAnchorConfigValidateBasic(t *testing.T) {

@@ -257,87 +257,45 @@ core-rpc-host = "127.0.0.1:19998"
 	}
 }
 
-func TestParseConfigWitnessTrustAnchorRawValues(t *testing.T) {
-	const validHash = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
-
-	validTOML := func(heightExpr string) string {
-		return fmt.Sprintf(`moniker = "anchor-node"
-[witness-trust-anchor]
-height = %s
-hash = %q
-`, heightExpr, validHash)
-	}
-
-	t.Run("valid TOML anchor", func(t *testing.T) {
-		viper.Reset()
-		t.Cleanup(viper.Reset)
-		viper.SetConfigType("toml")
-		require.NoError(t, viper.ReadConfig(strings.NewReader(validTOML("42"))))
-
-		parsed, err := ParseConfig(cfg.DefaultConfig().SetRoot(t.TempDir()))
-		require.NoError(t, err)
-		require.Equal(t, "anchor-node", parsed.Moniker)
-		require.Equal(t, int64(42), parsed.WitnessTrustAnchor.Height)
-		require.Equal(t, validHash, parsed.WitnessTrustAnchor.Hash)
-	})
-
-	t.Run("valid integral env overrides", func(t *testing.T) {
-		viper.Reset()
-		t.Cleanup(viper.Reset)
-		viper.SetEnvPrefix("TM")
-		viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_", "-", "_"))
-		viper.AutomaticEnv()
-		t.Setenv("TM_WITNESS_TRUST_ANCHOR_HEIGHT", "099")
-		viper.SetConfigType("toml")
-		require.NoError(t, viper.ReadConfig(strings.NewReader(validTOML("0"))))
-
-		parsed, err := ParseConfig(cfg.DefaultConfig().SetRoot(t.TempDir()))
-		require.NoError(t, err)
-		require.Equal(t, int64(99), parsed.WitnessTrustAnchor.Height)
-		require.Equal(t, validHash, parsed.WitnessTrustAnchor.Hash)
-	})
-
-	invalidTOML := map[string]string{
-		"unknown anchor field":           validTOML("42") + "parts-total = 3\n",
-		"height fractional float":        validTOML("1.5"),
-		"height integral float":          validTOML("2.0"),
-		"height bool true":               validTOML("true"),
-		"height empty string":            validTOML(`""`),
-		"height array":                   validTOML("[1]"),
-		"height bool false unset anchor": "[witness-trust-anchor]\nheight = false\n",
-	}
-	for name, tomlDoc := range invalidTOML {
-		t.Run(name, func(t *testing.T) {
+func TestParseConfigWitnessTrustAnchor(t *testing.T) {
+	const hash = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+	const hashField = `hash = "` + hash + `"`
+	const anchor = "height = 42\n" + hashField
+	for _, tc := range []struct {
+		name       string
+		fields     string
+		envHeight  string
+		wantHeight int64
+		wantErr    string
+	}{
+		{name: "TOML", fields: anchor, wantHeight: 42},
+		{name: "environment override", fields: anchor, envHeight: "99", wantHeight: 99},
+		{name: "negative height", fields: anchor, envHeight: "-1", wantErr: "height must be positive"},
+		{name: "missing height", fields: hashField, wantErr: "height must be positive"},
+		{name: "missing hash", fields: "height = 42", wantErr: "hash is required"},
+		{name: "invalid hash", fields: "height = 42\nhash = \"zz\"", wantErr: "invalid hex in hash"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			viper.Reset()
 			t.Cleanup(viper.Reset)
+			if tc.envHeight != "" {
+				viper.SetEnvPrefix("TM")
+				viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_", "-", "_"))
+				viper.AutomaticEnv()
+				t.Setenv("TM_WITNESS_TRUST_ANCHOR_HEIGHT", tc.envHeight)
+			}
 			viper.SetConfigType("toml")
-			require.NoError(t, viper.ReadConfig(strings.NewReader(tomlDoc)))
+			require.NoError(t, viper.ReadConfig(strings.NewReader("[witness-trust-anchor]\n"+tc.fields)))
 
-			_, err := ParseConfig(cfg.DefaultConfig().SetRoot(t.TempDir()))
-			require.Error(t, err)
-		})
-	}
-
-	invalidEnv := map[string]string{
-		"env height overflows int64": "9223372036854775808",
-		"env height negative":        "-1",
-		"env height float":           "1.5",
-		"env height bool":            "true",
-		"env height hex":             "0x10",
-	}
-	for name, val := range invalidEnv {
-		t.Run(name, func(t *testing.T) {
-			viper.Reset()
-			t.Cleanup(viper.Reset)
-			viper.SetEnvPrefix("TM")
-			viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_", "-", "_"))
-			viper.AutomaticEnv()
-			t.Setenv("TM_WITNESS_TRUST_ANCHOR_HEIGHT", val)
-			viper.SetConfigType("toml")
-			require.NoError(t, viper.ReadConfig(strings.NewReader(validTOML("42"))))
-
-			_, err := ParseConfig(cfg.DefaultConfig().SetRoot(t.TempDir()))
-			require.Error(t, err)
+			parsed, err := ParseConfig(cfg.DefaultConfig().SetRoot(t.TempDir()))
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, "[witness-trust-anchor]")
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.wantHeight, parsed.WitnessTrustAnchor.Height)
+			require.Equal(t, hash, parsed.WitnessTrustAnchor.Hash)
 		})
 	}
 }

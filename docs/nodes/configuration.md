@@ -573,10 +573,10 @@ and [timeout parameters](../../spec/consensus/consensus.md#timeouts-and-consensu
 
 The `[witness-trust-anchor]` section is an optional operator shortcut for
 block sync on a chain that uses segregated witnesses. Set `height` and the
-trusted header `hash` (32 bytes in hex). Use decimal digits for a height
-supplied through the environment. Unknown keys in this section prevent
-startup. No anchor is set by default, and none is shipped. The section and
-key names may change before release.
+trusted header `hash` (32 bytes in hex). For a height supplied through the
+environment, use decimal digits without leading zeros. No anchor is set by
+default, and none is shipped. The section and key names may change before
+release.
 
 The anchor height must be at least the chain's initial height. If it is lower,
 the node reports both heights and stops before block sync. Correct the anchor
