@@ -105,12 +105,17 @@ Summary of the design. The specification has the exact rules.
   validator needs the valid sidecar to vote and to apply a commit.
 * **D8. Witnesses are omitted only in two cases.** First, by the operator's
   choice: a syncing node validates witnesses unless its operator configured a
-  trust anchor: a height and the complete block ID of the block at that
-  height, part-set header included. Each ancestor's complete block ID is the
-  `LastBlockID` of its successor. The node may execute the anchor block and
-  its ancestors with `witnesses_omitted` when the block ID rebuilt from the
-  served bytes equals the one so established. Second, when a node replays
-  blocks from its own store at start-up, by their recorded witness status: a
+  trust anchor: a height and the header hash of the block at that height.
+  Block sync verifies forward as usual, the commit for the complete block ID
+  and the complete `LastBlockID`, and processes every block with a sidecar up
+  to and including the anchor's height with `witnesses_omitted`. At that height
+  it compares the header hash with the anchor's; on a mismatch the node panics, again after
+  every restart with that anchor, and the operator has to wipe it and resync.
+  It hands over to consensus only after the anchor's block has matched and is
+  applied. An attacker who holds a quorum's threshold keys, current or
+  historic, is out of scope, because such an attacker breaks the system as a
+  whole; a linked chain with verified commits is therefore the honest chain.
+  Second, when a node replays blocks from its own store at start-up, by their recorded witness status: a
   block it already applied whose sidecar it no longer holds, and a block it
   saved with the status `omitted`, are processed with `witnesses_omitted`.
   Peers cannot cause omission.
@@ -217,10 +222,11 @@ alter it and make a node reject honest witness parts.
 A node that holds a commit but not the sidecar executes the block without
 witnesses, also in consensus.
 
-Rejected. Whoever can produce a commit decides who receives the sidecar. A
-forged commit would then make honest nodes execute unauthorized transactions
-instead of rejecting the block. Omission is limited to history that the
-operator explicitly trusts (D8).
+Rejected. Peers that do not serve a sidecar would decide what a node
+validates, instead of its operator (D8). Nodes would also apply blocks without
+ever obtaining their sidecars, so the retention window and archive nodes (D12,
+D13) could no longer be relied on to hold them. Forged commits are not the
+reason: they take a quorum's threshold keys, which are out of scope (D8).
 
 ### A6. Raise `Block.MaxBytes` and compress
 
@@ -270,8 +276,8 @@ light clients.
 
 * A node that prunes witnesses stores a fraction of the block data: roughly a
   tenth for the transaction sizes above.
-* Syncing below a trust anchor saves the same share of download, less the
-  headers fetched for the anchor, and all the signature verification.
+* Syncing below a trust anchor saves the same share of download and all the
+  signature verification.
 * A transaction identifier commits to its witness, and a `DataHash` proof
   with the witness bytes proves which witness was committed. Checking its
   signatures also needs the keys it names.
@@ -293,9 +299,8 @@ light clients.
   omit witnesses stop, or diverge silently in results that are not hashed.
 * ABCI, P2P and RPC grow new fields and messages. ABCI messages grow by the
   sidecar, and the ABCI transports have to carry them.
-* The headers for a trust anchor come from the existing light block channel.
-  Each response also carries a commit and a validator set, which block sync
-  discards. This reduces the saving, most for blocks with few witness bytes.
+* A wrong trust anchor, a mistyped hash included, is found only at its height,
+  after the blocks below are applied, and costs a full resync.
 * A sidecar can be authenticated only with the bytes of its block. The block
   hash names the witnesses of the block's valid sidecar, but not the sidecar a
   proposal carries, which may not match.
@@ -331,8 +336,6 @@ light clients.
    inspect command), separate metrics for sidecar size and witness-part
    latency, and node settings for the trust anchor, for sidecar pruning and
    its local retention, and for the list of archive peers.
-   Block sync obtains the anchor's headers through the reactor that owns the
-   light block channel.
    It also sizes the ABCI transports for the largest request the consensus
    parameters allow. The parameters do not bound responses; the application
    keeps them, the witness fields of `ResponsePrepareProposal` included,

@@ -423,9 +423,7 @@ sidecars. They differ in `Block.WitnessPartSetHeader` and therefore in
   witnesses.
 
 A consensus version that changes `StateID` between the polka and the commit
-MUST define which complete `BlockID` the two comparisons above and the
-comparison with a [witness trust anchor](#block-sync) use, and how the
-`BlockID` of the anchor's block is rebuilt from the served block bytes.
+MUST define which complete `BlockID` the two comparisons above use.
 
 Whether the witnesses authorize the transactions is decided by the application
 in [`ProcessProposal`](#processproposal).
@@ -929,52 +927,42 @@ a node validates.
 A trust anchor is an optional operator shortcut, and releases ship none. A
 node syncs without one, from archive nodes.
 
-A node omits witnesses only for the block of its **witness trust anchor** and
-for that block's ancestors. The anchor is a height and the complete `BlockID`
-of the block at that height, its part-set header included, that the operator
-configured. No anchor is configured by default.
+The **witness trust anchor** is a height and the header hash of the block at
+that height, both supplied by the operator. No anchor is configured by
+default. With one, block sync still verifies every block forward, as the steps
+below describe: the commit for the complete `BlockID`, and the complete
+`LastBlockID` against the node's state.
 
-- Before it omits any witness, the node establishes the complete `BlockID` of
-  every block from its current height up to the anchor. The anchor gives the
-  highest. Each lower one is the `LastBlockID` of the header above it: the
-  node fetches headers backwards from the anchor, as backwards verification
-  of light blocks does, and checks that each header hashes to the
-  `BlockID.Hash` established for its height.
-- The walk ends at the node's last applied height `L`. The header at height
-  `L + 1` must carry in `LastBlockID` the complete `BlockID` that the node's
-  state holds as its `LastBlockID`, the block at `L`.
-- Headers are fetched with `LightBlockRequest` and `LightBlockResponse` on the
-  existing [light block channel](../p2p/messages/state-sync.md#channels); no
-  message is added. The node uses only the header of a response, and trusts
-  it only through its hash. A peer can serve the light block of a height only
-  once it holds the commit for it in the following block, so a peer whose
-  latest block is at that height cannot, and the node asks another.
-- A node with an empty state, at the chain's initial height, has no block to
-  connect to. It walks down to the initial height, where the header's
-  `LastBlockID` must be empty.
-- A node whose last applied height is at or above the
-  anchor's height has nothing left to omit. It compares the anchor with the
-  complete `BlockID` it holds for the anchor's height: its state's
-  `LastBlockID` when the anchor is at `L`, otherwise the stored block at that
-  height. It reports a difference to the operator as an error. If it holds
-  neither, it ignores the anchor.
-- The node MAY process a block with `witnesses_omitted`, without requesting
-  the sidecar, only if the `BlockID` rebuilt from the served block bytes
-  equals the one established for its height. Omission therefore applies only
-  to the anchor block and its proven ancestors. A peer that serves a
-  different block for such a height is faulty.
-- The headers prove the chain from the anchor's `BlockID.Hash` downwards. The
-  part-set header of the anchor is compared only when the block at the anchor's
-  height arrives, so blocks below the anchor may already have been omitted on
-  the hash chain alone by then. If the block at the anchor's height has the
-  anchor's hash and another part-set header, the anchor is wrong, not the peer:
-  the node reports it to the operator as an error, omits nothing from then on
-  (the anchor block's sidecar is requested) and does not use the anchor again.
-- An anchor that the node cannot connect to its own chain this way is an
-  error reported to the operator. It is never a reason to omit.
-- Block sync does not hand over to consensus below the anchor's height, unless
-  the anchor was rejected as above.
-- Above the anchor's height the node validates witnesses.
+An attacker who holds the threshold keys of a validator quorum, current or
+historic, is out of scope: such an attacker breaks the system as a whole. A
+linked chain of blocks with verified commits is therefore the honest chain,
+and omission rests on the commits and on the operator's anchor.
+
+- From its next height up to and including the anchor's height, the node
+  processes every block that has a `Block.WitnessPartSetHeader` with
+  `witnesses_omitted`, and does not request the sidecar.
+- At the anchor's height, after the commit check and before the block is
+  processed, the node compares the block's header hash with the anchor's,
+  whether or not the block has a sidecar. The blocks below are already applied
+  by then. A match covers them too, through the complete `LastBlockID` of each
+  header.
+- If the hashes differ, the node panics. The error names the configured and
+  the committed hash and tells the operator to wipe the node and resync. The
+  block is neither saved nor applied, so after every restart with the same
+  anchor the node reaches the same comparison and panics again.
+- Block sync does not hand over to consensus until the anchor's block has
+  matched and is applied. An anchor above the network's latest height keeps
+  the node in block sync until the chain reaches it.
+- Above the anchor's height the node never omits witnesses.
+- A node whose last applied height is at or above the anchor's height has
+  nothing left to omit. It compares the anchor with the header hash it holds
+  for that height and reports a difference to the operator as an error. If it
+  holds none, it ignores the anchor.
+
+As for every block, the results of execution are compared with the header. A
+block whose app hash depends on its witnesses, contrary to
+[application requirement 1](#application-requirements), gives another one
+without them, and the node stops at that block.
 
 The steps for one block:
 
@@ -982,19 +970,19 @@ The steps for one block:
    rebuilt from the served block bytes, and the commit for this height is
    verified against the validator set of this height for the resulting
    `BlockID`. In addition, the length of the served block bytes is checked
-   against `Block.MaxBytes` of this height. This comes before
+   against `Block.MaxBytes` of this height, and at the anchor's height the
+   header hash is compared with the anchor's. This comes before
    `ProcessProposal` in every branch of step 2.
-2. Exactly one of the following applies, by the block and the anchor rule:
+2. Exactly one of the following applies, by the block and its height:
    - **No `Block.WitnessPartSetHeader`.** No sidecar is requested. The block
      is processed as today: `witnesses` is empty and `witnesses_omitted` is
      false.
-   - **A `Block.WitnessPartSetHeader`, and the node omits.** The block is the
-     anchor block or a proven ancestor, and the node chose to omit, as the
-     anchor rule above allows. No sidecar is requested, and the block is
-     processed with `witnesses_omitted`.
+   - **A `Block.WitnessPartSetHeader`, at or below the anchor's height.** No
+     sidecar is requested, and the block is processed with
+     `witnesses_omitted`.
    - **A `Block.WitnessPartSetHeader`, in every other case.** The node
      requests the sidecar and processes the block with its witnesses, as
-     described in step 3. A node may do so below its anchor too.
+     described in step 3.
 3. With a requested sidecar: if the served sidecar is longer than
    `Block.MaxWitnessBytes` of this height, the node refuses it before cutting
    it into parts. The peer is then faulty, as for any malformed response, and
@@ -1238,15 +1226,17 @@ the [envelope](#witness-envelope) layout.
    witness, also when a commit arrives before the sidecar. An attacker who
    withholds the sidecar can delay such a node; it cannot make it execute a
    transaction without checking its authorization.
-3. **Omission is an operator's decision.** Witnesses are omitted only for the
-   block of a trust anchor the operator configured and its proven ancestors,
-   and on handshake replay of blocks from the node's own store, by their
-   stored witness status ([ABCI handshake](#abci-handshake)): blocks the node
+3. **Omission is an operator's decision.** Witnesses are omitted only in block
+   sync, up to the height of a trust anchor the operator configured, and on
+   handshake replay of blocks from the node's own store, by their stored
+   witness status ([ABCI handshake](#abci-handshake)): blocks the node
    applied before, and a block it saved with the status `omitted` and has not
-   applied yet. Peers cannot cause omission, and cannot feed a node
-   blocks outside the anchor's chain without witnesses. For the anchor's
-   blocks the node relies on the anchor and on the commits, as light clients
-   rely on their trusted block.
+   applied yet. Peers cannot cause omission: the configured height alone
+   decides it. For these blocks the node relies on the commits, which it
+   verifies block by block, and on the anchor, which it compares at the
+   anchor's height, after the blocks below are applied. An attacker who holds
+   a quorum's threshold keys, current or historic, is out of scope
+   ([Block sync](#block-sync)).
 4. **An invalid committed block is reported, not applied.** A node that finds
    a committed block invalid because of its witnesses reports it and stops;
    it never omits the witnesses instead. Keeping the offending bytes is a
@@ -1256,8 +1246,8 @@ the [envelope](#witness-envelope) layout.
    consensus or of the P2P layer changes; the sign bytes of a proposal gain
    one field. Light clients rely on commits. Witnesses are
    omitted on two paths (item 3). In block sync, the node relies on the
-   operator's anchor, a complete `BlockID` linked to its ancestors through
-   `LastBlockID`, and on the commits. On handshake replay, it relies on the
+   commits and on the operator's anchor, a header hash linked to its ancestors
+   through `LastBlockID`. On handshake replay, it relies on the
    witness status it stored for its own blocks. After sidecars are
    pruned, a transaction still commits to its witness, and its authorization
    can be re-validated by anyone who kept the witness bytes.
@@ -1333,7 +1323,7 @@ duplicate broadcast of a transaction committed with an error result, answered
 `TxAlreadyCommitted` while its `TxID` is also in the mempool's cache; a witness part whose proof holds
 and whose length breaks the cut; a witness part whose
 Merkle proof holds with a `Proof.Total` that differs from the header's
-`Total`; a trust anchor whose hash matches the served block and whose
-part-set header does not, which is reported as an error and rejected at the
-anchor's height, after lower blocks may already have been omitted on the hash
-chain, and whose block is then validated with its sidecar.
+`Total`; a trust anchor whose hash differs from the header hash of the
+committed block at its height, which panics the node there and again after a
+restart; a trust anchor that matches, after which block sync requests sidecars
+again and may hand over to consensus.
