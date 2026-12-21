@@ -1,19 +1,16 @@
 # Segregated Witness
 
-> **Status: draft, not implemented.** This page specifies protocol changes
-> proposed for `CONSENSUS_VERSION_3`, the hard fork that also activates the
+> **Status: draft.** The rules are implemented on `dev`, in no released
+> version, except the [witness trust anchor](#block-sync), which is proposed in
+> [#1716](https://github.com/dashpay/tenderdash/pull/1716). They apply from
+> `CONSENSUS_VERSION_3`, the hard fork that also activates the
 > full consensus parameter commitment
 > ([#1593](https://github.com/dashpay/tenderdash/pull/1593)), whose
 > protocol-level rules (the `HashedParamsV2` snapshot, its encoding and the
 > activation and update rules) are in the DIP
 > [Full Consensus Parameter Commitment for Platform](https://github.com/dashpay/dips/pull/207).
-> No released
-> version implements them. Until they are implemented, the other pages of
-> this specification describe the protocol in force and do not mention
-> witnesses; the [`BlockParams` protobuf schema](../../proto/tendermint/types/params.proto)
-> already declares the two draft fields `max_witness_bytes` and
-> `witness_retention`. The rationale, the rejected
-> alternatives and the open questions are in
+> "Today" on this page means the protocol without these rules. The rationale,
+> the rejected alternatives and the open questions are in
 > [ADR D002](../../docs/architecture/adr-d002-segregated-witness.md).
 
 ## Overview
@@ -40,8 +37,8 @@ A transaction that has a witness commits to it in a
 [witness envelope](#witness-envelope) that Tenderdash defines: a marker byte,
 a version byte and the SHA-256 hash of the witness, followed by the
 application's bytes. Tenderdash checks the hash before the application sees
-the pair, so the transaction hash names the witness too, as in a Dash Core
-transaction, and names only one pair. Tenderdash interprets nothing else of
+the pair, so the transaction hash names the witness too and names only one
+pair. Tenderdash interprets nothing else of
 either byte string: the application defines the split and validates
 witnesses. The witness itself is stored, served and deleted apart from the
 block.
@@ -292,7 +289,9 @@ and `H`; the Tenderdash side of the commitment calls them `H-1` and `H`.
   1. Tenderdash's defaults (`DefaultConsensusParams`) when the genesis
      document has no consensus parameters;
   2. otherwise the genesis parameters, in which a synchrony or a timeout
-     group that is entirely zero takes the defaults (`Complete`). The
+     group that is entirely zero takes the defaults (`Complete`). A group
+     that states one of its durations states them all: one left out, such as
+     `vote_delta`, is zero, and the genesis is refused. The
      completion happens in memory; the genesis file is not rewritten.
      Tenderdash sends these genesis parameters in `RequestInitChain`, as
      before; it does not fill the proposer liveness pair. A genesis at
@@ -601,7 +600,7 @@ this Tenderdash at the handshake. The application version is no longer a
 consensus parameter: the application determines its initial protocol version
 itself in `InitChain`, so an application that took it from the parameters must
 make that migration before Tenderdash is upgraded. Both are deployment
-prerequisites for Dash Platform; a generic application also needs the
+prerequisites for Dash Platform, also below version 3; a generic application also needs the
 [upgrading notes](../../UPGRADING.md). `RequestPrepareProposal.version.app`
 carries the last committed header's application version, or `0` at the
 initial height. `P2PProtocol` and `BlockProtocol` keep their values.
@@ -735,20 +734,22 @@ These are added to the [application requirements](../abci/app-requirements.md).
 7. **A verdict belongs to a block and its witnesses.** `hash` does not
    identify the sidecar a proposal carries: a proposal with the same header
    can carry a sidecar whose witnesses do not match. An application that keeps the verdict of
-   `ProcessProposal` for a block keys it on `hash` and the round, as today,
-   together with `witness_part_set_header` and whether the witnesses were
-   supplied: a
+   `ProcessProposal` for a block keys it on everything in the request that the
+   verdict depends on and `hash` does not cover: the round,
+   `core_chain_locked_height`, `core_chain_lock_update`,
+   `witness_part_set_header` and whether the witnesses were supplied. A
    verdict reached with `witnesses_omitted` is never reused for a request that
    supplies them. The execution context of an accepted block does
    not depend on the witnesses or their header (requirement 1), so it may
    stay keyed as today; `ExtendVote` and `VerifyVoteExtension` are answered
    from it. `FinalizeBlock` relies on the verdict and checks no witness.
 
-A divergence between validated and omitted execution in a hashed result (the
-app hash, the code, data and gas of a transaction result, the validator and
-parameter updates) stops the node that omits witnesses, because the header no
-longer matches. A divergence in events or in other fields that are not hashed
-goes unnoticed on that node. Applications should test both paths against each
+A divergence between validated and omitted execution stops the node that omits
+witnesses when it changes a hash in the header: the app hash, the results hash
+(code, data and gas used of each result), `NextValidatorsHash` (the quorum hash
+and the threshold public key) or `NextConsensusHash`. Any other divergence goes
+unnoticed on that node, for example in events, or in a validator update that
+only refreshes the public key shares of the same quorum. Applications should test both paths against each
 other, and test that a block with the same header and witnesses that do not
 match is rejected, and compare the complete responses and the vote extensions.
 
@@ -780,7 +781,8 @@ match is rejected, and compare the complete responses and the vote extensions.
   on the parameters in force (witnesses allowed, well formed, fits) are
   repeated at that point, and a pair refused there leaves no trace in the
   cache. Beyond that: the `TxID` enters the cache before `CheckTx`, so a copy that
-  arrives while the first is checked is dropped; the mempool holds at most
+  arrives while the first is checked is dropped, as long as the cache is on and
+  keeps the entry; the mempool holds at most
   one pair for a `TxID`; and `keep-invalid-txs-in-cache` applies to pairs,
   so a pair refused by `CheckTx` can stay in the cache and its later copies
   are dropped without being checked again. Nothing valid is blocked by this:
@@ -802,7 +804,8 @@ match is rejected, and compare the complete responses and the vote extensions.
 - When a block is committed, its transactions are removed from the mempool by
   `TxID`, whatever witness the block carried. Every transaction of the block,
   whatever its result code, enters a bounded cache of committed `TxID`s, each
-  with its commit height; its size is implementation-defined. A transaction whose
+  with its commit height; `committed-cache-size` sets its size, and 0 turns it
+  off. A transaction whose
   `TxID` is in that cache SHOULD be refused.
 - Transactions are gossiped with their witnesses
   ([Mempool channel](#mempool-channel)).
@@ -851,7 +854,7 @@ match is rejected, and compare the complete responses and the vote extensions.
   can then complete proposals and commits, and catch up through block sync.
   `Block.WitnessRetention` is thus a minimum that every node keeps.
   The rule does not oblige a node to obtain sidecars it does not hold, such
-  as those below its trust anchor, or those it
+  as those at or below its trust anchor, or those it
   deleted before the window grew. While the window is not empty, block
   pruning does not delete a block in the retention window either:
   blocks are pruned below the lower of the retain height and the lowest
@@ -915,8 +918,9 @@ sidecar, the node reports the error `sidecar unavailable: no archive peer`,
 naming the setting `witness-archive-peers`, to the operator at that height,
 and rotates its peers: while the sidecar of the lowest height it lacks is
 unavailable, it replaces connected peers that are neither persistent nor in
-a slot reserved for the active validator quorum, and whose witness base is
-above that height, with peers from its address book that it has not tried
+a slot reserved for the active validator quorum, and that cannot serve it (the
+witness base is above that height, not reported or ignored, the latest block is
+below it, or the peer answered `NoWitnessResponse`), with peers from its address book that it has not tried
 yet. Once it has tried every known peer, it tries them again with increasing
 delays. It asks each new peer, repeating the error while none holds the
 sidecar. Without a trust anchor, sync is best effort in this sense: the node
@@ -929,7 +933,8 @@ node syncs without one, from archive nodes.
 
 The **witness trust anchor** is a height and the header hash of the block at
 that height, both supplied by the operator. No anchor is configured by
-default. With one, block sync still verifies every block forward, as the steps
+default, and the node refuses to start with one below the chain's initial
+height. With one, block sync still verifies every block forward, as the steps
 below describe: the commit for the complete `BlockID`, and the complete
 `LastBlockID` against the node's state.
 
@@ -947,15 +952,18 @@ and omission rests on the commits and on the operator's anchor.
   by then. A match covers them too, through the complete `LastBlockID` of each
   header.
 - If the hashes differ, the node panics. The error names the configured and
-  the committed hash and tells the operator to wipe the node and resync. The
-  block is neither saved nor applied, so after every restart with the same
+  the committed hash and tells the operator to check the configured height and
+  hash against a trusted source first and correct them if they are wrong, then
+  to wipe the node and resync. The block is neither saved nor applied, so after every restart with the same
   anchor the node reaches the same comparison and panics again.
 - Block sync does not hand over to consensus until the anchor's block has
-  matched and is applied. An anchor above the network's latest height keeps
-  the node in block sync until the chain reaches it.
+  matched and is applied. This comes before every reason to hand over, near the
+  tip and after a stall included. While the anchor is above the highest height
+  its peers report, the node keeps syncing and omitting, and repeatedly reports
+  both heights to the operator.
 - Above the anchor's height the node never omits witnesses.
 - A node whose last applied height is at or above the anchor's height has
-  nothing left to omit. It compares the anchor with the header hash it holds
+  nothing left to omit, and the anchor does not hold the handover. It compares the anchor with the header hash it holds
   for that height and reports a difference to the operator as an error. If it
   holds none, it ignores the anchor.
 
@@ -1006,9 +1014,14 @@ allowed, so that later blocks waiting to be applied cannot hold back the block
 that would let them drain. A witness response is accepted only from the peer
 it was requested from, for a request still outstanding; any other is refused.
 
-A height whose sidecar no peer serves does not end block sync. The node
+A height whose sidecar no peer serves does not end block sync while the last
+applied block is old. The node
 stays in block sync, reports `sidecar unavailable: no archive peer` to the
-operator and rotates its peers, as [Block sync](#block-sync) requires.
+operator and rotates its peers, as [Block sync](#block-sync) requires. Near the
+tip, when the last applied block is recent by its time, the node may hand over
+to consensus without that sidecar, unless a trust anchor holds the handover;
+consensus then downloads the witness parts
+([Applying a commit](#applying-a-commit)).
 
 When block sync hands over to consensus, consensus validates every block with
 its witnesses, whatever the anchor.
@@ -1029,9 +1042,8 @@ An operator who starts a node from a store produced elsewhere trusts that
 store as a whole, as with a trust anchor at its latest height.
 
 When the application is behind the node's persisted state, the handshake
-today replays the blocks up to that state against the latest persisted state,
-adjusted only for a change of quorum, and compares only the app hash, after
-`FinalizeBlock`. For every replayed block at a height where the rules on this
+replays the blocks up to that state, each with the validators and the consensus
+parameters of its height. For every replayed block at a height where the rules on this
 page apply:
 
 - the sidecar is validated with the consensus parameters in force at that
@@ -1039,7 +1051,7 @@ page apply:
   stops;
 - before `FinalizeBlock`, the result of `ProcessProposal` is compared with the
   stored header, as consensus compares it with a block it validates: the app
-  hash, the results hash, and the validator and parameter updates, with the
+  hash, the results hash, `NextValidatorsHash` and `NextConsensusHash`, with the
   state of that height. A mismatch stops the node.
 
 A block that was saved and not yet applied was saved together with its sidecar
@@ -1146,7 +1158,7 @@ contain witnesses.
 
 | Route | Change |
 | --- | --- |
-| `broadcast_tx` and its deprecated variants, `check_tx` | New optional parameter `witness`. Refusals before `CheckTx` have their own codes: `TxMalformed` (-32007) for a [malformed](#witness-envelope) pair, `WitnessesForbidden` (-32008) for a pair with a witness while witnesses are forbidden, and the existing `TxTooLarge` (-32001) for a pair that does not fit. |
+| `broadcast_tx` and its deprecated variants, `check_tx` | New optional parameter `witness`. Except in `broadcast_tx_async`, refusals before `CheckTx` have their own codes: `TxMalformed` (-32007) for a [malformed](#witness-envelope) pair, `WitnessesForbidden` (-32008) for a pair with a witness while witnesses are forbidden, and the existing `TxTooLarge` (-32001) for a pair that does not fit. |
 | `unconfirmed_txs`, `unconfirmed_tx` | The result includes the witness of each transaction. |
 | `tx` | The result includes the witness the transaction was committed with, read from the stored sidecar by height and index. The result distinguishes an empty witness from a sidecar the node does not hold. |
 | `tx_search` | Unchanged: it returns no witnesses, so a page of results is not enlarged by witness bytes. A client reads the witness of a result with `tx`. |
@@ -1184,10 +1196,7 @@ the mempool's cache, so a committed transaction is answered as committed:
 A malformed pair gets none of these answers: it is refused with `TxMalformed`.
 A well-formed pair whose `TxID` is known as committed is answered with
 `TxAlreadyCommitted` even when the parameters now in force would refuse it.
-The install guard of [#1691](https://github.com/dashpay/tenderdash/pull/1691)
-drops a transaction committed while it was checked, and the caller then receives the ordinary `CheckTx`
-result. This specification requires more: the install reports a typed outcome
-and the commit height to the RPC caller. So a pair that `CheckTx` accepted and
+A pair that `CheckTx` accepted and
 that the check at install then drops as a duplicate is answered with
 `TxAlreadyExists`, or with `TxAlreadyCommitted` when its `TxID` has been
 committed; a pair that check refuses for a
@@ -1199,7 +1208,7 @@ dropped or refused, and a client learns that a transaction with that `TxID` was
 committed only from a proof of its inclusion in an authenticated block. The absence of these answers says
 nothing about the transaction. Only RPC callers receive these answers; a
 peer that relays a duplicate learns only that it is one. `broadcast_tx_async`
-returns before the transaction is checked and does not report duplicates.
+returns before the pair is checked and reports neither duplicates nor refusals.
 
 ## Light clients
 
@@ -1234,7 +1243,8 @@ the [envelope](#witness-envelope) layout.
    applied yet. Peers cannot cause omission: the configured height alone
    decides it. For these blocks the node relies on the commits, which it
    verifies block by block, and on the anchor, which it compares at the
-   anchor's height, after the blocks below are applied. An attacker who holds
+   anchor's height, after the blocks below are applied; until then it relies on
+   the commits alone. An attacker who holds
    a quorum's threshold keys, current or historic, is out of scope
    ([Block sync](#block-sync)).
 4. **An invalid committed block is reported, not applied.** A node that finds
@@ -1255,7 +1265,8 @@ the [envelope](#witness-envelope) layout.
    transaction costs a node one hash: Tenderdash drops it before `CheckTx`
    and keeps no trace of it, so it cannot block the matching pair
    ([Mempool](#mempool)). Every pair that passes that check is the only pair
-   its `TxID` can name, so the cache that drops copies of a pair in flight,
+   its `TxID` can name, so the cache that drops copies of a pair in flight
+   while it keeps the entry,
    and `keep-invalid-txs-in-cache`, which remembers refused `TxID`s, work
    as they do today and block nothing valid.
 7. **Witness malleability.** Tenderdash cannot tell a canonical witness from a
@@ -1288,13 +1299,11 @@ the [envelope](#witness-envelope) layout.
 - A commitment to witnesses in the header. Envelopes commit to their
   witnesses, which gives compact witness proofs through `DataHash`.
 - Peer penalties and per-peer rate limits for pairs whose witness fails
-  `CheckTx`. The Core witness DIP
-  ([dashpay/dips#203](https://github.com/dashpay/dips/pull/203)) scores a
-  peer 100 for a malformed copy; this page specifies nothing comparable.
+  `CheckTx`.
 
 ## Test vectors
 
-To be added with the implementation: a pair whose witness does not match
+Cases for tests: a pair whose witness does not match
 its envelope, dropped before `CheckTx` without a trace, followed by the
 matching pair, which is checked and admitted; an envelope beside an empty
 witness, an envelope of 33 bytes, an envelope of an unknown version, and a
@@ -1302,7 +1311,7 @@ transaction without the marker beside a non-empty witness, each malformed;
 two copies of one pair that arrive while the first is in `CheckTx`, of which
 the second is dropped; a `TxID` refused below version 3 and cached, followed
 after activation by the matching well-formed pair, which is checked; a
-resubmitted refused pair answered with its stored `CheckTx` response; a held pair, the cache clear at activation, and a second copy of that pair, dropped at install and answered `TxAlreadyExists`; a genesis at consensus version 3 without the proposer liveness pair, which is refused; a retention window after a decrease, which stays contiguous; an effective window with `sidecar-retention` above and below `Block.WitnessRetention`; a block with an envelope and no
+resubmitted refused pair answered with its stored `CheckTx` response; two copies of one pair, the second submitted after the cache clear at activation and before the `CheckTx` of the first ends, both checked, of which one is installed and the other dropped at install and answered `TxAlreadyExists`; a genesis at consensus version 3 without the proposer liveness pair, which is refused; a retention window after a decrease, which stays contiguous; an effective window with `sidecar-retention` above and below `Block.WitnessRetention`; a block with an envelope and no
 `WitnessPartSetHeader`, and one with the field and no envelope, each
 invalid; a block below version 3 whose field 6 is well formed, of another
 wire type, or does not decode as a `PartSetHeader`, each judged as the same
@@ -1326,4 +1335,7 @@ Merkle proof holds with a `Proof.Total` that differs from the header's
 `Total`; a trust anchor whose hash differs from the header hash of the
 committed block at its height, which panics the node there and again after a
 restart; a trust anchor that matches, after which block sync requests sidecars
-again and may hand over to consensus.
+again and may hand over to consensus; a trust anchor above the height of every
+peer, which holds the handover near the tip and after a stall and is reported;
+one at or below the last applied height, which does not hold it; and one below
+the initial height, which is refused.

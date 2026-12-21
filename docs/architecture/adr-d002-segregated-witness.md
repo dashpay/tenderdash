@@ -6,7 +6,9 @@
 
 ## Status
 
-Proposed. Nothing in this record is implemented. The protocol changes are
+Proposed. The Tenderdash part is implemented on `dev` behind
+`CONSENSUS_VERSION_3`, in no released version, except the witness trust anchor
+([#1716](https://github.com/dashpay/tenderdash/pull/1716)). The protocol changes are
 specified in the draft [Segregated Witness](../../spec/core/segregated-witness.md)
 page of the specification.
 
@@ -52,8 +54,7 @@ nodes keep witnesses. They are estimates, not measurements.
   serve and prove those blocks.
 * G3. A node can sync old blocks without downloading or verifying witnesses,
   when its operator chooses to.
-* G4. The identifier of a transaction commits to its witness, as a Dash Core
-  txid does, and a relay that holds one complete pair cannot change it.
+* G4. The identifier of a transaction commits to its witness, and a relay that holds one complete pair cannot change it.
 * G5. Chains and transactions that use no witnesses are not affected. A chain
   that does not activate the new rules keeps the same bytes and hashes. After
   activation, a block without witnesses is encoded and hashed as today, and a
@@ -80,7 +81,7 @@ Summary of the design. The specification has the exact rules.
   defines: a marker byte, a version byte, the SHA-256 hash of the witness,
   then the application's bytes. Tenderdash checks the hash and interprets
   nothing else. The transaction hash stays `SHA256(tx)` and names the
-  witness too, as in Dash Core, so it names one pair only.
+  witness too, so it names one pair only.
 * **D2. Witnesses travel in a sidecar next to the block.** The block is
   encoded, cut into parts and identified as today, with one optional field
   more (D3). The sidecar has its own part set.
@@ -111,13 +112,15 @@ Summary of the design. The specification has the exact rules.
   to and including the anchor's height with `witnesses_omitted`. At that height
   it compares the header hash with the anchor's; on a mismatch the node
   panics, again after every restart with that anchor, and the operator has to
-  wipe it and resync.
+  check the configured anchor, then wipe the node and resync.
   It hands over to consensus only after the anchor's block has matched and is
-  applied. An attacker who holds a quorum's threshold keys, current or
+  applied. An anchor at or below the last applied height does not hold the
+  handover, and a difference there is only reported. An attacker who holds a quorum's threshold keys, current or
   historic, is out of scope, because such an attacker breaks the system as a
   whole; a linked chain with verified commits is therefore the honest chain.
   Second, when a node replays blocks from its own store at start-up, by their
-  recorded witness status: a block it already applied whose sidecar it no longer holds, and a block it
+  recorded witness status: a block it already applied whose sidecar it no
+  longer holds, and a block it
   saved with the status `omitted`, are processed with `witnesses_omitted`.
   Peers cannot cause omission.
 * **D9. The application guarantees that witnesses decide validity and nothing
@@ -160,8 +163,7 @@ Summary of the design. The specification has the exact rules.
   they are persistent peers, which
   hold reserved slots, and no node refuses to start without them.
   If no connected peer holds a sidecar, the node reports that, naming the
-  setting, and replaces peers whose witness base is above the missing
-  height, except persistent peers and reserved validator-quorum slots, with
+  setting, and replaces peers that cannot serve the missing height, except persistent peers and reserved validator-quorum slots, with
   untried ones, then retries known peers with backoff. Without a trust
   anchor sync is best effort: the node keeps looking. A trust anchor stays an
   optional shortcut. Tenderdash cannot enforce how many archive nodes exist,
@@ -246,10 +248,11 @@ That is the sidecar, built a second time.
 
 The transaction carries no commitment to its witness, so its identifier stays
 the same when it is signed again, and a block may carry any valid witnesses for
-its transactions.
+its transactions. The Core witness draft
+([dashpay/dips#203](https://github.com/dashpay/dips/pull/203)) works this way:
+its txid does not cover the witness; a second identifier, the wtxid, does.
 
-Rejected. Dash Core's post-quantum witnesses commit to the witness in the
-transaction, and Platform follows the same model. With the commitment, a
+Rejected. With the commitment, one identifier is enough; a
 `DataHash` proof together with the witness bytes proves which witness was
 committed, also after the sidecar is pruned; a block hash names the witnesses
 of its valid sidecar; and a relay that holds one complete pair cannot swap its
@@ -277,8 +280,8 @@ light clients.
 
 * A node that prunes witnesses stores a fraction of the block data: roughly a
   tenth for the transaction sizes above.
-* Syncing below a trust anchor saves the same share of download and all the
-  signature verification.
+* Syncing up to a trust anchor saves the same share of download and the
+  verification of all witnesses. Commits are still verified.
 * A transaction identifier commits to its witness, and a `DataHash` proof
   with the witness bytes proves which witness was committed. Checking its
   signatures also needs the keys it names.
@@ -308,10 +311,10 @@ light clients.
 * A node that falls behind further than the retention window catches up
   from archive nodes, or skips their
   witnesses with a trust anchor.
-* By default a node stores every sidecar it holds. A node with sidecar
-  pruning on stores those of the retention window, or more if its
-  `sidecar-retention` setting is larger. With
-  constant limits that is up to `Block.WitnessRetention` times
+* By default a node stores the sidecar it holds of every block it stores;
+  deleting a block deletes its sidecar. A node with sidecar pruning on stores
+  those of its effective window, the larger of the retention window and
+  `sidecar-retention`: with constant limits, up to that many blocks times
   `Block.MaxWitnessBytes`; after a limit decreases, the sum of the limits in
   force at each height of the window.
 
@@ -340,10 +343,10 @@ light clients.
    It also sizes the ABCI transports for the largest request the consensus
    parameters allow. The parameters do not bound responses; the application
    keeps them, the witness fields of `ResponsePrepareProposal` included,
-   within the configured transport limit. The socket transport limits a
-   whole message to 100 MiB (`abci/types/messages.go`). The gRPC server in
-   `abci/server` and the gRPC client set no message size, so grpc-go's 4 MiB
-   default for received messages applies. Tests cover both transports at the
+   within the configured transport limit. The socket transport and the gRPC
+   server and client in `abci/` receive messages up to 100 MiB
+   (`abci/types/messages.go`); an application with its own gRPC server sets its
+   own limit. Tests cover both transports at the
    limits. A test checks that a node sends no message with the P2P `Envelope`
    tags 34 to 37 before activation.
 3. **ABCI bindings** (`rs-tenderdash-abci`). Regenerate with the new fields.
@@ -392,6 +395,10 @@ they reach a live network.
   setting, and releases ship none. The first activation does not need it, since
   a node syncs from archive nodes without one; the setting may follow in a
   later release.
+* **Q5. Removing or changing a trust anchor.** After a mismatch, or before the
+  anchor's height is reached, an operator can remove the anchor or set another
+  one. The node then holds blocks applied with witnesses omitted that no anchor
+  has matched. Whether it continues from them or requires a wipe is open.
 
 ## References
 
