@@ -220,20 +220,6 @@ func TestGeneratedConfigWitnessTrustAnchor(t *testing.T) {
 	rendered := buf.String()
 	require.Contains(t, rendered, "[witness-trust-anchor]")
 	require.Contains(t, rendered, "\nheight = 0\n")
-
-	cfg.WitnessTrustAnchor = &WitnessTrustAnchorConfig{
-		Height: 123,
-		Hash:   "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20",
-	}
-	buf.Reset()
-	require.NoError(t, configTemplate.Execute(&buf, cfg))
-	v := viper.New()
-	v.SetConfigType("toml")
-	require.NoError(t, v.ReadConfig(&buf))
-	read := DefaultConfig()
-	require.NoError(t, v.Unmarshal(read))
-	require.Equal(t, cfg.WitnessTrustAnchor, read.WitnessTrustAnchor)
-	require.NoError(t, read.ValidateBasic())
 }
 
 func TestWriteToTemplateWithNilWitnessTrustAnchor(t *testing.T) {

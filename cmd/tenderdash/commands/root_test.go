@@ -264,12 +264,17 @@ func TestParseConfigWitnessTrustAnchor(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		fields     string
+		noSection  bool
 		envHeight  string
+		envHash    string
 		wantHeight int64
 		wantErr    string
 	}{
 		{name: "TOML", fields: anchor, wantHeight: 42},
 		{name: "environment override", fields: anchor, envHeight: "99", wantHeight: 99},
+		{name: "environment only", noSection: true, envHeight: "99", envHash: hash, wantHeight: 99},
+		{name: "environment height only", noSection: true, envHeight: "99", wantErr: "hash is required"},
+		{name: "environment hash only", noSection: true, envHash: hash, wantErr: "height must be positive"},
 		{name: "negative height", fields: anchor, envHeight: "-1", wantErr: "height must be positive"},
 		{name: "missing height", fields: hashField, wantErr: "height must be positive"},
 		{name: "missing hash", fields: "height = 42", wantErr: "hash is required"},
@@ -278,14 +283,19 @@ func TestParseConfigWitnessTrustAnchor(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			viper.Reset()
 			t.Cleanup(viper.Reset)
-			if tc.envHeight != "" {
-				viper.SetEnvPrefix("TM")
-				viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_", "-", "_"))
-				viper.AutomaticEnv()
-				t.Setenv("TM_WITNESS_TRUST_ANCHOR_HEIGHT", tc.envHeight)
+			viper.SetEnvPrefix("TM")
+			viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_", "-", "_"))
+			viper.AutomaticEnv()
+			// An empty variable counts as unset.
+			t.Setenv("TM_WITNESS_TRUST_ANCHOR_HEIGHT", tc.envHeight)
+			t.Setenv("TM_WITNESS_TRUST_ANCHOR_HASH", tc.envHash)
+			// A file written by an earlier release has no section.
+			file := "moniker = \"node\"\n"
+			if !tc.noSection {
+				file += "[witness-trust-anchor]\n" + tc.fields
 			}
 			viper.SetConfigType("toml")
-			require.NoError(t, viper.ReadConfig(strings.NewReader("[witness-trust-anchor]\n"+tc.fields)))
+			require.NoError(t, viper.ReadConfig(strings.NewReader(file)))
 
 			parsed, err := ParseConfig(cfg.DefaultConfig().SetRoot(t.TempDir()))
 			if tc.wantErr != "" {

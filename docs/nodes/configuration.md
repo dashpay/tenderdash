@@ -575,10 +575,14 @@ and [timeout parameters](../../spec/consensus/consensus.md#timeouts-and-consensu
 
 The `[witness-trust-anchor]` section is an optional operator shortcut for
 block sync on a chain that uses segregated witnesses. Set `height` and the
-header `hash` (32 bytes in hex) of a block you trust. For a height supplied
-through the environment, use decimal digits without leading zeros. No anchor is
-set by default, and none is shipped. The section and key names may change before
+header `hash` (32 bytes in hex) of a block you trust. No anchor is set by
+default, and none is shipped. The section and key names may change before
 release.
+
+The environment variables `TM_WITNESS_TRUST_ANCHOR_HEIGHT` and
+`TM_WITNESS_TRUST_ANCHOR_HASH` override the section, and work with a
+`config.toml` that does not have it. Write the height in decimal digits without
+leading zeros.
 
 Take both values from a source you trust, such as a node you operate, and check
 them before you start: the node compares the hash only once it reaches the
@@ -602,6 +606,9 @@ With an anchor above its last applied height, block sync:
 Blocks above the anchor, and every block consensus processes, are validated with
 their witnesses.
 
+A node synced with an anchor never holds the sidecars it omitted, so it cannot
+serve them and is not an archive node.
+
 Until it has applied the anchor's block, the node logs every 10 seconds that
 `block sync does not hand over to consensus`. This is an error once blocks stop
 arriving, and while the anchor's height is above the highest height peers
@@ -612,8 +619,9 @@ network reaches it.
 If the hashes differ, the node stops with `witness trust anchor mismatch`,
 naming both, before it applies the block. After every restart it stops again
 once it has fetched that block. The witnesses of the blocks below may not have
-been validated: first check the configured height and hash, then wipe the node's
-data, the application's included, and resync.
+been validated. First check the configured height and hash against a trusted
+source, and correct them if they are wrong. Then wipe the node's data, the
+application's included, and resync.
 
 A node already at or above the anchor's height omits nothing. It logs an error,
 and keeps running, if `hash` differs from the header hash it holds at that

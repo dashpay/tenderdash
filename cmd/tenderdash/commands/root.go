@@ -25,6 +25,13 @@ func ParseConfig(conf *config.Config) (*config.Config, error) {
 	if err := viper.BindEnv("priv-validator.laddr"); err != nil {
 		return nil, err
 	}
+	// A config file written by an earlier release has no witness-trust-anchor
+	// section, and an unbound variable would be ignored without it.
+	for _, key := range []string{"witness-trust-anchor.height", "witness-trust-anchor.hash"} {
+		if err := viper.BindEnv(key); err != nil {
+			return nil, err
+		}
+	}
 	if err := viper.Unmarshal(conf); err != nil {
 		return nil, err
 	}
