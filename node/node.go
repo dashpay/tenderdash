@@ -339,8 +339,7 @@ func makeNode(
 		evPool,
 		blockStore,
 		eventBus,
-		sm.BlockExecWithLogger(logger.With("module", "state")),
-		sm.BockExecWithMetrics(nodeMetrics.state),
+		blockExecutorOptions(cfg, logger, nodeMetrics.state)...,
 	)
 
 	// Determine whether we should attempt state sync.
@@ -383,6 +382,10 @@ func makeNode(
 	)
 	node.rpcEnv.ConsensusReactor = csReactor
 
+	archivePeers, err := witnessArchivePeerIDs(cfg.P2P)
+	if err != nil {
+		return nil, combineCloseError(err, makeCloser(closers))
+	}
 	// Create the blockchain reactor. Note, we do not start block sync if we're
 	// doing a state sync first.
 	bcReactor := blocksync.NewReactor(
@@ -397,6 +400,10 @@ func makeNode(
 		blockSync && !stateSync,
 		nodeMetrics.consensus,
 		eventBus,
+		blocksync.WithSynchronizerOptions(
+			blocksync.WithPeerRotator(peerManager),
+			blocksync.WithArchivePeers(archivePeers),
+		),
 	)
 	if waitSync {
 		// Prepare consensus to receive the handover before starting sync.
@@ -922,7 +929,7 @@ func buildAllowlist(conf *config.Config) (map[types.NodeID]struct{}, error) {
 		return nil
 	}
 
-	for _, p := range tmstrings.SplitAndTrimEmpty(conf.P2P.PersistentPeers, ",", " ") {
+	for _, p := range persistentPeerAddresses(conf.P2P) {
 		if err := addPeer(p); err != nil {
 			return nil, err
 		}

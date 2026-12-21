@@ -142,6 +142,71 @@ func (suite *ChannelTestSuite) TestGetBlockNoBlockResponse() {
 	}
 }
 
+func (suite *ChannelTestSuite) TestGetWitness() {
+	testCases := []struct {
+		name    string
+		from    types.NodeID
+		answer  proto.Message
+		want    *bcproto.WitnessResponse
+		missing bool
+		refused bool
+	}{
+		{
+			name:   "sidecar",
+			from:   suite.peerID,
+			answer: &bcproto.WitnessResponse{Height: suite.height, Witness: []byte{1}},
+			want:   &bcproto.WitnessResponse{Height: suite.height, Witness: []byte{1}},
+		},
+		{
+			name:    "not held",
+			from:    suite.peerID,
+			answer:  &bcproto.NoWitnessResponse{Height: suite.height},
+			missing: true,
+		},
+		{
+			name:    "from a peer not asked",
+			from:    "other peer",
+			answer:  &bcproto.WitnessResponse{Height: suite.height, Witness: []byte{1}},
+			refused: true,
+		},
+	}
+	for _, tc := range testCases {
+		suite.Run(tc.name, func() {
+			suite.SetupTest()
+			ctx := context.Background()
+			var request p2p.Envelope
+			suite.p2pChannel.On("Send", mock.Anything, mock.Anything).Once().Run(func(args mock.Arguments) {
+				request = args.Get(1).(p2p.Envelope)
+			}).Return(nil)
+			p, err := suite.client.GetWitness(ctx, suite.height, suite.peerID)
+			suite.Require().NoError(err)
+			suite.Equal(&bcproto.WitnessRequest{Height: suite.height}, request.Message)
+			suite.Equal(suite.peerID, request.To)
+
+			suite.Require().True(isMessageResolvable(tc.answer))
+			err = suite.client.resolve(ctx, &p2p.Envelope{
+				Attributes: map[string]string{ResponseIDAttribute: request.Attributes[RequestIDAttribute]},
+				From:       tc.from,
+				Message:    tc.answer,
+			})
+			if tc.refused {
+				suite.Require().ErrorIs(err, ErrCannotResolveResponse)
+				return
+			}
+			suite.Require().NoError(err)
+			got, err := p.Await()
+			if tc.missing {
+				var missing *ErrWitnessNotFound
+				suite.Require().ErrorAs(err, &missing)
+				suite.Equal(suite.height, missing.Height)
+				return
+			}
+			suite.Require().NoError(err)
+			suite.Equal(tc.want, got)
+		})
+	}
+}
+
 func (suite *ChannelTestSuite) TestGetBlockTimeout() {
 	ctx := context.Background()
 	var reqID string

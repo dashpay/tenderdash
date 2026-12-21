@@ -149,6 +149,19 @@ deadlock-detection = "{{ .BaseConfig.DeadlockDetection }}"
 # Default: false
 unsafe-no-fsync = {{ .BaseConfig.UnsafeNoFsync }}
 
+# If true, the node deletes the witness sidecars of blocks below its effective
+# window: the latest blocks that the consensus parameter
+# block.witness_retention requires every node to keep, or the latest
+# sidecar-retention blocks if that is more. Blocks are never deleted by this
+# setting. If false, the node keeps every sidecar it holds.
+# Default: false
+sidecar-pruning = {{ .BaseConfig.SidecarPruning }}
+
+# Number of the latest blocks whose sidecars a node with sidecar-pruning keeps,
+# beyond the consensus minimum. 0 keeps only the minimum.
+# Default: 0
+sidecar-retention = {{ .BaseConfig.SidecarRetention }}
+
 #######################################################
 ###       ABCI App Connection Options               ###
 #######################################################
@@ -325,8 +338,8 @@ pprof-laddr = "{{ .RPC.PprofListenAddress }}"
 [p2p]
 
 # Select the p2p internal queue.
-# Options are: "fifo" and "simple-priority", and "priority",
-# with the default being "simple-priority".
+# Options are: "fifo" and "priority",
+# with the default being "priority".
 queue-type = "{{ .P2P.QueueType }}"
 
 # Address to listen for incoming connections
@@ -346,6 +359,12 @@ bootstrap-peers = "{{ .P2P.BootstrapPeers }}"
 
 # Comma separated list of nodes to keep persistent connections to
 persistent-peers = "{{ .P2P.PersistentPeers }}"
+
+# Comma separated list of archive nodes, in the format of persistent-peers,
+# that block sync asks for witness sidecars older than its other peers keep.
+# An archive node keeps every sidecar from the chain's initial height. The
+# listed peers are persistent peers, each with a reserved connection slot.
+witness-archive-peers = "{{ .P2P.WitnessArchivePeers }}"
 
 # If true, only peers from persistent-peers and bootstrap-peers are allowed
 # to connect (inbound and outbound).

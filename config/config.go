@@ -252,6 +252,21 @@ type BaseConfig struct { //nolint: maligned
 	// Default: false
 	UnsafeNoFsync bool `mapstructure:"unsafe-no-fsync"`
 
+	// SidecarPruning lets the node delete the witness sidecars of blocks below
+	// its effective window: the retention window that Block.WitnessRetention
+	// sets, widened by SidecarRetention. When false, the node keeps every
+	// sidecar it holds.
+	//
+	// Default: false
+	SidecarPruning bool `mapstructure:"sidecar-pruning"`
+
+	// SidecarRetention is the number of the latest blocks whose sidecars a node
+	// with SidecarPruning keeps, beyond the consensus minimum. It does not change
+	// block pruning.
+	//
+	// Default: 0
+	SidecarRetention int64 `mapstructure:"sidecar-retention"`
+
 	Other map[string]interface{} `mapstructure:",remain"`
 }
 
@@ -360,6 +375,10 @@ func (cfg BaseConfig) ValidateBasic() error {
 
 	if cfg.DeadlockDetection < 0 {
 		return errors.New("deadlock-detection can't be negative")
+	}
+
+	if cfg.SidecarRetention < 0 {
+		return errors.New("sidecar-retention can't be negative")
 	}
 
 	backends := map[string]bool{"goleveldb": true}
@@ -734,6 +753,11 @@ type P2PConfig struct { //nolint: maligned
 	// Comma separated list of nodes to keep persistent connections to
 	PersistentPeers string `mapstructure:"persistent-peers"`
 
+	// Comma separated list of archive nodes, in the format of PersistentPeers,
+	// that block sync asks for witness sidecars older than its other peers keep.
+	// They are persistent peers.
+	WitnessArchivePeers string `mapstructure:"witness-archive-peers"`
+
 	// If true, only peers from persistent-peers and bootstrap-peers are allowed
 	// to connect (inbound and outbound).
 	AllowlistOnly bool `mapstructure:"allowlist-only"`
@@ -785,8 +809,8 @@ type P2PConfig struct { //nolint: maligned
 	DialTimeout      time.Duration `mapstructure:"dial-timeout"`
 
 	// Makes it possible to configure which queue backend the p2p
-	// layer uses. Options are: "fifo" and "simple-priority", and "priority",
-	// with the default being "simple-priority".
+	// layer uses. Options are: "fifo" and "priority", with the default
+	// being "priority". The deprecated "simple-priority" selects "priority".
 	QueueType string `mapstructure:"queue-type"`
 }
 
@@ -812,7 +836,7 @@ func DefaultP2PConfig() *P2PConfig {
 		RecvRate:                5120000, // 5 mB/s
 		HandshakeTimeout:        20 * time.Second,
 		DialTimeout:             3 * time.Second,
-		QueueType:               "simple-priority",
+		QueueType:               "priority",
 		AllowlistOnly:           false,
 	}
 }

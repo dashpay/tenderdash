@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"strconv"
+	"sync"
+	"sync/atomic"
 
 	"github.com/cosmos/gogoproto/proto"
 	"github.com/google/orderedcode"
@@ -40,6 +42,12 @@ type BlockStore struct {
 
 	// unsafeNoFsync drops the fsync from every write. See WithUnsafeNoFsync.
 	unsafeNoFsync bool
+
+	// mu serializes batch commits with multi-key WitnessBasesAt reads; writeSeq
+	// increments before and after each commit so lock-free base queries retry
+	// across concurrent prunes.
+	mu       sync.RWMutex
+	writeSeq atomic.Uint64
 }
 
 // Option configures a BlockStore at construction.
@@ -78,10 +86,20 @@ func (bs *BlockStore) UnsafeNoFsync() bool { return bs.unsafeNoFsync }
 // writeBatch commits a batch durably, unless the store was built with
 // WithUnsafeNoFsync.
 func (bs *BlockStore) writeBatch(batch dbm.Batch) error {
-	if bs.unsafeNoFsync {
-		return batch.Write()
+	return bs.commitBatch(batch, true)
+}
+
+func (bs *BlockStore) commitBatch(batch dbm.Batch, syncWrite bool) error {
+	bs.mu.Lock()
+	bs.writeSeq.Add(1)
+	defer func() {
+		bs.writeSeq.Add(1)
+		bs.mu.Unlock()
+	}()
+	if syncWrite && !bs.unsafeNoFsync {
+		return batch.WriteSync()
 	}
-	return batch.WriteSync()
+	return batch.Write()
 }
 
 // Base returns the first known contiguous block height, or 0 for empty block stores.
@@ -272,26 +290,36 @@ func (bs *BlockStore) LoadBlockPart(height int64, index int) *types.Part {
 }
 
 func (bs *BlockStore) loadPart(key []byte) *types.Part {
+	part, err := bs.readPart(key)
+	if err != nil {
+		panic(err)
+	}
+	return part
+}
+
+// readPart returns the part stored at key, or nil. A database read error is
+// returned as is; a part that does not decode is an ErrCorruptRecord.
+func (bs *BlockStore) readPart(key []byte) (*types.Part, error) {
 	var pbpart = new(tmproto.Part)
 
 	bz, err := bs.db.Get(key)
 	if err != nil {
-		panic(err)
+		return nil, err
 	}
 	if len(bz) == 0 {
-		return nil
+		return nil, nil
 	}
 
 	err = proto.Unmarshal(bz, pbpart)
 	if err != nil {
-		panic(fmt.Errorf("unmarshal to tmproto.Part failed: %w", err))
+		return nil, corruptRecordError{fmt.Errorf("unmarshal to tmproto.Part failed: %w", err)}
 	}
 	part, err := types.PartFromProto(pbpart)
 	if err != nil {
-		panic(fmt.Errorf("error reading block part: %w", err))
+		return nil, corruptRecordError{fmt.Errorf("error reading block part: %w", err)}
 	}
 
-	return part
+	return part, nil
 }
 
 // LoadBlockMeta returns the BlockMeta for the given height.
@@ -503,7 +531,7 @@ func (bs *BlockStore) pruneRange(
 	// loop until we have finished iterating over all the keys by writing, opening a new batch
 	// and incrementing through the next range of keys.
 	for !bytes.Equal(start, end) {
-		if err := batch.Write(); err != nil {
+		if err := bs.commitBatch(batch, false); err != nil {
 			return totalPruned, err
 		}
 
@@ -747,7 +775,7 @@ func (bs *BlockStore) Close() error {
 // key prefixes
 // NB: Before modifying these, cross-check them with those in
 // * internal/store/store.go    [0..4, 13, 15..18]
-// * internal/state/store.go    [5..8, 14]
+// * internal/state/store.go    [5..8, 14, 19..20]
 // * internal/evidence/pool.go  [9..10]
 // * light/store/db/db.go       [11..12]
 // TODO(thane): Move all these to their own package.

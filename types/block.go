@@ -54,10 +54,10 @@ type Block struct {
 	CoreChainLock *CoreChainLock `json:"core_chain_lock"`
 	Evidence      EvidenceList   `json:"evidence"`
 	LastCommit    *Commit        `json:"last_commit"`
-	// WitnessPartSetHeader commits to the block's witness sidecar; nil when no
-	// transaction is a witness envelope. BlockFromProto keeps it without
-	// validating it; ReceivedBlockFromProto skips it, as releases without
-	// segregated witness read the block.
+	// WitnessPartSetHeader commits to the block's witness sidecar and is nil
+	// when no transaction is a witness envelope. BlockFromProto preserves it
+	// without validation. Consensus and block sync skip the field when
+	// decoding blocks below CONSENSUS_VERSION_3.
 	WitnessPartSetHeader *PartSetHeader `json:"witness_part_set_header,omitempty"`
 }
 

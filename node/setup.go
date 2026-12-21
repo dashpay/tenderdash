@@ -151,6 +151,18 @@ func onlyValidatorIsUs(state sm.State, proTxHash types.ProTxHash) bool {
 	return state.Validators.Size() == 1 && state.Validators.HasProTxHash(proTxHash)
 }
 
+// blockExecutorOptions returns the options of the node's block executor.
+func blockExecutorOptions(cfg *config.Config, logger log.Logger, metrics *sm.Metrics) []func(*sm.BlockExecutor) {
+	opts := []func(*sm.BlockExecutor){
+		sm.BlockExecWithLogger(logger.With("module", "state")),
+		sm.BockExecWithMetrics(metrics),
+	}
+	if cfg.SidecarPruning {
+		opts = append(opts, sm.BlockExecWithSidecarPruning(cfg.SidecarRetention))
+	}
+	return opts
+}
+
 func createMempoolReactor(
 	logger log.Logger,
 	cfg *config.Config,
@@ -259,14 +271,16 @@ func createPeerManager(
 	}
 
 	peers := []p2p.NodeAddress{}
-	for _, p := range tmstrings.SplitAndTrimEmpty(cfg.P2P.PersistentPeers, ",", " ") {
+	for _, p := range persistentPeerAddresses(cfg.P2P) {
 		address, err := p2p.ParseNodeAddress(p)
 		if err != nil {
 			return nil, func() error { return nil }, fmt.Errorf("invalid peer address %q: %w", p, err)
 		}
 
 		peers = append(peers, address)
-		options.PersistentPeers = append(options.PersistentPeers, address.NodeID)
+		if !slices.Contains(options.PersistentPeers, address.NodeID) {
+			options.PersistentPeers = append(options.PersistentPeers, address.NodeID)
+		}
 	}
 
 	for _, p := range tmstrings.SplitAndTrimEmpty(cfg.P2P.BootstrapPeers, ",", " ") {
@@ -298,6 +312,26 @@ func createPeerManager(
 	}
 
 	return peerManager, closer, nil
+}
+
+// persistentPeerAddresses returns the addresses of persistent-peers and
+// witness-archive-peers: archive peers are persistent peers.
+func persistentPeerAddresses(cfg *config.P2PConfig) []string {
+	return append(tmstrings.SplitAndTrimEmpty(cfg.PersistentPeers, ",", " "),
+		tmstrings.SplitAndTrimEmpty(cfg.WitnessArchivePeers, ",", " ")...)
+}
+
+// witnessArchivePeerIDs returns the node IDs listed in witness-archive-peers.
+func witnessArchivePeerIDs(cfg *config.P2PConfig) ([]types.NodeID, error) {
+	var ids []types.NodeID
+	for _, p := range tmstrings.SplitAndTrimEmpty(cfg.WitnessArchivePeers, ",", " ") {
+		address, err := p2p.ParseNodeAddress(p)
+		if err != nil {
+			return nil, fmt.Errorf("invalid witness archive peer address %q: %w", p, err)
+		}
+		ids = append(ids, address.NodeID)
+	}
+	return ids, nil
 }
 
 // channelDescriptors lists every channel the node's reactors open, so the

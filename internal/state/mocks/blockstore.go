@@ -646,6 +646,118 @@ func (_c *BlockStore_LoadSeenCommitAt_Call) RunAndReturn(run func(height int64) 
 	return _c
 }
 
+// LoadWitnessData provides a mock function for the type BlockStore
+func (_mock *BlockStore) LoadWitnessData(height int64) []byte {
+	ret := _mock.Called(height)
+
+	if len(ret) == 0 {
+		panic("no return value specified for LoadWitnessData")
+	}
+
+	var r0 []byte
+	if returnFunc, ok := ret.Get(0).(func(int64) []byte); ok {
+		r0 = returnFunc(height)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]byte)
+		}
+	}
+	return r0
+}
+
+// BlockStore_LoadWitnessData_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'LoadWitnessData'
+type BlockStore_LoadWitnessData_Call struct {
+	*mock.Call
+}
+
+// LoadWitnessData is a helper method to define mock.On call
+//   - height int64
+func (_e *BlockStore_Expecter) LoadWitnessData(height any) *BlockStore_LoadWitnessData_Call {
+	return &BlockStore_LoadWitnessData_Call{Call: _e.mock.On("LoadWitnessData", height)}
+}
+
+func (_c *BlockStore_LoadWitnessData_Call) Run(run func(height int64)) *BlockStore_LoadWitnessData_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 int64
+		if args[0] != nil {
+			arg0 = args[0].(int64)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *BlockStore_LoadWitnessData_Call) Return(bytes []byte) *BlockStore_LoadWitnessData_Call {
+	_c.Call.Return(bytes)
+	return _c
+}
+
+func (_c *BlockStore_LoadWitnessData_Call) RunAndReturn(run func(height int64) []byte) *BlockStore_LoadWitnessData_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// LoadWitnessPart provides a mock function for the type BlockStore
+func (_mock *BlockStore) LoadWitnessPart(height int64, index int) *types.Part {
+	ret := _mock.Called(height, index)
+
+	if len(ret) == 0 {
+		panic("no return value specified for LoadWitnessPart")
+	}
+
+	var r0 *types.Part
+	if returnFunc, ok := ret.Get(0).(func(int64, int) *types.Part); ok {
+		r0 = returnFunc(height, index)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*types.Part)
+		}
+	}
+	return r0
+}
+
+// BlockStore_LoadWitnessPart_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'LoadWitnessPart'
+type BlockStore_LoadWitnessPart_Call struct {
+	*mock.Call
+}
+
+// LoadWitnessPart is a helper method to define mock.On call
+//   - height int64
+//   - index int
+func (_e *BlockStore_Expecter) LoadWitnessPart(height any, index any) *BlockStore_LoadWitnessPart_Call {
+	return &BlockStore_LoadWitnessPart_Call{Call: _e.mock.On("LoadWitnessPart", height, index)}
+}
+
+func (_c *BlockStore_LoadWitnessPart_Call) Run(run func(height int64, index int)) *BlockStore_LoadWitnessPart_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 int64
+		if args[0] != nil {
+			arg0 = args[0].(int64)
+		}
+		var arg1 int
+		if args[1] != nil {
+			arg1 = args[1].(int)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *BlockStore_LoadWitnessPart_Call) Return(part *types.Part) *BlockStore_LoadWitnessPart_Call {
+	_c.Call.Return(part)
+	return _c
+}
+
+func (_c *BlockStore_LoadWitnessPart_Call) RunAndReturn(run func(height int64, index int) *types.Part) *BlockStore_LoadWitnessPart_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // PruneBlocks provides a mock function for the type BlockStore
 func (_mock *BlockStore) PruneBlocks(height int64) (uint64, error) {
 	ret := _mock.Called(height)
@@ -702,6 +814,188 @@ func (_c *BlockStore_PruneBlocks_Call) Return(v uint64, err error) *BlockStore_P
 }
 
 func (_c *BlockStore_PruneBlocks_Call) RunAndReturn(run func(height int64) (uint64, error)) *BlockStore_PruneBlocks_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// PruneSidecars provides a mock function for the type BlockStore
+func (_mock *BlockStore) PruneSidecars(height int64) (uint64, error) {
+	ret := _mock.Called(height)
+
+	if len(ret) == 0 {
+		panic("no return value specified for PruneSidecars")
+	}
+
+	var r0 uint64
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(int64) (uint64, error)); ok {
+		return returnFunc(height)
+	}
+	if returnFunc, ok := ret.Get(0).(func(int64) uint64); ok {
+		r0 = returnFunc(height)
+	} else {
+		r0 = ret.Get(0).(uint64)
+	}
+	if returnFunc, ok := ret.Get(1).(func(int64) error); ok {
+		r1 = returnFunc(height)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// BlockStore_PruneSidecars_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'PruneSidecars'
+type BlockStore_PruneSidecars_Call struct {
+	*mock.Call
+}
+
+// PruneSidecars is a helper method to define mock.On call
+//   - height int64
+func (_e *BlockStore_Expecter) PruneSidecars(height any) *BlockStore_PruneSidecars_Call {
+	return &BlockStore_PruneSidecars_Call{Call: _e.mock.On("PruneSidecars", height)}
+}
+
+func (_c *BlockStore_PruneSidecars_Call) Run(run func(height int64)) *BlockStore_PruneSidecars_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 int64
+		if args[0] != nil {
+			arg0 = args[0].(int64)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *BlockStore_PruneSidecars_Call) Return(v uint64, err error) *BlockStore_PruneSidecars_Call {
+	_c.Call.Return(v, err)
+	return _c
+}
+
+func (_c *BlockStore_PruneSidecars_Call) RunAndReturn(run func(height int64) (uint64, error)) *BlockStore_PruneSidecars_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// ReadWitnessData provides a mock function for the type BlockStore
+func (_mock *BlockStore) ReadWitnessData(height int64) ([]byte, error) {
+	ret := _mock.Called(height)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ReadWitnessData")
+	}
+
+	var r0 []byte
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(int64) ([]byte, error)); ok {
+		return returnFunc(height)
+	}
+	if returnFunc, ok := ret.Get(0).(func(int64) []byte); ok {
+		r0 = returnFunc(height)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).([]byte)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(int64) error); ok {
+		r1 = returnFunc(height)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// BlockStore_ReadWitnessData_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ReadWitnessData'
+type BlockStore_ReadWitnessData_Call struct {
+	*mock.Call
+}
+
+// ReadWitnessData is a helper method to define mock.On call
+//   - height int64
+func (_e *BlockStore_Expecter) ReadWitnessData(height any) *BlockStore_ReadWitnessData_Call {
+	return &BlockStore_ReadWitnessData_Call{Call: _e.mock.On("ReadWitnessData", height)}
+}
+
+func (_c *BlockStore_ReadWitnessData_Call) Run(run func(height int64)) *BlockStore_ReadWitnessData_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 int64
+		if args[0] != nil {
+			arg0 = args[0].(int64)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *BlockStore_ReadWitnessData_Call) Return(bytes []byte, err error) *BlockStore_ReadWitnessData_Call {
+	_c.Call.Return(bytes, err)
+	return _c
+}
+
+func (_c *BlockStore_ReadWitnessData_Call) RunAndReturn(run func(height int64) ([]byte, error)) *BlockStore_ReadWitnessData_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// ReadWitnessStatus provides a mock function for the type BlockStore
+func (_mock *BlockStore) ReadWitnessStatus(height int64) (types.WitnessStatus, error) {
+	ret := _mock.Called(height)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ReadWitnessStatus")
+	}
+
+	var r0 types.WitnessStatus
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(int64) (types.WitnessStatus, error)); ok {
+		return returnFunc(height)
+	}
+	if returnFunc, ok := ret.Get(0).(func(int64) types.WitnessStatus); ok {
+		r0 = returnFunc(height)
+	} else {
+		r0 = ret.Get(0).(types.WitnessStatus)
+	}
+	if returnFunc, ok := ret.Get(1).(func(int64) error); ok {
+		r1 = returnFunc(height)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// BlockStore_ReadWitnessStatus_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ReadWitnessStatus'
+type BlockStore_ReadWitnessStatus_Call struct {
+	*mock.Call
+}
+
+// ReadWitnessStatus is a helper method to define mock.On call
+//   - height int64
+func (_e *BlockStore_Expecter) ReadWitnessStatus(height any) *BlockStore_ReadWitnessStatus_Call {
+	return &BlockStore_ReadWitnessStatus_Call{Call: _e.mock.On("ReadWitnessStatus", height)}
+}
+
+func (_c *BlockStore_ReadWitnessStatus_Call) Run(run func(height int64)) *BlockStore_ReadWitnessStatus_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 int64
+		if args[0] != nil {
+			arg0 = args[0].(int64)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *BlockStore_ReadWitnessStatus_Call) Return(witnessStatus types.WitnessStatus, err error) *BlockStore_ReadWitnessStatus_Call {
+	_c.Call.Return(witnessStatus, err)
+	return _c
+}
+
+func (_c *BlockStore_ReadWitnessStatus_Call) RunAndReturn(run func(height int64) (types.WitnessStatus, error)) *BlockStore_ReadWitnessStatus_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -873,6 +1167,59 @@ func (_c *BlockStore_Size_Call) Return(n int64) *BlockStore_Size_Call {
 }
 
 func (_c *BlockStore_Size_Call) RunAndReturn(run func() int64) *BlockStore_Size_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// WitnessBase provides a mock function for the type BlockStore
+func (_mock *BlockStore) WitnessBase() (int64, bool) {
+	ret := _mock.Called()
+
+	if len(ret) == 0 {
+		panic("no return value specified for WitnessBase")
+	}
+
+	var r0 int64
+	var r1 bool
+	if returnFunc, ok := ret.Get(0).(func() (int64, bool)); ok {
+		return returnFunc()
+	}
+	if returnFunc, ok := ret.Get(0).(func() int64); ok {
+		r0 = returnFunc()
+	} else {
+		r0 = ret.Get(0).(int64)
+	}
+	if returnFunc, ok := ret.Get(1).(func() bool); ok {
+		r1 = returnFunc()
+	} else {
+		r1 = ret.Get(1).(bool)
+	}
+	return r0, r1
+}
+
+// BlockStore_WitnessBase_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'WitnessBase'
+type BlockStore_WitnessBase_Call struct {
+	*mock.Call
+}
+
+// WitnessBase is a helper method to define mock.On call
+func (_e *BlockStore_Expecter) WitnessBase() *BlockStore_WitnessBase_Call {
+	return &BlockStore_WitnessBase_Call{Call: _e.mock.On("WitnessBase")}
+}
+
+func (_c *BlockStore_WitnessBase_Call) Run(run func()) *BlockStore_WitnessBase_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run()
+	})
+	return _c
+}
+
+func (_c *BlockStore_WitnessBase_Call) Return(base int64, ok bool) *BlockStore_WitnessBase_Call {
+	_c.Call.Return(base, ok)
+	return _c
+}
+
+func (_c *BlockStore_WitnessBase_Call) RunAndReturn(run func() (int64, bool)) *BlockStore_WitnessBase_Call {
 	_c.Call.Return(run)
 	return _c
 }

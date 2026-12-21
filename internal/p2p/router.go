@@ -37,8 +37,8 @@ type RouterOptions struct {
 	// no timeout.
 	HandshakeTimeout time.Duration
 
-	// QueueType must be, "priority", or "fifo". Defaults to
-	// "fifo".
+	// QueueType selects "priority" or "fifo" and defaults to "fifo".
+	// NewRouter maps the deprecated "simple-priority" to "priority".
 	QueueType string
 
 	// MaxIncomingConnectionAttempts rate limits the number of incoming connection
@@ -75,9 +75,10 @@ type RouterOptions struct {
 }
 
 const (
-	queueTypeFifo           = "fifo"
-	queueTypePriority       = "priority"
-	queueTypeSimplePriority = "simple-priority"
+	queueTypeFifo     = "fifo"
+	queueTypePriority = "priority"
+
+	deprecatedQueueTypeSimplePriority = "simple-priority"
 )
 
 // Validate validates router options.
@@ -85,7 +86,7 @@ func (o *RouterOptions) Validate() error {
 	switch o.QueueType {
 	case "":
 		o.QueueType = queueTypeFifo
-	case queueTypeFifo, queueTypePriority, queueTypeSimplePriority:
+	case queueTypeFifo, queueTypePriority:
 		// pass
 	default:
 		return fmt.Errorf("queue type %q is not supported", o.QueueType)
@@ -147,8 +148,7 @@ func (o *RouterOptions) Validate() error {
 // channel queue unless the channel specifies an enqueue timeout. The fifo
 // queue has room only while its consumer keeps up. The priority queue keeps
 // taking messages while its consumer is busy; past its bounds, a peer queue
-// drops them by priority and a channel queue makes the sender wait. The
-// simple-priority queue drops past its bounds in both directions.
+// drops them by priority and a channel queue makes the sender wait.
 type Router struct {
 	*service.BaseService
 	logger log.Logger
@@ -199,6 +199,11 @@ func NewRouter(
 	options RouterOptions,
 ) (*Router, error) {
 
+	if options.QueueType == deprecatedQueueTypeSimplePriority {
+		logger.Warn("p2p queue-type simple-priority is deprecated, using priority instead; " +
+			"set queue-type to priority in the [p2p] section of config.toml")
+		options.QueueType = queueTypePriority
+	}
 	if err := options.Validate(); err != nil {
 		return nil, err
 	}
@@ -238,19 +243,13 @@ func (r *Router) createQueueFactory(ctx context.Context) (func(size int, overflo
 
 	case queueTypePriority:
 		return func(size int, overflow queueOverflow) queue {
-			// Holds no more envelopes than a simple priority queue of this size.
-			maxLen := size * simpleQueueCapacityMultiplier
+			maxLen := size * priorityQueueCapacityMultiplier
 			if size%2 != 0 {
 				size++
 			}
 			q := newPQScheduler(r.metrics, r.lc, r.channelPriority, uint(size)/2, uint(size)/2, defaultCapacity, maxLen, overflow)
 			q.start(ctx)
 			return q
-		}, nil
-
-	case queueTypeSimplePriority:
-		return func(size int, _ queueOverflow) queue {
-			return newSimplePriorityQueue(ctx, size, r.metrics, r.channelPriority)
 		}, nil
 
 	default:

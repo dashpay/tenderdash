@@ -32,7 +32,7 @@ const (
 // key prefixes
 // NB: Before modifying these, cross-check them with those in
 // * internal/store/store.go    [0..4, 13, 15..18]
-// * internal/state/store.go    [5..8, 14]
+// * internal/state/store.go    [5..8, 14, 19..20]
 // * internal/evidence/pool.go  [9..10]
 // * light/store/db/db.go       [11..12]
 // TODO(thane): Move all these to their own package.
@@ -41,11 +41,13 @@ const (
 // * internal/p2p/peermanager.go  [1]
 const (
 	// prefixes are unique across all tm db's
-	prefixValidators             = int64(5)
-	prefixConsensusParams        = int64(6)
-	prefixABCIResponses          = int64(7)
-	prefixState                  = int64(8)
-	prefixFinalizeBlockResponses = int64(14)
+	prefixValidators                 = int64(5)
+	prefixConsensusParams            = int64(6)
+	prefixABCIResponses              = int64(7)
+	prefixState                      = int64(8)
+	prefixFinalizeBlockResponses     = int64(14)
+	prefixConsensusVersionActivation = int64(19)
+	prefixBootstrapConsensusVersion  = int64(20)
 )
 
 func encodeKey(prefix int64, height int64) []byte {
@@ -72,12 +74,57 @@ func finalizeBlockResponsesKey(height int64) []byte {
 	return encodeKey(prefixFinalizeBlockResponses, height)
 }
 
-// stateKey should never change after being set in init()
-var stateKey []byte
+func consensusVersionActivationKey(version int32) []byte {
+	return encodeKey(prefixConsensusVersionActivation, int64(version))
+}
+
+func encodeActivationHeight(height int64) []byte {
+	bz, err := orderedcode.Append(nil, height)
+	if err != nil {
+		panic(err)
+	}
+	return bz
+}
+
+func decodeActivationHeight(bz []byte) (int64, error) {
+	var height int64
+	remaining, err := orderedcode.Parse(string(bz), &height)
+	if err != nil || remaining != "" || height <= 0 {
+		return 0, fmt.Errorf("invalid consensus version activation height: %x", bz)
+	}
+	return height, nil
+}
+
+func encodeBootstrapConsensusVersion(height int64, version int32) []byte {
+	bz, err := orderedcode.Append(nil, height, int64(version))
+	if err != nil {
+		panic(err)
+	}
+	return bz
+}
+
+func decodeBootstrapConsensusVersion(bz []byte) (int64, int64, error) {
+	var height, version int64
+	remaining, err := orderedcode.Parse(string(bz), &height, &version)
+	if err != nil || remaining != "" || height <= 0 || version < 0 {
+		return 0, 0, fmt.Errorf("invalid bootstrap consensus version metadata: %x", bz)
+	}
+	return height, version, nil
+}
+
+// stateKey and bootstrapConsensusVersionKey should never change after being set in init()
+var (
+	stateKey                     []byte
+	bootstrapConsensusVersionKey []byte
+)
 
 func init() {
 	var err error
 	stateKey, err = orderedcode.Append(nil, prefixState)
+	if err != nil {
+		panic(err)
+	}
+	bootstrapConsensusVersionKey, err = orderedcode.Append(nil, prefixBootstrapConsensusVersion)
 	if err != nil {
 		panic(err)
 	}
@@ -100,6 +147,9 @@ type Store interface {
 	LoadABCIResponses(int64) (*tmstate.ABCIResponses, error)
 	// LoadConsensusParams loads the consensus params for a given height
 	LoadConsensusParams(int64) (types.ConsensusParams, error)
+	// LoadRetentionWindowStart returns the lowest height of the retention window
+	// of a node whose latest block is at height, but not below floor
+	LoadRetentionWindowStart(height, floor int64) (int64, error)
 	// Save overwrites the previous state with the updated one
 	Save(State) error
 	// SaveABCIResponses saves ABCIResponses for a given height
@@ -114,6 +164,21 @@ type Store interface {
 	Close() error
 }
 
+// ConsensusVersionActivationStore reads non-pruned consensus-version height
+// metadata from the state store.
+type ConsensusVersionActivationStore interface {
+	// LoadConsensusVersionActivationHeight returns the first effective block
+	// height at which version was observed activating, or (0, false, nil) if
+	// no activation height is recorded for version.
+	LoadConsensusVersionActivationHeight(version int32) (int64, bool, error)
+	// LoadConsensusVersionKnownFromHeight returns the earliest effective block
+	// height at which version (or higher) is locally known to be in force from
+	// a state-sync bootstrap, or (0, false, nil) if no such bound is recorded.
+	// Unlike an activation height, earlier heights are unknown rather than
+	// known to predate version.
+	LoadConsensusVersionKnownFromHeight(version int32) (int64, bool, error)
+}
+
 // dbStore wraps a db (github.com/dashpay/tenderdash/libs/db)
 type dbStore struct {
 	db     dbm.DB
@@ -123,7 +188,10 @@ type dbStore struct {
 	unsafeNoFsync bool
 }
 
-var _ Store = (*dbStore)(nil)
+var (
+	_ Store                           = (*dbStore)(nil)
+	_ ConsensusVersionActivationStore = (*dbStore)(nil)
+)
 
 // StoreOption configures the store returned by NewStore.
 type StoreOption func(*dbStore)
@@ -237,6 +305,11 @@ func (store dbStore) save(state State, key []byte) error {
 		return err
 	}
 
+	// Save consensus version activation height in the same batch.
+	if err := store.saveConsensusVersionActivation(state, nextBlockHeight, batch); err != nil {
+		return err
+	}
+
 	stateBz, err := state.Bytes()
 	if err != nil {
 		return err
@@ -277,6 +350,10 @@ func (store dbStore) Bootstrap(state State) error {
 
 	if err := store.saveConsensusParamsInfo(height,
 		state.LastHeightConsensusParamsChanged, state.ConsensusParams, batch); err != nil {
+		return err
+	}
+
+	if err := store.saveBootstrapConsensusVersion(state, height, batch); err != nil {
 		return err
 	}
 
@@ -746,6 +823,10 @@ var (
 	emptypb = tmproto.ConsensusParams{}
 )
 
+// errEmptyConsensusParams marks a missing or empty consensus-params record
+// returned by a successful backing DB Get.
+var errEmptyConsensusParams = errors.New("value retrieved from db is empty")
+
 // LoadConsensusParams loads the ConsensusParams for a given height.
 func (store dbStore) LoadConsensusParams(height int64) (types.ConsensusParams, error) {
 	paramsInfo, err := store.loadConsensusParamsInfo(height)
@@ -755,12 +836,20 @@ func (store dbStore) LoadConsensusParams(height int64) (types.ConsensusParams, e
 
 	if paramsInfo.ConsensusParams.Equal(&emptypb) {
 		paramsInfo2, err := store.loadConsensusParamsInfo(paramsInfo.LastHeightChanged)
-		if err != nil || paramsInfo2.ConsensusParams.Equal(&emptypb) {
+		if err != nil {
 			return empty, fmt.Errorf(
 				"couldn't find consensus params at height %d (height %d was originally requested): %w",
 				paramsInfo.LastHeightChanged,
 				height,
 				err,
+			)
+		}
+		if paramsInfo2.ConsensusParams.Equal(&emptypb) {
+			return empty, fmt.Errorf(
+				"couldn't find consensus params at height %d (height %d was originally requested): %w",
+				paramsInfo.LastHeightChanged,
+				height,
+				errEmptyConsensusParams,
 			)
 		}
 
@@ -777,13 +866,56 @@ func (store dbStore) LoadConsensusParams(height int64) (types.ConsensusParams, e
 	return params, nil
 }
 
+// LoadRetentionWindowStart returns max(L, floor), where L is the lowest height
+// of the retention window of a node whose latest block is at height: the lowest
+// h <= height for which height-h is less than the largest
+// Block.WitnessRetention in force from h to height+1. L is height+1 when the
+// window is empty. The parameters of height+1 must be stored; older ones that
+// are not stored, because they were pruned or precede a state sync, count as 0.
+//
+// It reads one entry per parameter change from height+1 down, and stops once
+// L <= floor.
+func (store dbStore) LoadRetentionWindowStart(height, floor int64) (int64, error) {
+	start := height + 1
+	// Walk the spans of constant parameters from the newest: the span from
+	// changed to next has the retention of the parameters saved at changed.
+	for next := height + 1; next > 0 && start > floor; {
+		info, err := store.loadConsensusParamsInfo(next)
+		if err == nil && info.ConsensusParams.Equal(&emptypb) {
+			info, err = store.loadConsensusParamsInfo(info.LastHeightChanged)
+			if err == nil && info.ConsensusParams.Equal(&emptypb) {
+				err = errors.New("no consensus params stored where they last changed")
+			}
+		}
+		if err != nil {
+			if next < height+1 && errors.Is(err, errEmptyConsensusParams) {
+				break
+			}
+			return 0, fmt.Errorf("load consensus params of height %d for the retention window: %w", next, err)
+		}
+		changed := min(info.LastHeightChanged, next)
+		if changed <= 0 {
+			changed = next
+		}
+		// A height j of the span keeps the window open while j+retention > height;
+		// its largest height, next, keeps it open longest.
+		if info.ConsensusParams.Block != nil {
+			if retention := info.ConsensusParams.Block.WitnessRetention; retention > height-next {
+				start = min(start, height+1-retention)
+			}
+		}
+		next = changed - 1
+	}
+	return max(start, floor), nil
+}
+
 func (store dbStore) loadConsensusParamsInfo(height int64) (*tmstate.ConsensusParamsInfo, error) {
 	buf, err := store.db.Get(consensusParamsKey(height))
 	if err != nil {
 		return nil, err
 	}
 	if len(buf) == 0 {
-		return nil, errors.New("value retrieved from db is empty")
+		return nil, errEmptyConsensusParams
 	}
 
 	paramsInfo := new(tmstate.ConsensusParamsInfo)
@@ -818,6 +950,162 @@ func (store dbStore) saveConsensusParamsInfo(
 	}
 
 	return batch.Set(consensusParamsKey(height), bz)
+}
+
+// LoadConsensusVersionActivationHeight returns the first effective block height
+// at which version took effect, or (0, false, nil) if no activation height is
+// recorded for version. Activation heights are never pruned by PruneStates.
+func (store dbStore) LoadConsensusVersionActivationHeight(version int32) (int64, bool, error) {
+	if version < 0 {
+		return 0, false, fmt.Errorf("invalid consensus version: %d", version)
+	}
+	buf, err := store.db.Get(consensusVersionActivationKey(version))
+	if err != nil {
+		return 0, false, err
+	}
+	if len(buf) == 0 {
+		return 0, false, nil
+	}
+	height, err := decodeActivationHeight(buf)
+	if err != nil {
+		return 0, false, err
+	}
+	return height, true, nil
+}
+
+// LoadConsensusVersionKnownFromHeight returns the earliest effective block
+// height at which version (or higher) is locally known to be in force from a
+// state-sync bootstrap, or (0, false, nil) if no such bound is recorded.
+// Bootstrap metadata is never pruned by PruneStates.
+func (store dbStore) LoadConsensusVersionKnownFromHeight(version int32) (int64, bool, error) {
+	if version < 0 {
+		return 0, false, fmt.Errorf("invalid consensus version: %d", version)
+	}
+	buf, err := store.db.Get(bootstrapConsensusVersionKey)
+	if err != nil {
+		return 0, false, err
+	}
+	if len(buf) == 0 {
+		return 0, false, nil
+	}
+	height, bootVersion, err := decodeBootstrapConsensusVersion(buf)
+	if err != nil {
+		return 0, false, err
+	}
+	if bootVersion < int64(version) {
+		return 0, false, nil
+	}
+	return height, true, nil
+}
+
+// saveBootstrapConsensusVersion persists the bootstrapped consensus version's
+// effective height as a non-pruned lower bound, distinct from an observed
+// activation height, and clears any pre-bootstrap activation entries.
+func (store dbStore) saveBootstrapConsensusVersion(
+	state State,
+	effectiveHeight int64,
+	batch dbm.Batch,
+) error {
+	version := state.ConsensusParams.Version.ConsensusVersion
+	if state.LastBlockHeight < 0 || effectiveHeight <= 0 || version < 0 {
+		return nil
+	}
+	if err := store.deleteActivationHeights(batch, -1, 1); err != nil {
+		return err
+	}
+	return batch.Set(bootstrapConsensusVersionKey, encodeBootstrapConsensusVersion(effectiveHeight, version))
+}
+
+// saveConsensusVersionActivation persists the first effective activation height
+// of state.ConsensusParams.Version.ConsensusVersion in batch. It records an
+// entry at genesis/InitChain (LastBlockHeight == 0) and on ordinary transitions
+// where the consensus version increases over the previous block's parameters.
+func (store dbStore) saveConsensusVersionActivation(
+	state State,
+	effectiveHeight int64,
+	batch dbm.Batch,
+) error {
+	version := state.ConsensusParams.Version.ConsensusVersion
+	if state.LastBlockHeight < 0 || effectiveHeight <= 0 || version < 0 {
+		return nil
+	}
+	if state.LastBlockHeight == 0 {
+		if err := batch.Delete(bootstrapConsensusVersionKey); err != nil {
+			return err
+		}
+		if err := store.deleteActivationHeights(batch, version, 1); err != nil {
+			return err
+		}
+		existing, ok, err := store.LoadConsensusVersionActivationHeight(version)
+		if err != nil {
+			return err
+		}
+		if ok && existing == effectiveHeight {
+			return nil
+		}
+		return batch.Set(consensusVersionActivationKey(version), encodeActivationHeight(effectiveHeight))
+	}
+	if state.LastHeightConsensusParamsChanged != effectiveHeight {
+		return nil
+	}
+	if err := store.deleteActivationHeights(batch, -1, effectiveHeight+1); err != nil {
+		return err
+	}
+	existing, ok, err := store.LoadConsensusVersionActivationHeight(version)
+	if err != nil {
+		return err
+	}
+	if ok && existing <= effectiveHeight {
+		return nil
+	}
+	prevParams, err := store.LoadConsensusParams(effectiveHeight - 1)
+	if err != nil {
+		if errors.Is(err, errEmptyConsensusParams) {
+			return nil
+		}
+		return err
+	}
+	if prevParams.Version.ConsensusVersion < version {
+		return batch.Set(consensusVersionActivationKey(version), encodeActivationHeight(effectiveHeight))
+	}
+	return nil
+}
+
+// deleteActivationHeights deletes recorded activation entries at or above
+// minHeight for every version other than keepVersion (pass -1 to match all).
+func (store dbStore) deleteActivationHeights(batch dbm.Batch, keepVersion int32, minHeight int64) error {
+	start := consensusVersionActivationKey(0)
+	end, err := orderedcode.Append(nil, prefixConsensusVersionActivation, orderedcode.Infinity)
+	if err != nil {
+		return err
+	}
+	iter, err := store.db.Iterator(start, end)
+	if err != nil {
+		return err
+	}
+	defer iter.Close()
+
+	for ; iter.Valid(); iter.Next() {
+		var prefix, ver int64
+		remaining, err := orderedcode.Parse(string(iter.Key()), &prefix, &ver)
+		if err != nil || remaining != "" || prefix != prefixConsensusVersionActivation {
+			continue
+		}
+		h, err := decodeActivationHeight(iter.Value())
+		if err != nil {
+			return err
+		}
+		if keepVersion >= 0 && ver == int64(keepVersion) {
+			continue
+		}
+		if h >= minHeight {
+			key := append([]byte(nil), iter.Key()...)
+			if err := batch.Delete(key); err != nil {
+				return err
+			}
+		}
+	}
+	return iter.Error()
 }
 
 func (store dbStore) Close() error {

@@ -32,6 +32,17 @@ func (p *EventPublisher) PublishValidBlockEvent(rs cstypes.RoundState) {
 	p.emitter.Emit(types.EventValidBlockValue, &rs)
 }
 
+// witnessSetEventName is emitted, to the reactor alone, when the round starts
+// collecting the sidecar of an assembled block, so that peers send the parts
+// this node lacks (S "Receiving the proposal" 2). It is not a valid-block
+// event, and the event bus does not carry it.
+const witnessSetEventName = "witnessSet"
+
+// PublishWitnessSetEvent announces the sidecar rs collects to the reactor.
+func (p *EventPublisher) PublishWitnessSetEvent(rs cstypes.RoundState) {
+	p.emitter.Emit(witnessSetEventName, &rs)
+}
+
 // PublishCommitEvent ...
 func (p *EventPublisher) PublishCommitEvent(commit *types.Commit) error {
 	p.logger.Trace("publish commit event", "commit", commit)

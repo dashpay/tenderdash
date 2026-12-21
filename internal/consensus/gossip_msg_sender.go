@@ -30,7 +30,7 @@ func (c *p2pMsgSender) send(ctx context.Context, protoMsg proto.Message) error {
 		return c.sendTo(ctx, c.chans.vote, &tmcons.Commit{Commit: pm})
 	case *tmproto.Vote:
 		return c.sendTo(ctx, c.chans.vote, &tmcons.Vote{Vote: pm})
-	case *tmcons.BlockPart, *tmcons.ProposalPOL:
+	case *tmcons.BlockPart, *tmcons.WitnessPart, *tmcons.ProposalPOL:
 		return c.sendTo(ctx, c.chans.data, protoMsg)
 	case *tmproto.Proposal:
 		return c.sendTo(ctx, c.chans.data, &tmcons.Proposal{Proposal: *pm})

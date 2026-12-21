@@ -40,14 +40,32 @@ type BlockStore interface {
 	) error
 
 	PruneBlocks(height int64) (uint64, error)
+	PruneSidecars(height int64) (uint64, error)
 
 	LoadBlockByHash(hash []byte) *types.Block
 	LoadBlockMetaByHash(hash []byte) *types.BlockMeta
 	LoadBlockPart(height int64, index int) *types.Part
+	// LoadWitnessPart returns the part at index of the sidecar of the block at
+	// height, or nil if the store does not hold it.
+	LoadWitnessPart(height int64, index int) *types.Part
 
 	LoadBlockCommit(height int64) *types.Commit
 	LoadSeenCommit() *types.Commit
 	LoadSeenCommitAt(height int64) *types.Commit
+
+	// LoadWitnessData returns the sidecar of the block at height as committed,
+	// or nil if the store does not hold it.
+	LoadWitnessData(height int64) []byte
+	// WitnessBase returns the lowest height from which the store holds the
+	// sidecar of every block that has one; ok is false when it holds no full block.
+	WitnessBase() (base int64, ok bool)
+	// ReadWitnessData is LoadWitnessData returning, instead of panicking, a
+	// database read error as is and a record that does not decode as a
+	// store.ErrCorruptRecord.
+	ReadWitnessData(height int64) ([]byte, error)
+	// ReadWitnessStatus returns the witness status recorded for the block at
+	// height, or WitnessStatusNone, with the errors of ReadWitnessData.
+	ReadWitnessStatus(height int64) (types.WitnessStatus, error)
 }
 
 //-----------------------------------------------------------------------------

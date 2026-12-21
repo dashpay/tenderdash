@@ -26,6 +26,10 @@ type PeerRoundState struct {
 	Proposal                   bool                `json:"proposal"`
 	ProposalBlockPartSetHeader types.PartSetHeader `json:"proposal_block_part_set_header"`
 	ProposalBlockParts         *bits.BitArray      `json:"proposal_block_parts"`
+	// The witness part set header and parts of the sidecar of the block named
+	// by ProposalBlockPartSetHeader, nil while the peer collects none we know of.
+	WitnessPartSetHeader *types.PartSetHeader `json:"witness_part_set_header,omitempty"`
+	WitnessParts         *bits.BitArray       `json:"witness_parts,omitempty"`
 	// Proposal's POL round. -1 if none.
 	ProposalPOLRound int32 `json:"proposal_pol_round"`
 
@@ -65,6 +69,13 @@ func (prs PeerRoundState) Copy() PeerRoundState {
 		Hash:  hashCopy,
 	}
 	prs.ProposalBlockParts = prs.ProposalBlockParts.Copy()
+	if prs.WitnessPartSetHeader != nil {
+		prs.WitnessPartSetHeader = &types.PartSetHeader{
+			Total: prs.WitnessPartSetHeader.Total,
+			Hash:  prs.WitnessPartSetHeader.Hash.Copy(),
+		}
+	}
+	prs.WitnessParts = prs.WitnessParts.Copy()
 	prs.ProposalPOL = prs.ProposalPOL.Copy()
 	prs.Prevotes = prs.Prevotes.Copy()
 	prs.Precommits = prs.Precommits.Copy()

@@ -134,6 +134,18 @@ func checkTxs(ctx context.Context, t *testing.T, txmp *TxMempool, numTxs int, pe
 	return txs
 }
 
+// reapTxs returns the transactions that ReapMaxTxsWithWitnesses reaps.
+func reapTxs(txmp *TxMempool, max int) types.Txs {
+	txs, _ := txmp.ReapMaxTxsWithWitnesses(max)
+	return txs
+}
+
+// GetTxByHash lets tests check for a transaction without inspecting its witness.
+func (txmp *TxMempool) GetTxByHash(txHash types.TxKey) types.Tx {
+	tx, _ := txmp.GetTxWithWitnessByHash(txHash)
+	return tx
+}
+
 func convertTex(in []testTx) types.Txs {
 	out := make([]types.Tx, len(in))
 
@@ -206,8 +218,9 @@ func TestTxMempool_TxsAvailable(t *testing.T) {
 	ensureNoTxFire()
 
 	// Execute CheckTx for more transactions and ensure we do not fire another
-	// event as we're still on the same height (1).
-	_ = checkTxs(ctx, t, txmp, 100, 0)
+	// event as we're still on the same height (1). Use a distinct peerID so
+	// checkTxs generates non-colliding senders while keeping round-0 byte sizes.
+	_ = checkTxs(ctx, t, txmp, 100, 1)
 	ensureNoTxFire()
 }
 
@@ -268,7 +281,8 @@ func TestTxMempool_Eviction(t *testing.T) {
 
 	// A transaction bigger than the mempool should be rejected even when there
 	// are slots available.
-	mustCheckTx(ctx, t, txmp, "big=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef=1")
+	var fullErr types.ErrMempoolIsFull
+	require.ErrorAs(t, txmp.CheckTx(ctx, []byte("big=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef=1"), nil, TxInfo{}), &fullErr)
 	require.Equal(t, 0, txmp.Size())
 
 	// Nearly-fill the mempool with a low-priority transaction, to show that it
@@ -294,7 +308,8 @@ func TestTxMempool_Eviction(t *testing.T) {
 	mustCheckTx(ctx, t, txmp, "key5=0004=3")
 
 	// A new transaction with low priority should be discarded.
-	mustCheckTx(ctx, t, txmp, "key6=0005=1")
+	fullErr = types.ErrMempoolIsFull{}
+	require.ErrorAs(t, txmp.CheckTx(ctx, []byte("key6=0005=1"), nil, TxInfo{}), &fullErr)
 	require.False(t, txExists("key6=0005=1"))
 
 	// A new transaction with higher priority should evict key5, which is the
@@ -455,21 +470,21 @@ func TestTxMempool_ReapMaxTxs(t *testing.T) {
 	}
 
 	// reap all transactions
-	reapedTxs := txmp.ReapMaxTxs(-1)
+	reapedTxs := reapTxs(txmp, -1)
 	ensurePrioritized(reapedTxs)
 	require.Equal(t, len(tTxs), txmp.Size())
 	require.Equal(t, int64(5690), txmp.SizeBytes())
 	require.Len(t, reapedTxs, len(tTxs))
 
 	// reap a single transaction
-	reapedTxs = txmp.ReapMaxTxs(1)
+	reapedTxs = reapTxs(txmp, 1)
 	ensurePrioritized(reapedTxs)
 	require.Equal(t, len(tTxs), txmp.Size())
 	require.Equal(t, int64(5690), txmp.SizeBytes())
 	require.Len(t, reapedTxs, 1)
 
 	// reap half of the transactions
-	reapedTxs = txmp.ReapMaxTxs(len(tTxs) / 2)
+	reapedTxs = reapTxs(txmp, len(tTxs)/2)
 	ensurePrioritized(reapedTxs)
 	require.Equal(t, len(tTxs), txmp.Size())
 	require.Equal(t, int64(5690), txmp.SizeBytes())
@@ -547,13 +562,252 @@ func TestTxMempool_CheckTxSameSender(t *testing.T) {
 	_, err = rng.Read(prefix2)
 	require.NoError(t, err)
 
-	tx1 := []byte(fmt.Sprintf("sender-0=%X=%d", prefix1, 50))
-	tx2 := []byte(fmt.Sprintf("sender-0=%X=%d", prefix2, 50))
+	tx1 := types.Tx(fmt.Sprintf("sender-0=%X=%d", prefix1, 50))
+	tx2 := types.Tx(fmt.Sprintf("sender-0=%X=%d", prefix2, 50))
 
-	require.NoError(t, txmp.CheckTx(ctx, tx1, nil, TxInfo{SenderID: peerID}))
+	var rsp1 *abci.ResponseCheckTx
+	require.NoError(t, txmp.CheckTx(ctx, tx1, func(r *abci.ResponseCheckTx) { rsp1 = r }, TxInfo{SenderID: peerID}))
+	require.NotNil(t, rsp1)
+	require.Equal(t, abci.CodeTypeOK, rsp1.Code)
 	require.Equal(t, 1, txmp.Size())
-	require.NoError(t, txmp.CheckTx(ctx, tx2, nil, TxInfo{SenderID: peerID}))
+
+	// Second transaction with different hash from same sender returns
+	// ErrTxDuplicateSender, skips the callback, and is removed from the cache.
+	cb2Called := false
+	err = txmp.CheckTx(ctx, tx2, func(*abci.ResponseCheckTx) { cb2Called = true }, TxInfo{SenderID: peerID})
+	require.ErrorIs(t, err, types.ErrTxDuplicateSender)
+	tx1Key := tx1.Key()
+	require.Contains(t, err.Error(), fmt.Sprintf("pending tx %X", tx1Key[:]))
+	require.False(t, cb2Called)
 	require.Equal(t, 1, txmp.Size())
+	require.False(t, txmp.cache.Has(tx2))
+
+	// Once tx1 commits and leaves the mempool, tx2 can be admitted cleanly.
+	txmp.Lock()
+	require.NoError(t, txmp.Update(ctx, 1, types.Txs{tx1}, []*abci.ExecTxResult{{Code: abci.CodeTypeOK}}, nil, nil, nil, false))
+	txmp.Unlock()
+	require.Equal(t, 0, txmp.Size())
+
+	var rsp2 *abci.ResponseCheckTx
+	require.NoError(t, txmp.CheckTx(ctx, tx2, func(r *abci.ResponseCheckTx) { rsp2 = r }, TxInfo{SenderID: peerID}))
+	require.NotNil(t, rsp2)
+	require.Equal(t, abci.CodeTypeOK, rsp2.Code)
+	require.Equal(t, 1, txmp.Size())
+}
+
+func TestTxMempool_FullMempoolReturnsError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	client := abciclient.NewLocalClient(log.NewNopLogger(), &application{Application: mustKvStore(t)})
+	require.NoError(t, client.Start(ctx))
+	t.Cleanup(client.Wait)
+
+	txmp := setup(t, client, 100)
+	recLogger := newP2PRecordingLogger()
+	txmp.logger = recLogger
+	txmp.config.Size = 1
+
+	tx1 := types.Tx("sender-1=key1=10")
+	tx2 := types.Tx("sender-2=key2=10")
+
+	var rsp1 *abci.ResponseCheckTx
+	require.NoError(t, txmp.CheckTx(ctx, tx1, func(r *abci.ResponseCheckTx) { rsp1 = r }, TxInfo{}))
+	require.NotNil(t, rsp1)
+	require.Equal(t, abci.CodeTypeOK, rsp1.Code)
+	require.Equal(t, 1, txmp.Size())
+
+	cbCalled := false
+	err := txmp.CheckTx(ctx, tx2, func(*abci.ResponseCheckTx) { cbCalled = true }, TxInfo{})
+	var fullErr types.ErrMempoolIsFull
+	require.ErrorAs(t, err, &fullErr)
+	require.False(t, cbCalled)
+	require.False(t, txmp.cache.Has(tx2))
+	require.Equal(t, 1, txmp.Size())
+	require.Empty(t, recLogger.entriesByLevel("error"), "full-mempool drop must not log at error level")
+	var foundDebug bool
+	for _, entry := range recLogger.entriesByLevel("debug") {
+		if entry.msg == "rejected valid incoming transaction; mempool is full" {
+			foundDebug = true
+			break
+		}
+	}
+	require.True(t, foundDebug, "expected debug log for full-mempool drop")
+}
+
+func TestTxMempool_CallbackOnlyAfterInsertion(t *testing.T) {
+	t.Run("inserted tx is already in pool when cb runs", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		client := abciclient.NewLocalClient(log.NewNopLogger(), &application{Application: mustKvStore(t)})
+		require.NoError(t, client.Start(ctx))
+		t.Cleanup(client.Wait)
+
+		txmp := setup(t, client, 100)
+		tx := types.Tx("alice=key1=10")
+
+		var sawInPool bool
+		var gotCode uint32
+		cbCalled := false
+		err := txmp.CheckTx(ctx, tx, func(r *abci.ResponseCheckTx) {
+			cbCalled = true
+			gotCode = r.Code
+			sawInPool = txmp.GetTxByHash(tx.Key()) != nil && txmp.Size() == 1
+		}, TxInfo{})
+		require.NoError(t, err)
+		require.True(t, cbCalled)
+		require.Equal(t, abci.CodeTypeOK, gotCode)
+		require.True(t, sawInPool)
+	})
+
+	t.Run("post-check error does not invoke cb", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+
+		client := abciclient.NewLocalClient(log.NewNopLogger(), &application{Application: mustKvStore(t)})
+		require.NoError(t, client.Start(ctx))
+		t.Cleanup(client.Wait)
+
+		postErr := errors.New("post-check failed")
+		txmp := setup(t, client, 100, WithPostCheck(func(types.Tx, *abci.ResponseCheckTx) error {
+			return postErr
+		}))
+
+		cbCalled := false
+		err := txmp.CheckTx(ctx, types.Tx("alice=key1=10"), func(*abci.ResponseCheckTx) { cbCalled = true }, TxInfo{})
+		require.ErrorIs(t, err, postErr)
+		require.False(t, cbCalled)
+		require.Equal(t, 0, txmp.Size())
+	})
+}
+
+func TestTxMempool_ConcurrentSameSender(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	client := abciclient.NewLocalClient(log.NewNopLogger(), &application{Application: mustKvStore(t)})
+	require.NoError(t, client.Start(ctx))
+	t.Cleanup(client.Wait)
+
+	txmp := setup(t, client, 1000)
+
+	const (
+		goroutines = 64
+		rounds     = 200
+		sender     = "contended-sender"
+	)
+
+	for round := 0; round < rounds; round++ {
+		txmp.Flush()
+
+		txs := make([]types.Tx, goroutines)
+		errs := make([]error, goroutines)
+		cbCounts := make([]int32, goroutines)
+		for i := 0; i < goroutines; i++ {
+			txs[i] = types.Tx(fmt.Sprintf("%s=r%d-g%d=10", sender, round, i))
+		}
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		wg.Add(goroutines)
+		for i := 0; i < goroutines; i++ {
+			idx := i
+			go func() {
+				defer wg.Done()
+				<-start
+				errs[idx] = txmp.CheckTx(ctx, txs[idx], func(r *abci.ResponseCheckTx) {
+					if r != nil && r.Code == abci.CodeTypeOK {
+						atomic.AddInt32(&cbCounts[idx], 1)
+					}
+				}, TxInfo{SenderID: uint16(idx + 1)})
+			}()
+		}
+		close(start)
+		wg.Wait()
+
+		winnerIdx := -1
+		dupCount := 0
+		for i := 0; i < goroutines; i++ {
+			if errs[i] == nil {
+				require.Equal(t, -1, winnerIdx, "round %d: more than one winner", round)
+				winnerIdx = i
+				require.Equal(t, int32(1), cbCounts[i], "round %d: winner callback count", round)
+			} else {
+				require.ErrorIs(t, errs[i], types.ErrTxDuplicateSender, "round %d goroutine %d", round, i)
+				require.Equal(t, int32(0), cbCounts[i], "round %d: loser callback invoked", round)
+				dupCount++
+			}
+		}
+		require.NotEqual(t, -1, winnerIdx, "round %d: expected one winner", round)
+		require.Equal(t, goroutines-1, dupCount, "round %d: duplicate count", round)
+		require.Equal(t, 1, txmp.Size(), "round %d: pool size", round)
+
+		winnerTx := txs[winnerIdx]
+		txmp.Lock()
+		bySender, okSender := txmp.txBySender[sender]
+		byKey, okKey := txmp.txByKey[winnerTx.Key()]
+		txmp.Unlock()
+		require.True(t, okSender, "round %d: sender index missing", round)
+		require.True(t, okKey, "round %d: key index missing", round)
+		require.Same(t, bySender, byKey, "round %d: sender and key index mismatch", round)
+
+		require.True(t, txmp.cache.Has(winnerTx), "round %d: winner missing from cache", round)
+		for i := 0; i < goroutines; i++ {
+			if i == winnerIdx {
+				continue
+			}
+			require.False(t, txmp.cache.Has(txs[i]), "round %d: loser %d leaked into cache", round, i)
+		}
+	}
+}
+
+func TestTxMempool_SenderConflictFoundUnderWriteLock(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	client := abciclient.NewLocalClient(log.NewNopLogger(), &application{Application: mustKvStore(t)})
+	require.NoError(t, client.Start(ctx))
+	t.Cleanup(client.Wait)
+
+	txmp := setup(t, client, 100)
+	txmp.config.Size = 1
+
+	victimTx := types.Tx("victim=0000000000000000=1")
+	require.NoError(t, txmp.CheckTx(ctx, victimTx, nil, TxInfo{}))
+	require.Equal(t, 1, txmp.Size())
+
+	racingTx := types.Tx("alice=race=5")
+	incomingTx := types.Tx("alice=new=10")
+	require.GreaterOrEqual(t, len(victimTx), len(incomingTx))
+
+	hookRan := false
+	txmp.beforeWriteLockHook = func() {
+		hookRan = true
+		txmp.beforeWriteLockHook = nil
+		txmp.Lock()
+		defer txmp.Unlock()
+		txmp.cache.Push(racingTx)
+		txmp.insertTx(&WrappedTx{
+			tx:        racingTx,
+			hash:      racingTx.Key(),
+			height:    txmp.height,
+			timestamp: time.Now().UTC(),
+			gasWanted: 1,
+			priority:  5,
+			sender:    "alice",
+		})
+	}
+
+	cbCalled := false
+	err := txmp.CheckTx(ctx, incomingTx, func(*abci.ResponseCheckTx) { cbCalled = true }, TxInfo{})
+	require.True(t, hookRan)
+	require.ErrorIs(t, err, types.ErrTxDuplicateSender)
+	require.False(t, cbCalled)
+	require.NotNil(t, txmp.GetTxByHash(victimTx.Key()), "victim must not be evicted when sender conflict is detected under write lock")
+	require.NotNil(t, txmp.GetTxByHash(racingTx.Key()))
+	require.Nil(t, txmp.GetTxByHash(incomingTx.Key()))
+	require.False(t, txmp.cache.Has(incomingTx))
 }
 
 func TestTxMempool_ConcurrentTxs(t *testing.T) {
@@ -579,7 +833,7 @@ func TestTxMempool_ConcurrentTxs(t *testing.T) {
 	wg.Add(1)
 	go func() {
 		for i := 0; i < 20; i++ {
-			_ = checkTxs(ctx, t, txmp, 100, 0)
+			_ = checkTxs(ctx, t, txmp, 100, uint16(i))
 			dur := rng.Intn(1000-500) + 500
 			time.Sleep(time.Duration(dur) * time.Millisecond)
 		}
@@ -597,7 +851,7 @@ func TestTxMempool_ConcurrentTxs(t *testing.T) {
 		var height int64 = 1
 
 		for range ticker.C {
-			reapedTxs := txmp.ReapMaxTxs(200)
+			reapedTxs := reapTxs(txmp, 200)
 			if len(reapedTxs) > 0 {
 				responses := make([]*abci.ExecTxResult, len(reapedTxs))
 				for i := 0; i < len(responses); i++ {
@@ -651,7 +905,7 @@ func TestTxMempool_ExpiredTxs_NumBlocks(t *testing.T) {
 	require.Equal(t, len(tTxs), txmp.Size())
 
 	// reap 5 txs at the next height -- no txs should expire
-	reapedTxs := txmp.ReapMaxTxs(5)
+	reapedTxs := reapTxs(txmp, 5)
 	responses := make([]*abci.ExecTxResult, len(reapedTxs))
 	for i := 0; i < len(responses); i++ {
 		responses[i] = &abci.ExecTxResult{Code: abci.CodeTypeOK}
@@ -675,7 +929,7 @@ func TestTxMempool_ExpiredTxs_NumBlocks(t *testing.T) {
 	// cannot guarantee that all 95 txs are remaining that should be expired and
 	// removed. However, we do know that that at most 95 txs can be expired and
 	// removed.
-	reapedTxs = txmp.ReapMaxTxs(5)
+	reapedTxs = reapTxs(txmp, 5)
 	responses = make([]*abci.ExecTxResult, len(reapedTxs))
 	for i := 0; i < len(responses); i++ {
 		responses[i] = &abci.ExecTxResult{Code: abci.CodeTypeOK}
@@ -726,20 +980,18 @@ func TestTxMempool_CheckTxPostCheckError(t *testing.T) {
 			_, err := rng.Read(tx)
 			require.NoError(t, err)
 
+			callbackCalled := false
 			callback := func(res *abci.ResponseCheckTx) {
-				expectedErrString := ""
-				if testCase.err != nil {
-					expectedErrString = testCase.err.Error()
-					require.Equal(t, expectedErrString, txmp.postCheck(tx, res).Error())
-				} else {
-					require.Equal(t, nil, txmp.postCheck(tx, res))
-				}
+				callbackCalled = true
+				require.NoError(t, txmp.postCheck(tx, res))
 			}
 			if testCase.err == nil {
 				require.NoError(t, txmp.CheckTx(ctx, tx, callback, TxInfo{SenderID: 0}))
+				require.True(t, callbackCalled)
 			} else {
 				err = txmp.CheckTx(ctx, tx, callback, TxInfo{SenderID: 0})
 				require.EqualError(t, err, "test error")
+				require.False(t, callbackCalled)
 			}
 		})
 	}
@@ -960,7 +1212,7 @@ func TestTxMempool_ResubmitHeldTxAfterCacheEviction(t *testing.T) {
 
 		require.Equal(t, 2, txmp.Size())
 		require.Equal(t, int64(len(txA)+len(txB)), txmp.SizeBytes())
-		require.ElementsMatch(t, types.Txs{txA, txB}, txmp.ReapMaxTxs(-1))
+		require.ElementsMatch(t, types.Txs{txA, txB}, reapTxs(txmp, -1))
 		require.True(t, txmp.txByKey[txA.Key()].Value.(*WrappedTx).HasPeer(2),
 			"the resubmitting peer is recorded as a sender of the held transaction")
 
@@ -971,7 +1223,7 @@ func TestTxMempool_ResubmitHeldTxAfterCacheEviction(t *testing.T) {
 
 		require.Equal(t, 1, txmp.Size())
 		require.Equal(t, int64(len(txB)), txmp.SizeBytes())
-		require.Equal(t, types.Txs{txB}, txmp.ReapMaxTxs(-1))
+		require.Equal(t, types.Txs{txB}, reapTxs(txmp, -1))
 	})
 
 	t.Run("full mempool evicts nothing for the resubmission", func(t *testing.T) {
@@ -983,7 +1235,7 @@ func TestTxMempool_ResubmitHeldTxAfterCacheEviction(t *testing.T) {
 		require.ErrorIs(t, txmp.CheckTx(ctx, txA, nil, TxInfo{SenderID: 2}), types.ErrTxInCache)
 
 		require.Equal(t, 2, txmp.Size())
-		require.ElementsMatch(t, types.Txs{txA, txC}, txmp.ReapMaxTxs(-1))
+		require.ElementsMatch(t, types.Txs{txA, txC}, reapTxs(txmp, -1))
 	})
 
 	// Two CheckTx calls for the same transaction can both reach the
@@ -1004,7 +1256,7 @@ func TestTxMempool_ResubmitHeldTxAfterCacheEviction(t *testing.T) {
 
 		require.Equal(t, 2, txmp.Size())
 		require.Equal(t, int64(len(txA)+len(txC)), txmp.SizeBytes())
-		require.ElementsMatch(t, types.Txs{txA, txC}, txmp.ReapMaxTxs(-1))
+		require.ElementsMatch(t, types.Txs{txA, txC}, reapTxs(txmp, -1))
 		require.True(t, txmp.txByKey[txA.Key()].Value.(*WrappedTx).HasPeer(2))
 	})
 }

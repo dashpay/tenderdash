@@ -41,7 +41,6 @@ func TestConsensusVersionSoleZeroVersionGroupIsDecrease(t *testing.T) {
 // new-quorum path. Below version 3, nil is still allowed and the same-quorum
 // path keeps the copied threshold, as history was built.
 func TestVotingPowerThresholdDerivedOnMembershipChange(t *testing.T) {
-	types.SetMaxConsensusVersionForTesting(t, int32(tmproto.VersionParams_CONSENSUS_VERSION_3))
 	const stale uint64 = 150
 	ptr := func(v uint64) *uint64 { return &v }
 	otherQuorum := crypto.QuorumHash(tmbytes.MustHexDecode(

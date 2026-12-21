@@ -7,7 +7,9 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/dashpay/tenderdash/libs/log"
 	tmcons "github.com/dashpay/tenderdash/proto/tendermint/consensus"
+	"github.com/dashpay/tenderdash/types"
 )
 
 // The consensus reactor's own bounds start where the router hands a message
@@ -27,42 +29,36 @@ func TestLoadRouterSharedQueueOccupancyAndDrops(t *testing.T) {
 
 	// Use a small queue to reach its ceiling quickly.
 	const capacity = 8
-	q := newSimplePriorityQueue(ctx, capacity, NopMetrics(), func(ChannelID) uint { return 0 })
-	// The queue holds envelopes in three places: waiting in the input buffer,
-	// in the heap, and popped into the output buffer. The heap is trimmed to
-	// maxSize on every push. The run loop holds one envelope in none of these
-	// between taking it from input and pushing it, which frees an input slot
-	// for the producer, but that push trims the heap back to maxSize, so the
-	// envelope replaces one already held instead of adding to the count. A
-	// flood that nobody drains fills all three, and draining can then hand
-	// over every one of them before a later push trims the heap again.
-	ceiling := q.maxSize + cap(q.input) + cap(q.output)
+	q := newRouterPriorityQueue(t, ctx, capacity)
+	// The queue holds envelopes in its buffers and scheduler, plus one
+	// waiting for room. That pending envelope stops it taking further input.
+	ceiling := cap(q.enqueueCh) + cap(q.dequeueCh) + q.maxLen + 1
 
-	// Nothing drains while this runs, which is the case that matters: a
-	// consumer keeping up leaves the queue empty whatever arrives.
-	const offered = 40 * capacity * capacity
-	evicted := make(chan struct{}, offered)
-	for range offered {
+	// Fill the queue before checking that the next send has to wait.
+	evicted := make(chan struct{}, ceiling)
+	for range ceiling {
 		e := Envelope{ChannelID: ConsensusVoteChannel, Message: &tmcons.Vote{}}
-		enqueueSimpleQueueWithEvictionNotification(t, ctx, q, e, evicted)
+		e.EnableDeliveryNotification()
+		e.delivery.setOnCompleted(func() { evicted <- struct{}{} })
+		enqueuePQ(t, ctx, q, e)
 	}
+	e := Envelope{ChannelID: ConsensusVoteChannel, Message: &tmcons.Vote{}}
+	require.False(t, offerWithin(q, e, 100*time.Millisecond), "a full inbound queue should make the producer wait")
 
-	held, dropped := drainQueue(t, ctx, q, evicted, offered)
-	reportf(t, "shared inbound queue with buffer size %d and heap limit %d: %d envelopes offered, %d retained "+
-		"(ceiling %d), %d evicted",
-		capacity, q.maxSize, offered, held, ceiling, dropped)
-
-	require.LessOrEqual(t, held, ceiling,
-		"the shared inbound queue retained more than its ceiling, so its memory is unbounded")
-	require.Positive(t, held, "the queue retained nothing, so it was never exercised")
+	held, dropped := drainQueue(t, ctx, q, evicted, ceiling)
+	require.Equal(t, ceiling, held)
+	require.Zero(t, dropped)
+	reportf(t, "shared inbound queue with buffer size %d: %d envelopes retained (ceiling %d), %d evicted",
+		capacity, held, ceiling, dropped)
 
 	// What the same arithmetic gives at the shipped capacities. These are the
 	// figures the consensus-side ceilings sit behind: the peer lanes bound what
 	// this node has admitted, and this bounds what is waiting to be.
 	for _, chDesc := range ConsensusChannelDescriptors() {
 		size := chDesc.RecvBufferCapacity
-		reportf(t, "channel %q: receive buffer size %d, shared inbound heap limit %d envelopes of up to %d bytes",
-			chDesc.Name, size, size*simpleQueueCapacityMultiplier, chDesc.RecvMessageCapacity)
+		chQueue := newRouterPriorityQueue(t, ctx, size)
+		reportf(t, "channel %q: receive buffer size %d, shared inbound queue holds up to %d envelopes of up to %d bytes",
+			chDesc.Name, size, cap(chQueue.enqueueCh)+cap(chQueue.dequeueCh)+chQueue.maxLen+1, chDesc.RecvMessageCapacity)
 	}
 }
 
@@ -81,11 +77,30 @@ func TestLoadConsensusChannelsDoNotSilentlyTimeOutOnEnqueue(t *testing.T) {
 	}
 }
 
-func enqueueSimpleQueueWithEvictionNotification(t *testing.T, ctx context.Context, q *simpleQueue, e Envelope, evicted chan<- struct{}) {
+// newRouterPriorityQueue builds the queue a router configured with the
+// priority queue type opens for a channel with the given receive buffer size.
+func newRouterPriorityQueue(t *testing.T, ctx context.Context, size int) *pqScheduler {
 	t.Helper()
-	e.EnableDeliveryNotification()
-	e.delivery.setOnCompleted(func() { evicted <- struct{}{} })
-	enqueueSimpleQueue(t, ctx, q, e)
+	r, err := NewRouter(log.NewNopLogger(), NopMetrics(), nil, nil,
+		func() *types.NodeInfo { return &types.NodeInfo{} }, nil, nil, RouterOptions{QueueType: queueTypePriority})
+	require.NoError(t, err)
+	require.NoError(t, r.setupQueueFactory(ctx))
+	q, ok := r.queueFactory(size, overflowWait).(*pqScheduler)
+	require.True(t, ok)
+	t.Cleanup(q.close)
+	return q
+}
+
+// offerWithin reports whether q took e before timeout elapsed.
+func offerWithin(q queue, e Envelope, timeout time.Duration) bool {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	select {
+	case q.enqueue() <- e:
+		return true
+	case <-timer.C:
+		return false
+	}
 }
 
 // drainQueue accounts for each offer through delivery or eviction.

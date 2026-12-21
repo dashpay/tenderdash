@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/dashpay/tenderdash/config"
 	"github.com/dashpay/tenderdash/internal/p2p"
 	"github.com/dashpay/tenderdash/internal/p2p/client"
@@ -76,6 +79,7 @@ func (h *mempoolP2PMessageHandler) Handle(ctx context.Context, _ *client.Client,
 	// some stats for logging
 	start := time.Now()
 	known := 0
+	dropped := 0
 	failed := 0
 	for i, tx := range protoTxs {
 		txInfo.Witness = nil
@@ -111,6 +115,19 @@ func (h *mempoolP2PMessageHandler) Handle(ctx context.Context, _ *client.Client,
 			if errCtx := ctx.Err(); errCtx != nil {
 				return errCtx
 			}
+			var fullErr types.ErrMempoolIsFull
+			if errors.As(err, &fullErr) {
+				// Mempool-full drops are already logged once inside addNewTransaction.
+				dropped++
+				continue
+			}
+			if errors.Is(err, types.ErrTxDuplicateSender) || status.Code(err) == codes.ResourceExhausted {
+				dropped++
+				logger.Debug("tx not added to mempool",
+					"tx", fmt.Sprintf("%X", types.Tx(tx).Hash()),
+					"error", err)
+				continue
+			}
 			failed++
 			logger.Error("checktx failed for tx",
 				"tx", fmt.Sprintf("%X", types.Tx(tx).Hash()),
@@ -120,6 +137,7 @@ func (h *mempoolP2PMessageHandler) Handle(ctx context.Context, _ *client.Client,
 	logger.Debug("processed txs from peer", "took", time.Since(start).String(),
 		"num_txs", len(protoTxs),
 		"already_known", known,
+		"dropped", dropped,
 		"failed", failed,
 	)
 	return nil

@@ -1264,6 +1264,9 @@ func (bs *mockBlockStore) LoadBlockMeta(height int64) *types.BlockMeta {
 	}
 }
 func (bs *mockBlockStore) LoadBlockPart(_height int64, _index int) *types.Part { return nil }
+
+func (bs *mockBlockStore) LoadWitnessPart(_height int64, _index int) *types.Part { return nil }
+
 func (bs *mockBlockStore) SaveBlock(
 	block *types.Block,
 	_blockParts *types.PartSet,
@@ -1293,6 +1296,13 @@ func (bs *mockBlockStore) LoadSeenCommit() *types.Commit {
 func (bs *mockBlockStore) LoadSeenCommitAt(height int64) *types.Commit {
 	return bs.commits[height-1]
 }
+func (bs *mockBlockStore) LoadWitnessData(_height int64) []byte          { return nil }
+func (bs *mockBlockStore) ReadWitnessData(_height int64) ([]byte, error) { return nil, nil }
+func (bs *mockBlockStore) ReadWitnessStatus(_height int64) (types.WitnessStatus, error) {
+	return types.WitnessStatusNone, nil
+}
+
+func (bs *mockBlockStore) WitnessBase() (int64, bool) { return 0, false }
 
 func (bs *mockBlockStore) PruneBlocks(height int64) (uint64, error) {
 	pruned := uint64(0)
@@ -1304,6 +1314,8 @@ func (bs *mockBlockStore) PruneBlocks(height int64) (uint64, error) {
 	bs.base = height
 	return pruned, nil
 }
+
+func (bs *mockBlockStore) PruneSidecars(_height int64) (uint64, error) { return 0, nil }
 
 //---------------------------------------
 // Test handshake/init chain

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"testing"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -18,4 +19,12 @@ func TestOpenAPIVersionMatchesTMVersionDefault(t *testing.T) {
 	want := "\n  version: " + strconv.Quote(TMVersionDefault) + "\n"
 	require.Contains(t, string(spec), want,
 		"rpc/openapi/openapi.yaml info.version must be %q", TMVersionDefault)
+}
+
+func TestProtocolVersions(t *testing.T) {
+	// CONSENSUS_VERSION_3 raises ABCISemVer and keeps P2PProtocol and BlockProtocol unchanged.
+	assert.Equal(t, "1.6.0", ABCISemVer)
+	assert.Equal(t, ABCISemVer, ABCIVersion)
+	assert.Equal(t, uint64(11), P2PProtocol)
+	assert.Equal(t, uint64(14), BlockProtocol)
 }

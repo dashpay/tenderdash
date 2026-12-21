@@ -3,6 +3,8 @@ package store
 import (
 	"errors"
 	"fmt"
+	"math"
+	"runtime"
 	"sort"
 
 	"github.com/cosmos/gogoproto/proto"
@@ -14,10 +16,10 @@ import (
 )
 
 // WitnessStatus records how this node processed the witnesses of a stored
-// block; see types.WitnessStatus. The status and the gap keys follow the block
-// passed to SaveBlock or SaveBlockWithWitness, not its stored bytes: a block
-// decoded with types.ReceivedBlockFromProto has none, even when its stored
-// bytes carry a commitment.
+// block. The status and gap keys follow the block passed to SaveBlock or
+// SaveBlockWithWitness. UnmarshalLegacy skips the witness commitment, so
+// a block decoded that way has WitnessStatusNone even if its stored bytes
+// contain a commitment.
 type WitnessStatus = types.WitnessStatus
 
 const (
@@ -155,21 +157,117 @@ func (bs *BlockStore) pruneWitness(height int64) error {
 	return nil
 }
 
+// ErrCorruptRecord marks a stored record whose bytes do not decode.
+var ErrCorruptRecord = errors.New("corrupt store record")
+
+// corruptRecordError is a record that does not decode. Its message is the
+// cause's alone, so the panics of the Load methods read as they always did.
+type corruptRecordError struct{ err error }
+
+func (e corruptRecordError) Error() string   { return e.err.Error() }
+func (e corruptRecordError) Unwrap() []error { return []error{ErrCorruptRecord, e.err} }
+
+// sidecarPruneBatchKeys is the number of witness parts after which
+// PruneSidecars writes its batch. A sidecar is never split between batches.
+var sidecarPruneBatchKeys = 1000
+
+// PruneSidecars deletes every sidecar the store holds for a block below height,
+// and records each such block as one whose sidecar is not held, both in the same
+// atomic write. Blocks and their witness statuses do not change. It returns the
+// number of sidecars deleted.
+func (bs *BlockStore) PruneSidecars(height int64) (uint64, error) {
+	if height <= 0 {
+		return 0, fmt.Errorf("height must be greater than 0")
+	}
+	var pruned uint64
+	start := witnessPartKey(0, 0)
+	for {
+		heights, next, err := bs.pruneSidecarsBatch(start, witnessPartKey(height, 0))
+		pruned += heights
+		if err != nil || next == nil {
+			return pruned, err
+		}
+		start = next
+	}
+}
+
+// pruneSidecarsBatch deletes the sidecars whose parts lie from start up to end,
+// whole sidecars until the batch holds sidecarPruneBatchKeys parts, in one
+// write. It returns the number of sidecars deleted and the key to continue
+// from, or nil when it reached end.
+func (bs *BlockStore) pruneSidecarsBatch(start, end []byte) (uint64, []byte, error) {
+	batch := bs.db.NewBatch()
+	defer batch.Close()
+	var (
+		pruned uint64
+		parts  int
+		last   int64 = -1
+		next   []byte
+	)
+	err := func() error {
+		iter, err := bs.db.Iterator(start, end)
+		if err != nil {
+			return err
+		}
+		defer iter.Close()
+		for ; iter.Valid(); iter.Next() {
+			var prefix, height, index int64
+			if _, err := orderedcode.Parse(string(iter.Key()), &prefix, &height, &index); err != nil {
+				return fmt.Errorf("decode witness part key %X: %w", iter.Key(), err)
+			}
+			if height != last {
+				if parts >= sidecarPruneBatchKeys {
+					next = append([]byte(nil), iter.Key()...)
+					return nil
+				}
+				if err := batch.Set(witnessGapKey(prefixWitnessNotHeld, height), gapMarker); err != nil {
+					return err
+				}
+				last = height
+				pruned++
+			}
+			if err := batch.Delete(iter.Key()); err != nil {
+				return err
+			}
+			parts++
+		}
+		return iter.Error()
+	}()
+	if err != nil || pruned == 0 {
+		return 0, nil, err
+	}
+	if err := bs.writeBatch(batch); err != nil {
+		return 0, nil, err
+	}
+	return pruned, next, nil
+}
+
 // LoadWitnessStatus returns the witness status recorded for the block at
-// height, or WitnessStatusNone.
+// height, or WitnessStatusNone. It panics where ReadWitnessStatus fails.
 func (bs *BlockStore) LoadWitnessStatus(height int64) WitnessStatus {
-	bz, err := bs.db.Get(witnessStatusKey(height))
+	status, err := bs.ReadWitnessStatus(height)
 	if err != nil {
 		panic(err)
 	}
+	return status
+}
+
+// ReadWitnessStatus returns the witness status recorded for the block at
+// height, or WitnessStatusNone. A database read error is returned as is; a
+// stored status that does not decode is an ErrCorruptRecord.
+func (bs *BlockStore) ReadWitnessStatus(height int64) (WitnessStatus, error) {
+	bz, err := bs.db.Get(witnessStatusKey(height))
+	if err != nil {
+		return WitnessStatusNone, err
+	}
 	if len(bz) == 0 {
-		return WitnessStatusNone
+		return WitnessStatusNone, nil
 	}
 	if status := WitnessStatus(bz[0]); len(bz) == 1 &&
 		(status == WitnessStatusValidated || status == WitnessStatusOmitted) {
-		return status
+		return status, nil
 	}
-	panic(fmt.Errorf("invalid witness status %X stored for height %d", bz, height))
+	return WitnessStatusNone, corruptRecordError{fmt.Errorf("invalid witness status %X stored for height %d", bz, height)}
 }
 
 // LoadWitnessPart returns the part at index of the sidecar of the block at
@@ -178,22 +276,40 @@ func (bs *BlockStore) LoadWitnessPart(height int64, index int) *types.Part {
 	return bs.loadPart(witnessPartKey(height, index))
 }
 
+// ReadWitnessPart is LoadWitnessPart returning, instead of panicking, a
+// database read error as is and a part that does not decode as an
+// ErrCorruptRecord.
+func (bs *BlockStore) ReadWitnessPart(height int64, index int) (*types.Part, error) {
+	return bs.readPart(witnessPartKey(height, index))
+}
+
 // LoadWitnessData returns the sidecar of the block at height as the bytes that
-// were committed, or nil if the store does not hold it.
+// were committed, or nil if the store does not hold it. It panics where
+// ReadWitnessData fails.
 func (bs *BlockStore) LoadWitnessData(height int64) []byte {
-	first := bs.LoadWitnessPart(height, 0)
-	if first == nil {
-		return nil
+	sidecar, err := bs.ReadWitnessData(height)
+	if err != nil {
+		panic(err)
+	}
+	return sidecar
+}
+
+// ReadWitnessData is LoadWitnessData returning the errors of ReadWitnessPart
+// instead of panicking.
+func (bs *BlockStore) ReadWitnessData(height int64) ([]byte, error) {
+	first, err := bs.ReadWitnessPart(height, 0)
+	if err != nil || first == nil {
+		return nil, err
 	}
 	sidecar := append([]byte(nil), first.Bytes...)
 	for i := 1; int64(i) < first.Proof.Total; i++ {
-		part := bs.LoadWitnessPart(height, i)
-		if part == nil {
-			return nil
+		part, err := bs.ReadWitnessPart(height, i)
+		if err != nil || part == nil {
+			return nil, err
 		}
 		sidecar = append(sidecar, part.Bytes...)
 	}
-	return sidecar
+	return sidecar, nil
 }
 
 // WitnessBase returns one above the highest stored block that has a witness
@@ -210,35 +326,78 @@ func (bs *BlockStore) ValidatedBase() (base int64, ok bool) {
 	return bs.witnessBase(prefixWitnessNotValidated)
 }
 
+// WitnessBasesAt returns the witness base and validated base as of maxHeight
+// from one consistent view of the store. ok is false when the store holds no
+// full block at or below maxHeight.
+func (bs *BlockStore) WitnessBasesAt(maxHeight int64) (witnessBase, validatedBase int64, ok bool) {
+	bs.mu.RLock()
+	defer bs.mu.RUnlock()
+
+	upper := bs.Height()
+	if maxHeight < upper {
+		upper = maxHeight
+	}
+	lowest := bs.lowestFullBlockHeightIn(bs.Base(), upper)
+	if lowest == 0 {
+		return 0, 0, false
+	}
+	return bs.witnessBaseIn(prefixWitnessNotHeld, lowest, upper),
+		bs.witnessBaseIn(prefixWitnessNotValidated, lowest, upper),
+		true
+}
+
 // witnessBase returns one above the highest gap of gapPrefix at or above the
 // lowest full block, or that block's height. Heights that hold only a signed
 // header count as gaps; SaveSignedHeader saves them only below the lowest full
 // block.
 //
-// If concurrent pruning or deletion moves the store base or the lowest full
-// block before the gap scan completes, the entire calculation is retried.
+// If concurrent writes, pruning, or deletion move the store base or the lowest
+// full block before the gap scan completes, the calculation is retried.
 func (bs *BlockStore) witnessBase(gapPrefix int64) (int64, bool) {
+	for range maxLowestFullBlockSearches {
+		seq := bs.writeSeq.Load()
+		if seq&1 != 0 {
+			runtime.Gosched()
+			continue
+		}
+		lowest, storeBase := bs.lowestFullBlockHeight()
+		if lowest == 0 {
+			if bs.writeSeq.Load() == seq {
+				return 0, false
+			}
+			continue
+		}
+		if bs.writeSeq.Load() != seq {
+			continue
+		}
+		base := bs.witnessBaseIn(gapPrefix, lowest, math.MaxInt64)
+		if bs.writeSeq.Load() == seq && bs.lowestFullBlockUnchanged(lowest, storeBase) {
+			return base, true
+		}
+	}
+	bs.mu.RLock()
+	defer bs.mu.RUnlock()
 	for {
 		lowest, storeBase := bs.lowestFullBlockHeight()
 		if lowest == 0 {
 			return 0, false
 		}
-		gapHeight, hasGap := bs.highestWitnessGap(gapPrefix, lowest)
-		if !bs.lowestFullBlockUnchanged(lowest, storeBase) {
-			continue
+		base := bs.witnessBaseIn(gapPrefix, lowest, math.MaxInt64)
+		if bs.lowestFullBlockUnchanged(lowest, storeBase) {
+			return base, true
 		}
-		if hasGap {
-			return gapHeight + 1, true
-		}
-		return lowest, true
 	}
 }
 
-// highestWitnessGap returns the height of the highest gap of gapPrefix at or
-// above lowest. Closing the iterator before returning avoids retaining open
-// iterators across retries in witnessBase.
-func (bs *BlockStore) highestWitnessGap(gapPrefix, lowest int64) (int64, bool) {
-	iter, err := bs.db.ReverseIterator(witnessGapKey(gapPrefix, lowest), witnessGapKey(gapPrefix, 1<<63-1))
+// witnessBaseIn returns one above the highest gap of gapPrefix in
+// [lowest, maxHeight], or lowest if there is none. Closing the iterator before
+// returning avoids retaining open iterators across retries in witnessBase.
+func (bs *BlockStore) witnessBaseIn(gapPrefix, lowest, maxHeight int64) int64 {
+	end := witnessGapKey(gapPrefix, math.MaxInt64)
+	if maxHeight < math.MaxInt64 {
+		end = witnessGapKey(gapPrefix, maxHeight+1)
+	}
+	iter, err := bs.db.ReverseIterator(witnessGapKey(gapPrefix, lowest), end)
 	if err != nil {
 		panic(err)
 	}
@@ -248,12 +407,12 @@ func (bs *BlockStore) highestWitnessGap(gapPrefix, lowest int64) (int64, bool) {
 		if _, err := orderedcode.Parse(string(iter.Key()), &prefix, &height); err != nil {
 			panic(fmt.Errorf("decode witness gap key %X: %w", iter.Key(), err))
 		}
-		return height, true
+		return height + 1
 	}
 	if err := iter.Error(); err != nil {
 		panic(err)
 	}
-	return 0, false
+	return lowest
 }
 
 // lowestFullBlockUnchanged reports whether the store base and the lowest full
@@ -278,18 +437,25 @@ func (bs *BlockStore) lowestFullBlockUnchanged(lowest, storeBase int64) bool {
 func (bs *BlockStore) lowestFullBlockHeight() (lowest, storeBase int64) {
 	for range maxLowestFullBlockSearches {
 		base, height := bs.Base(), bs.Height()
-		if base == 0 || height < base {
-			return 0, 0
+		if lowest := bs.lowestFullBlockHeightIn(base, height); lowest != 0 {
+			return lowest, base
 		}
-		n := height - base + 1
-		if i := sort.Search(int(n), func(i int) bool { return bs.isFullBlock(base + int64(i)) }); int64(i) < n {
-			return base + int64(i), base
-		}
-		if bs.Height() == height {
+		if base == 0 || height < base || bs.Height() == height {
 			return 0, 0
 		}
 	}
 	return 0, 0
+}
+
+func (bs *BlockStore) lowestFullBlockHeightIn(base, height int64) int64 {
+	if base == 0 || height < base {
+		return 0
+	}
+	n := height - base + 1
+	if i := sort.Search(int(n), func(i int) bool { return bs.isFullBlock(base + int64(i)) }); int64(i) < n {
+		return base + int64(i)
+	}
+	return 0
 }
 
 // isFullBlock reports whether a full block, not only a signed header, is stored

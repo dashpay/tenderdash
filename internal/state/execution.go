@@ -143,6 +143,11 @@ type BlockExecutor struct {
 	// detect non-deterministic prepare proposal responses
 	lastRequestPrepareProposalHash  []byte
 	lastResponsePrepareProposalHash []byte
+
+	// sidecarPruning lets the executor delete sidecars outside the effective
+	// window, which sidecarRetention widens by a number of the latest blocks.
+	sidecarPruning   bool
+	sidecarRetention int64
 }
 
 // BlockExecWithLogger is an option function to set a logger to BlockExecutor
@@ -163,6 +168,16 @@ func BockExecWithMetrics(metrics *Metrics) func(e *BlockExecutor) {
 func BlockExecWithAppClient(appClient abciclient.Client) func(e *BlockExecutor) {
 	return func(e *BlockExecutor) {
 		e.appClient = appClient
+	}
+}
+
+// BlockExecWithSidecarPruning turns sidecar pruning on: after each block the
+// executor deletes the sidecars below its effective window, the retention
+// window widened to at least the latest retention blocks.
+func BlockExecWithSidecarPruning(retention int64) func(e *BlockExecutor) {
+	return func(e *BlockExecutor) {
+		e.sidecarPruning = true
+		e.sidecarRetention = retention
 	}
 }
 
@@ -207,11 +222,20 @@ func (blockExec *BlockExecutor) Copy(opts ...func(e *BlockExecutor)) *BlockExecu
 		logger:         blockExec.logger,
 		metrics:        blockExec.metrics,
 		appHashSize:    blockExec.appHashSize,
+
+		sidecarPruning:   blockExec.sidecarPruning,
+		sidecarRetention: blockExec.sidecarRetention,
 	}
 	for _, opt := range opts {
 		opt(copied)
 	}
 	return copied
+}
+
+// SidecarPruning reports whether the executor prunes sidecars, and the number
+// of the latest blocks whose sidecars it keeps beyond the retention window.
+func (blockExec *BlockExecutor) SidecarPruning() (enabled bool, retention int64) {
+	return blockExec.sidecarPruning, blockExec.sidecarRetention
 }
 
 func (blockExec *BlockExecutor) Store() Store {
@@ -574,21 +598,8 @@ func (blockExec *BlockExecutor) ValidateBlockWithRoundState(
 		return err
 	}
 
-	// Validate app info
-	if uncommittedState.AppHash != nil && !bytes.Equal(block.AppHash, uncommittedState.AppHash) {
-		return fmt.Errorf(
-			"wrong Block.Header.AppHash at state height %d, block %d. Expected %X, got %X",
-			uncommittedState.GetHeight(),
-			block.Height,
-			uncommittedState.AppHash,
-			block.AppHash,
-		)
-	}
-	if uncommittedState.ResultsHash != nil && !bytes.Equal(block.ResultsHash, uncommittedState.ResultsHash) {
-		return fmt.Errorf("wrong Block.Header.ResultsHash.  Expected %X, got %X",
-			uncommittedState.ResultsHash,
-			block.ResultsHash,
-		)
+	if err := validateResultHashes(uncommittedState, block); err != nil {
+		return err
 	}
 
 	// ValidateBlock above normally verifies block.LastCommit, but a hit on its
@@ -601,6 +612,40 @@ func (blockExec *BlockExecutor) ValidateBlockWithRoundState(
 			return err
 		}
 	}
+	return validateNextHashes(uncommittedState, block)
+}
+
+// ValidateHeaderWithRoundState checks the fields of block's header that
+// uncommittedState, the result of its ProcessProposal, determines: the app
+// hash, the results hash, the next validators hash and the next consensus
+// params hash.
+func ValidateHeaderWithRoundState(uncommittedState CurrentRoundState, block *types.Block) error {
+	if err := validateResultHashes(uncommittedState, block); err != nil {
+		return err
+	}
+	return validateNextHashes(uncommittedState, block)
+}
+
+func validateResultHashes(uncommittedState CurrentRoundState, block *types.Block) error {
+	if uncommittedState.AppHash != nil && !bytes.Equal(block.AppHash, uncommittedState.AppHash) {
+		return fmt.Errorf(
+			"wrong Block.Header.AppHash of the block at height %d, checked against the round state for height %d. Expected %X, got %X",
+			block.Height,
+			uncommittedState.GetHeight(),
+			uncommittedState.AppHash,
+			block.AppHash,
+		)
+	}
+	if uncommittedState.ResultsHash != nil && !bytes.Equal(block.ResultsHash, uncommittedState.ResultsHash) {
+		return fmt.Errorf("wrong Block.Header.ResultsHash.  Expected %X, got %X",
+			uncommittedState.ResultsHash,
+			block.ResultsHash,
+		)
+	}
+	return nil
+}
+
+func validateNextHashes(uncommittedState CurrentRoundState, block *types.Block) error {
 	if !bytes.Equal(block.NextValidatorsHash, uncommittedState.NextValidators.Hash()) {
 		return fmt.Errorf("wrong Block.Header.NextValidatorsHash. Expected %X, got %v",
 			uncommittedState.NextValidators.Hash(),
@@ -695,8 +740,8 @@ func (blockExec *BlockExecutor) FinalizeBlock(
 	}
 	stages.done("finalize_save_state")
 
-	// Prune old heights, if requested by ABCI app
-	blockExec.pruneBlocks(fbResp.RetainHeight)
+	// Prune old heights, if requested by ABCI app, and sidecars, if enabled
+	blockExec.pruneBlocks(state, fbResp.RetainHeight)
 	stages.done("finalize_prune")
 
 	// reset the verification cache
@@ -729,11 +774,25 @@ func (blockExec *BlockExecutor) ApplyBlock(
 	commit *types.Commit,
 	lastCommit types.VerifiedCommit,
 ) (State, error) {
+	return blockExec.ApplyBlockWithWitnesses(ctx, state, blockID, block, BlockWitnesses{}, commit, lastCommit)
+}
+
+// ApplyBlockWithWitnesses is ApplyBlock for a block whose ProcessProposal
+// takes witnesses, the block's sidecar (see BlockWitnesses).
+func (blockExec *BlockExecutor) ApplyBlockWithWitnesses(
+	ctx context.Context,
+	state State,
+	blockID types.BlockID,
+	block *types.Block,
+	witnesses BlockWitnesses,
+	commit *types.Commit,
+	lastCommit types.VerifiedCommit,
+) (State, error) {
 	// verify is false because FinalizeBlock below runs ValidateBlockWithRoundState
 	// with the same arguments and wraps failures in the same ErrInvalidBlock.
 	// Verifying here as well would validate every block twice, and each pass costs
 	// a threshold signature verification of block.LastCommit.
-	uncommittedState, err := blockExec.ProcessProposal(ctx, block, BlockWitnesses{}, commit.Round, state, false, lastCommit)
+	uncommittedState, err := blockExec.ProcessProposal(ctx, block, witnesses, commit.Round, state, false, lastCommit)
 	if err != nil {
 		return state, err
 	}
@@ -1000,25 +1059,65 @@ func execBlockWithoutState(
 	return execBlock(ctx, appConn, block, commit, params, logger)
 }
 
-func (blockExec *BlockExecutor) pruneBlocks(retainHeight int64) {
-	if retainHeight <= 0 {
+// pruneBlocks prunes the blocks below the application's retain height and,
+// with sidecar pruning on, the sidecars below the effective window. Neither
+// reaches into the retention window. state is the state after its latest block.
+func (blockExec *BlockExecutor) pruneBlocks(state State, retainHeight int64) {
+	if retainHeight <= 0 && !blockExec.sidecarPruning {
 		return
 	}
 	base := blockExec.blockStore.Base()
-	if retainHeight <= base {
+	if retainHeight <= base && !blockExec.sidecarPruning {
 		return
 	}
-	pruned, err := blockExec.blockStore.PruneBlocks(retainHeight)
+	height := blockExec.blockStore.Height()
+	if height != state.LastBlockHeight {
+		// The window of a block that is saved and not yet applied is unknown.
+		blockExec.logger.Debug("skipped pruning until the stored blocks are applied",
+			"store_height", height, "state_height", state.LastBlockHeight)
+		return
+	}
+	windowStart, err := blockExec.store.LoadRetentionWindowStart(height, max(base, 1))
 	if err != nil {
-		blockExec.logger.Error("failed to prune blocks", "retain_height", retainHeight, "err", err)
+		blockExec.logger.Error("failed to find the retention window, nothing pruned", "height", height, "err", err)
 		return
 	}
-	err = blockExec.Store().PruneStates(retainHeight)
-	if err != nil {
-		blockExec.logger.Error("failed to prune state store", "retain_height", retainHeight, "err", err)
-		return
+
+	if retainHeight = min(retainHeight, windowStart); retainHeight > base {
+		pruned, err := blockExec.blockStore.PruneBlocks(retainHeight)
+		if err != nil {
+			blockExec.logger.Error("failed to prune blocks", "retain_height", retainHeight, "err", err)
+			return
+		}
+		err = blockExec.Store().PruneStates(retainHeight)
+		if err != nil {
+			blockExec.logger.Error("failed to prune state store", "retain_height", retainHeight, "err", err)
+			return
+		}
+		blockExec.logger.Debug("pruned blocks", "pruned", pruned, "retain_height", retainHeight)
 	}
-	blockExec.logger.Debug("pruned blocks", "pruned", pruned, "retain_height", retainHeight)
+
+	if blockExec.sidecarPruning {
+		below := effectiveWindowStart(windowStart, height, state.InitialHeight, blockExec.sidecarRetention)
+		pruned, err := blockExec.blockStore.PruneSidecars(below)
+		if err != nil {
+			blockExec.logger.Error("failed to prune sidecars", "below_height", below, "err", err)
+			return
+		}
+		if pruned > 0 {
+			blockExec.logger.Debug("pruned sidecars", "pruned", pruned, "below_height", below)
+		}
+	}
+}
+
+// effectiveWindowStart returns the lowest height of the effective window: the
+// lower of windowStart, the start of the retention window, and the start of
+// the local range of the latest retention blocks, which is empty for 0.
+func effectiveWindowStart(windowStart, height, initialHeight, retention int64) int64 {
+	if retention <= 0 {
+		return windowStart
+	}
+	return min(windowStart, max(initialHeight, height-retention+1))
 }
 
 func validatePubKey(pk crypto.PubKey) error {
