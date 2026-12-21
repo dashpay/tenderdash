@@ -234,21 +234,30 @@ merge rule of the threshold, the genesis requirements and the rule for
   from seeding the first full snapshot. Then validate the complete candidate
   after normal ABCI processing, and require the proposer and the validator to
   derive identical next commitments before acceptance.
-* **Genesis.** Genesis validation rejects a genesis at consensus version 3 or
-  later that leaves `timeout.proposer_heartbeat` or `timeout.proposer_silence`
-  unset or `0`, and Tenderdash fills in no values. Every other duration is
-  either required or, when its whole `synchrony` or `timeout` group is omitted,
-  filled with defaults when the genesis loads, so
-  `RequestInitChain.consensus_params` then carries every duration. A group given
-  only as `null` counts as omitted; a later `null` for the same key keeps an
-  earlier object. The defaults contain no proposer liveness duration, so from
-  version 3 an omitted `timeout` group still fails the requirement above. From
-  version 3 a group stated with every field `0`, including `{}`, is rejected,
-  not filled with defaults. A FULL genesis
-  also explicitly sets `consensus_params.validator.threshold` to `0` for the
-  quorum-type default or a positive override. Below version 3, the genesis may
-  leave the pair and threshold unset, and an all-zero group is filled with
-  defaults as before.
+* **Genesis.** At every version, the genesis merges under the merge rule below,
+  with `DefaultConsensusParams` as the base instead of the parameters in force.
+  An absent group keeps the defaults. A stated group without field presence
+  (`block`, `evidence`, `abci`, `version`) replaces the defaults: a field the
+  genesis leaves out is `0`. A stated `validator` group that omits
+  `pub_key_types` uses an empty list, which is rejected. A field with
+  presence, such as a synchrony or timeout duration, overlays the defaults: an
+  absent field keeps its default and a stated value sets it, `0` included.
+  Validation then rejects an illegal value, naming the
+  field. For example, a stated `evidence` group that omits `max_age_duration`
+  sets it to `0`, which is rejected. A `synchrony` group stated as `{}` supplies
+  no duration and keeps the defaults, while a stated `0` duration is rejected.
+  A group given only as `null` counts as omitted; a later `null` for the same
+  key keeps an earlier object. A FULL genesis, at consensus version 3 or later,
+  itself states `consensus_params.validator.threshold`, `0` for the quorum-type
+  default or a positive override, and positive `timeout.proposer_heartbeat` and
+  `timeout.proposer_silence`. The defaults contain no proposer liveness
+  duration, so Tenderdash fills in no value and genesis validation rejects an
+  absent or `0` value, including through an omitted or empty `timeout` group.
+  The merged result is then a complete, validated snapshot, and at version 3
+  or later `RequestInitChain.consensus_params` carries every duration and the
+  voting power threshold. Below version 3,
+  the genesis may leave the pair and threshold unset, and the merge rule's
+  exceptions for the threshold and the liveness pair apply unchanged.
 * **`ResponseInitChain.consensus_params`.** Tenderdash checks a response that
   raises the version from below 3 to 3 or later for completeness before merging
   (a proposer liveness duration counts as named only when positive),
