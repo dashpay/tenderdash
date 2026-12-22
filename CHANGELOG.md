@@ -22,10 +22,11 @@ After activation, a node cannot return to an earlier version.
     - a transaction that starts with the byte `0xff` is a witness envelope and is refused without its witness (#1697, #1704).
 - Consensus: a parameter update that lowers the consensus version is refused, before version 3 too. An update that includes the version group without `consensus_version` counts as version 0; omit the group to keep the version (#1692).
 - Consensus: an update that activates version 3 must state every parameter group and duration, the voting power threshold and positive witness limits (#1695, #1715).
+- ABCI: the version is 2.0.0 (1.5.0 in 2.0.0 and 2.1.0-dev.1). An application that checks the version by SemVer and was built for ABCI 1.x refuses this release when it connects. Rebuild it for ABCI 2.0; it then refuses older Tenderdash releases.
 - ABCI: consensus parameters no longer carry `version.app_version`. `RequestInitChain` gives the application no version, so it must determine its initial protocol version itself (#1689).
 - ABCI: `RequestPrepareProposal.version.app` is the application version of the last committed block, or 0 when there is none (#1696). Known limitation: until a node applies its first block after an upgrade from 2.x, the field can hold the version that 2.x stored, which differs if the application changed the block's version without a parameter update. Block headers are not affected.
 - RPC: `/consensus_params`, `/genesis`, `/genesis_chunked` and `/block_results` no longer report `app_version` (#1689). `node_info.protocol_version.app` in `/status` is the version the application returned at startup; read the version in force from `sync_info.latest_app_version` (#1696).
-- Genesis: a parameter group that the file leaves out takes its defaults. A file without the `abci` group now enables `recheck_tx`; set `abci.recheck_tx` to `false` to keep the old behavior. A synchrony or timeout group that states only zeros is refused instead of being replaced by the defaults. This applies to a chain start and to a sync from genesis, not to a restart with stored state (#1755).
+- Genesis: a parameter group that the file leaves out takes its defaults. A file without the `abci` group now enables `recheck_tx`; set `abci.recheck_tx` to `false` to keep the old behavior. A synchrony or timeout group that states only zeros is refused instead of being replaced by the defaults. The merged values apply to a chain start and to a sync from genesis; a node that already has blocks keeps its stored parameters. The file is validated at every start, so a refused file also stops an existing node (#1755).
 
 ### Migration Notes
 
@@ -54,14 +55,14 @@ Go API:
 
 ### Dash Platform Integration
 
-- Required: a Drive build that includes [dashpay/platform#7087](https://github.com/dashpay/platform/pull/7087), which no longer needs `app_version`. On mainnet and testnet it always starts at protocol version 1. On other networks it reads the initial version from the genesis `app_state`, so private networks must keep their original version there; dashmate writes it for local networks and devnets.
-- Do not pair this version with Drive 5.1.2. It passes the ABCI version check but finds no `app_version` and starts at its own latest protocol version, so a sync of mainnet or testnet from genesis would start at the wrong version. This follows from the code of both projects and was not reproduced by running them. See [UPGRADING.md](UPGRADING.md#breaking-consensus-parameters-no-longer-carry-an-application-version).
-- An application built on the matching `rs-tenderdash-abci` release accepts ABCI `^1.6`, so it does not start with Tenderdash 2.0.0 or 2.1.0-dev.1. Replace Drive and Tenderdash together on each node.
+- Required: a Drive build that includes [dashpay/platform#7087](https://github.com/dashpay/platform/pull/7087) and also uses an `rs-tenderdash-abci` release built for ABCI 2.0, planned as 3.0.0-dev.1 ([rs-tenderdash-abci#240](https://github.com/dashpay/rs-tenderdash-abci/pull/240)). The revision that platform#7087 uses is built for ABCI 1.5.0 and refuses this version.
+- platform#7087 makes Drive independent of `app_version`. On mainnet and testnet it always starts at protocol version 1. On other networks it reads the initial version from the genesis `app_state`, so private networks must keep their original version there; dashmate writes it for local networks and devnets.
+- Drive 5.1.2 and earlier do not work with this version: they are built for ABCI 1.x and refuse it when Tenderdash connects. A Drive built for ABCI 2.0 refuses Tenderdash 2.0.0 and 2.1.0-dev.1 in the same way, so replace both together on each node. This follows from the code of these projects and was not tested by running them. See [UPGRADING.md](UPGRADING.md#breaking-abci-version-is-200).
 - Witness support in Drive and the activation of version 3 are separate Platform changes.
 
 ### Protocol Versions
 
-- ABCI 1.6.0 (was 1.5.0): adds `CONSENSUS_VERSION_3`, the witness fields and the `max_witness_bytes` and `witness_retention` block parameters, and removes `version.app_version` (#1689, #1697, #1715). The removal is backward incompatible, so strict SemVer would require 2.0.0; 1.6.0 is a recorded exception. The version check therefore does not stop an application built for ABCI 1.5; follow the Drive requirement above.
+- ABCI 2.0.0 (was 1.5.0). It is a major version because it removes `version.app_version` (#1689) and changes the meaning of `RequestPrepareProposal.version.app` (#1696). It also adds `CONSENSUS_VERSION_3`, the witness fields and the `max_witness_bytes` and `witness_retention` block parameters (#1697, #1715).
 - P2P protocol stays 12 (11 in 2.0.0). New witness messages are sent only from consensus version 3 (#1697, #1707, #1708).
 - Block protocol stays 14. The consensus version selects the new block field and parameter hash. Existing blocks keep their encoding and hashes (#1694, #1697).
 

@@ -90,6 +90,25 @@ This release supports `CONSENSUS_VERSION_3` (`types.MaxConsensusVersion = 3`).
   Setting `block.max_witness_bytes` to 0 disables witnesses. Later full
   snapshots may set both witness limits to 0.
 
+### BREAKING: genesis parameters are merged over the defaults
+
+When a genesis file states only some of `consensus_params`, the rest is filled
+in by these rules, at every consensus version:
+
+- A parameter group that is omitted or `null` takes its default. A file without
+  the `abci` group now enables `recheck_tx`; to keep the previous behavior, set
+  `consensus_params.abci.recheck_tx` to `false`.
+- A stated `block`, `evidence`, `version` or `abci` group replaces its default:
+  a field that it omits is zero. The same applies to `validator.pub_key_types`.
+- An omitted `synchrony` or `timeout` duration keeps its default, also inside a
+  stated group. A `synchrony` or `timeout` group whose values are all zero is
+  refused instead of being replaced by the defaults.
+
+The merged values apply when a chain starts and when a node syncs from genesis; a
+node that already has blocks keeps its stored parameters. The genesis file is
+still validated at every start, so check it before upgrading: a node whose file
+is refused does not start. In Go, `ConsensusParams.Complete` is removed.
+
 ### BREAKING: consensus parameter updates cannot lower the consensus version
 
 Tenderdash refuses a consensus parameter update, including
@@ -153,8 +172,10 @@ Complete these steps before the application submits the activating update.
    nodes stop on unsupported versions. Older releases, including v2.0.0,
    accept version 3 but compute a different `ConsensusHash`, losing sync
    or halting the chain at activation with enough voting power.
-2. **Set ABCI transport limits** in Tenderdash and the application to fit
-   `max_bytes + max_witness_bytes` and the proposer's `ResponsePrepareProposal`.
+2. **Check the application's ABCI message limits.** They must fit
+   `max_bytes + max_witness_bytes` and the proposer's whole
+   `ResponsePrepareProposal`. Tenderdash's own limit is fixed at 100 MiB per
+   message and cannot be configured.
 3. **Provide archive nodes** with sufficient inbound capacity for new and
    late joiners fetching sidecars beyond peers' retention windows. An archive
    is an ordinary node that syncs from the initial height with block pruning
