@@ -1186,10 +1186,7 @@ func (r *Reactor) handleLightBlockMessage(ctx context.Context, envelope *p2p.Env
 			return err
 		}
 	case *ssproto.LightBlockResponse:
-		var height int64
-		if msg.LightBlock != nil {
-			height = msg.LightBlock.SignedHeader.Header.Height
-		}
+		height := msg.LightBlock.GetSignedHeader().GetHeader().GetHeight()
 		r.logger.Info("received light block response", "peer", envelope.From, "height", height)
 		if err := r.dispatcher.Respond(msg.LightBlock, envelope.From, envelope.ConnID); err != nil {
 			r.logger.Error("error processing light block response",
