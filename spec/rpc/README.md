@@ -90,8 +90,8 @@ curl -X POST https://localhost:26657 -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\
 
 Get Tenderdash status including node info, pubkey, latest block hash, app hash, block height and time.
 
-Once [segregated witness](https://github.com/dashpay/tenderdash/blob/2a7f462e51780a4a37c3d1e7f996d946d78c280a/spec/core/segregated-witness.md) is in force at the
-latest block, `sync_info` also reports `witness_base` and `validated_base`,
+Once [prunable signatures](https://github.com/dashpay/tenderdash/blob/2a7f462e51780a4a37c3d1e7f996d946d78c280a/spec/core/segregated-witness.md) (similar to Bitcoin's Segregated Witness, BIP 141) are in
+force at the latest block, `sync_info` also reports `witness_base` and `validated_base`,
 the [witness base and validated base](https://github.com/dashpay/tenderdash/blob/2a7f462e51780a4a37c3d1e7f996d946d78c280a/spec/core/segregated-witness.md#storage-and-pruning)
 of the node. Both are absent before, and when the node stores no full block.
 
@@ -402,7 +402,7 @@ curl -X POST https://localhost:26657 -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\
 Get block at a specified height.
 
 A block with a witness sidecar carries `witness_part_set_header`, without the
-witnesses. Before segregated witness is in force at the block's height, the
+witnesses. Before prunable signatures are in force at the block's height, the
 field is never returned. The same applies to `block_by_hash` and
 `block_search`.
 
@@ -1168,7 +1168,7 @@ curl -X POST https://localhost:26657 -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\
 
 Get the witness sidecar of a block: the encoded `WitnessData` it was committed
 with, base-64 encoded. The result has no `sidecar` when the block has none,
-which includes every block before segregated witness is in force at its
+which includes every block before prunable signatures are in force at its
 height. A node that does not hold the sidecar of a block that has one, or does
 not hold the block, below its earliest block, answers with the error -32009,
 "Witness not held".

@@ -55,7 +55,8 @@ and the block part.
 ### WitnessPart
 
 WitnessPart is sent when gossiping a piece of a block's witness sidecar, under the
-segregated witness rules of `CONSENSUS_VERSION_3`. It travels on the DataChannel next
+`CONSENSUS_VERSION_3` rules for prunable signatures (similar to Bitcoin's Segregated Witness, BIP 141).
+It travels on the DataChannel next
 to BlockPart: a node sends at most one witness part per gossip pass besides a block
 part, only for a sidecar the peer is known to collect and only for the height the peer
 announced. It serves the part from the proposal, valid or locked block of its round, or,
