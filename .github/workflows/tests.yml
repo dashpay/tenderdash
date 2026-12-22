@@ -63,9 +63,9 @@ jobs:
     # Any runner available to this repository with the dash-x64-build label
     # is eligible while RUNNER_SELFHOSTED is dash-x64-build. This applies to
     # pushes and to pull requests from a branch in this repository. Only an
-    # account with write access can push here. Pull requests from forks
-    # and from bots, and everything when the variable is unset or names any
-    # other label, run on the GitHub-hosted runner.
+    # account with write access can push here. Fork pull requests and pull
+    # requests opened or updated by bots use GitHub-hosted runners, as do
+    # all jobs when the variable is unset or names a different label.
     #
     # A fork pull request runs the fork's copy of this file, so this condition
     # does not bind it. Whether such a run starts without a maintainer's
