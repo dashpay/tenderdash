@@ -331,21 +331,27 @@ it holds for that channel, from receipt until the channel's reactor takes them.
 Each message is accounted, before it is decoded, as its receive buffer
 capacity plus the larger of its encoded length plus 1 KiB and the
 estimated memory for decoding it. These are accounted bytes, not a
-heap measurement. Messages that do not fit in what is left of a channel's cap
-are dropped and counted in `p2p_router_channel_recv_bytes_dropped_msgs`; other
-channels and the sender's connection are unaffected.
+heap measurement. One peer may hold at most two thirds of a channel's cap, or
+one maximum-size message plus 1 MiB if that is more, so that messages of other
+peers still fit. The messages of a peer that disconnects count until they are
+taken, also if it reconnects. Messages that do not fit in what is left of a
+channel's cap, or of the sender's share, are dropped and counted in
+`p2p_router_channel_recv_bytes_dropped_msgs`; other channels and the sender's
+connection are unaffected.
 `p2p_router_channel_recv_bytes` reports the bytes accounted for each channel.
 
 The caps are fixed per channel and do not scale with `recv-budget-bytes`: one
-maximum-size response for block sync, 100 MiB for consensus block parts, 96 MiB
-for consensus votes, and room for two maximum-size messages (at least 16 MiB)
-on every other channel. The node logs each channel's cap at debug level when it opens.
+maximum-size response plus 16 MiB for block sync, 100 MiB for consensus block
+parts, 96 MiB for consensus votes, room for three maximum-size messages (at
+least 24 MiB) for mempool, snapshots and chunks, and room for two (at least
+16 MiB) on every other channel. The node logs each channel's cap and the share
+of one peer at debug level when it opens.
 The vote cap is sized for votes carrying `THRESHOLD_RECOVER_RAW` (signature
 request) extensions, which Dash Platform uses. An application whose vote
 extensions are larger, such as `THRESHOLD_RECOVER`, can raise
 `RecvQueueBytes` in the vote channel's descriptor
 (`internal/p2p/channel_params.go`) in its build.
-`recv-budget-bytes = 0` disables the caps as well.
+`recv-budget-bytes = 0` disables the caps and shares as well.
 
 ## v2.0.0
 

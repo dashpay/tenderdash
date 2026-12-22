@@ -259,8 +259,9 @@ func TestNewMessageLayoutRejectsUnmodeledTypes(t *testing.T) {
 type channelMessage struct {
 	channel ChannelID
 	message proto.Message
-	// queued is how many of them the channel's cap covers.
-	queued int
+	// queued is how many of them the channel's cap covers, and perPeer how many
+	// it covers for one peer: more than a regular peer has queued at once.
+	queued, perPeer int
 }
 
 // representativeMessages returns large examples of the messages regular peers
@@ -318,33 +319,36 @@ func representativeMessages() map[string]channelMessage {
 	// What the channel's message capacity leaves for the block.
 	response.Block = make([]byte, blockSyncMsgSize-response.Size()-80)
 	voteBuffer, dataBuffer := 4096+1, 512+1 // including the message the scheduler holds
+	// A peer gossips some 20 votes or parts a second. These are a minute of votes
+	// and the parts of a block of the default maximum size.
+	const peerVotes, peerParts = 1200, 337
 	return map[string]channelMessage{
-		"block": {BlockSyncChannel, response, 1},
+		"block": {BlockSyncChannel, response, 1, 1},
 		"block with large extensions": {BlockSyncChannel, &blocksync.BlockResponse{
-			Block: make([]byte, 90<<20), Commit: commit(100_001)}, 1},
+			Block: make([]byte, 90<<20), Commit: commit(100_001)}, 1, 1},
 		"witness": {BlockSyncChannel, &blocksync.WitnessResponse{Height: math.MaxInt64,
-			Witness: make([]byte, blockSyncMsgSize-80)}, 1},
+			Witness: make([]byte, blockSyncMsgSize-80)}, 1, 1},
 		"transaction with witness": {MempoolChannel, &mempool.Txs{Txs: [][]byte{make([]byte, maxTxBytes/2)},
-			Witnesses: [][]byte{make([]byte, maxTxBytes/2)}}, 2},
-		"snapshot":     {SnapshotChannel, &statesync.SnapshotsResponse{Hash: hash, Metadata: make([]byte, snapshotMsgSize-100)}, 2},
-		"chunk":        {ChunkChannel, &statesync.ChunkResponse{ChunkId: hash, Chunk: make([]byte, chunkMsgSize-100)}, 2},
-		"params":       {ParamsChannel, &statesync.ParamsResponse{ConsensusParams: types.DefaultConsensusParams().ToProto()}, 128},
-		"block part":   {ConsensusDataChannel, &tmcons.BlockPart{Height: math.MaxInt64, Round: math.MaxInt32, Part: part}, dataBuffer},
-		"witness part": {ConsensusDataChannel, &tmcons.WitnessPart{Height: math.MaxInt64, Round: math.MaxInt32, Part: part}, dataBuffer},
-		"vote":         {ConsensusVoteChannel, &tmcons.Vote{Vote: vote}, voteBuffer},
-		"commit":       {ConsensusVoteChannel, &tmcons.Commit{Commit: commit(32)}, voteBuffer},
+			Witnesses: [][]byte{make([]byte, maxTxBytes/2)}}, 2, 2},
+		"snapshot":     {SnapshotChannel, &statesync.SnapshotsResponse{Hash: hash, Metadata: make([]byte, snapshotMsgSize-100)}, 3, 2},
+		"chunk":        {ChunkChannel, &statesync.ChunkResponse{ChunkId: hash, Chunk: make([]byte, chunkMsgSize-100)}, 3, 2},
+		"params":       {ParamsChannel, &statesync.ParamsResponse{ConsensusParams: types.DefaultConsensusParams().ToProto()}, 128, 8},
+		"block part":   {ConsensusDataChannel, &tmcons.BlockPart{Height: math.MaxInt64, Round: math.MaxInt32, Part: part}, dataBuffer, peerParts},
+		"witness part": {ConsensusDataChannel, &tmcons.WitnessPart{Height: math.MaxInt64, Round: math.MaxInt32, Part: part}, dataBuffer, peerParts},
+		"vote":         {ConsensusVoteChannel, &tmcons.Vote{Vote: vote}, voteBuffer, peerVotes},
+		"commit":       {ConsensusVoteChannel, &tmcons.Commit{Commit: commit(32)}, voteBuffer, peerVotes},
 		"valid block": {ConsensusStateChannel, &tmcons.NewValidBlock{BlockPartSetHeader: header, BlockParts: bitArray(parts),
-			WitnessPartSetHeader: &header, WitnessParts: bitArray(parts)}, 129},
-		"vote set bits": {VoteSetBitsChannel, &tmcons.VoteSetBits{BlockID: blockID, Votes: *bitArray(types.MaxVotesCount)}, 129},
+			WitnessPartSetHeader: &header, WitnessParts: bitArray(parts)}, 129, 129},
+		"vote set bits": {VoteSetBitsChannel, &tmcons.VoteSetBits{BlockID: blockID, Votes: *bitArray(types.MaxVotesCount)}, 129, 129},
 		"light block": {LightBlockChannel, &statesync.LightBlockResponse{LightBlock: &tmproto.LightBlock{
 			SignedHeader: &tmproto.SignedHeader{Header: &tmproto.Header{ChainID: string(make([]byte, 50)), LastBlockId: blockID,
 				LastCommitHash: hash, DataHash: hash, ValidatorsHash: hash, NextValidatorsHash: hash, ConsensusHash: hash,
 				NextConsensusHash: hash, AppHash: hash, ResultsHash: hash, EvidenceHash: hash, ProposerProTxHash: hash},
 				Commit: commit(32)},
-			ValidatorSet: &tmproto.ValidatorSet{Validators: validators, Proposer: validators[0], ThresholdPublicKey: *key, QuorumHash: hash}}}, 40},
+			ValidatorSet: &tmproto.ValidatorSet{Validators: validators, Proposer: validators[0], ThresholdPublicKey: *key, QuorumHash: hash}}}, 40, 16},
 		"evidence": {evidenceChannel, &tmproto.Evidence{Sum: &tmproto.Evidence_DuplicateVoteEvidence{
-			DuplicateVoteEvidence: &tmproto.DuplicateVoteEvidence{VoteA: vote, VoteB: vote}}}, 10},
-		"peer addresses": {pexChannel, &p2pproto.PexResponse{Addresses: addresses}, 128},
+			DuplicateVoteEvidence: &tmproto.DuplicateVoteEvidence{VoteA: vote, VoteB: vote}}}, 10, 10},
+		"peer addresses": {pexChannel, &p2pproto.PexResponse{Addresses: addresses}, 128, 8},
 	}
 }
 
@@ -354,8 +358,10 @@ const (
 	evidenceChannel = ChannelID(0x38)
 )
 
-// requireRecvQueueBytesFit checks that the channel's cap admits n messages bz.
-func requireRecvQueueBytesFit(t *testing.T, name string, desc ChannelDescriptor, bz []byte, n int) {
+// requireRecvQueueBytesFit checks that the channel's cap admits n messages bz,
+// perPeer of them from one peer, and one more from another peer once a peer
+// holds its whole share.
+func requireRecvQueueBytesFit(t *testing.T, name string, desc ChannelDescriptor, bz []byte, n, perPeer int) {
 	t.Helper()
 	require.LessOrEqual(t, len(bz), desc.RecvMessageCapacity, name)
 	// An assembly buffer grows by doubling from one packet.
@@ -368,9 +374,15 @@ func requireRecvQueueBytesFit(t *testing.T, name string, desc ChannelDescriptor,
 	charge := int64(min(capacity, desc.RecvMessageCapacity)) + max(cost, recvChargeBytes(0, len(bz)))
 	limit, err := resolveRecvQueueBytes(desc)
 	require.NoError(t, err)
-	t.Logf("%-28s channel %#02x: wire %9d, decoded %9d, charge %9d, cap %9d, fits %d",
-		name, desc.ID, len(bz), cost, charge, limit, limit/charge)
+	share := recvPeerShare(limit, desc)
+	t.Logf("%-28s channel %#02x: wire %9d, decoded %9d, charge %9d, cap %9d, fits %d, share %9d, fits %d",
+		name, desc.ID, len(bz), cost, charge, limit, limit/charge, share, share/charge)
 	require.GreaterOrEqual(t, limit, int64(n)*charge, name)
+	require.GreaterOrEqual(t, share, int64(perPeer)*charge, name)
+	if desc.ID == BlockSyncChannel {
+		charge = minRecvQueueBytes // not a second response of the maximum size
+	}
+	require.GreaterOrEqual(t, limit-share, charge, name)
 }
 
 // TestRegularMessagesFitRecvQueueBytes checks that every channel's cap admits
@@ -384,7 +396,7 @@ func TestRegularMessagesFitRecvQueueBytes(t *testing.T) {
 		covered[msg.channel] = true
 		desc := descs[msg.channel]
 		bz := marshalMessage(t, msg.message, map[string]string{RequestIDAttribute: uuid.UUID{}.String()})
-		requireRecvQueueBytesFit(t, name, *desc, bz, msg.queued)
+		requireRecvQueueBytesFit(t, name, *desc, bz, msg.queued, msg.perPeer)
 	}
 	for id := range descs {
 		require.True(t, covered[id], "no message for channel %v", id)
@@ -394,7 +406,7 @@ func TestRegularMessagesFitRecvQueueBytes(t *testing.T) {
 		cfg.Mempool.MaxTxBytes = n
 		txs := &mempool.Txs{Txs: [][]byte{make([]byte, n/2)}, Witnesses: [][]byte{make([]byte, n-n/2)}}
 		requireRecvQueueBytesFit(t, fmt.Sprint("max-tx-bytes ", n), *ChannelDescriptors(cfg)[MempoolChannel],
-			marshalMessage(t, txs, map[string]string{RequestIDAttribute: uuid.UUID{}.String()}), 2)
+			marshalMessage(t, txs, map[string]string{RequestIDAttribute: uuid.UUID{}.String()}), 3, 2)
 	}
 }
 
@@ -458,7 +470,7 @@ func TestReceivePeerDoesNotDecode(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			f := newPunishFixture(ctx, t, 10)
-			b := newChannelRecvBudget(4<<20, discard.NewGauge())
+			b := newChannelRecvBudget(4<<20, 4<<20, discard.NewGauge())
 			f.router.chDescs[1] = &ChannelDescriptor{ID: 1, Name: "test"}
 			f.router.channelQueues[1] = newFIFOQueue(1)
 			f.router.channelRecvBudgets = map[ChannelID]*channelRecvBudget{1: b}

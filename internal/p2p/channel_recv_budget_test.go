@@ -150,10 +150,10 @@ func requireNoMore(t *testing.T, iter ChannelIterator) {
 }
 
 func TestRecvChargeReleasesOnceAcrossCopies(t *testing.T) {
-	b := newChannelRecvBudget(100, discard.NewGauge())
-	charge, ok := b.charge(40)
+	b := newChannelRecvBudget(100, 100, discard.NewGauge())
+	charge, ok := b.charge("peer", 40)
 	require.True(t, ok)
-	_, ok = b.charge(61)
+	_, ok = b.charge("peer", 61)
 	require.False(t, ok, "a charge over the cap must be refused")
 	require.Equal(t, int64(40), b.used(), "a refused charge must not be accounted")
 
@@ -177,13 +177,13 @@ func TestRecvChargeReleasesOnceAcrossCopies(t *testing.T) {
 		require.Nil(t, copies[i].recvCharge)
 	}
 
-	_, ok = b.charge(30)
+	_, ok = b.charge("peer", 30)
 	require.True(t, ok)
 	e.releaseRecvCharge()
 	require.Equal(t, int64(30), b.used(), "a stale copy must not release a later charge")
 
 	var disabled *channelRecvBudget
-	charge, ok = disabled.charge(math.MaxInt64)
+	charge, ok = disabled.charge("peer", math.MaxInt64)
 	require.True(t, ok, "a channel without a budget admits every message")
 	charge.release()
 }
@@ -204,8 +204,8 @@ func TestChannelIteratorTakeReleasesRecvCharge(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			b := newChannelRecvBudget(1000, discard.NewGauge())
-			charge, ok := b.charge(100)
+			b := newChannelRecvBudget(1000, 1000, discard.NewGauge())
+			charge, ok := b.charge("peer", 100)
 			require.True(t, ok)
 			in := make(chan Envelope, 1)
 			in <- Envelope{Message: &mempool.Txs{}, recvCharge: charge}
@@ -472,7 +472,7 @@ func TestReceivePeerReleasesRecvChargeOnDrop(t *testing.T) {
 			if tc.closed {
 				q.close()
 			}
-			b := newChannelRecvBudget(1<<20, discard.NewGauge())
+			b := newChannelRecvBudget(1<<20, 1<<20, discard.NewGauge())
 			f.router.chDescs[1] = &ChannelDescriptor{ID: 1, Name: "test", EnqueueTimeout: tc.timeout}
 			f.router.channelQueues[1] = q
 			f.router.channelRecvBudgets = map[ChannelID]*channelRecvBudget{1: b}
@@ -493,13 +493,13 @@ func TestReceivePeerReleasesRecvChargeOnDrop(t *testing.T) {
 
 func chargedEnvelope(t *testing.T, b *channelRecvBudget, n int64) Envelope {
 	t.Helper()
-	charge, ok := b.charge(n)
+	charge, ok := b.charge("peer", n)
 	require.True(t, ok)
 	return Envelope{ChannelID: 1, Message: &testMessage{Value: "foo"}, recvCharge: charge}
 }
 
 func TestPQSchedulerDropsReleaseRecvCharge(t *testing.T) {
-	b := newChannelRecvBudget(1000, discard.NewGauge())
+	b := newChannelRecvBudget(1000, 1000, discard.NewGauge())
 	s := newPQScheduler(NopMetrics(), newMetricsLabelCache(), testPQPriority, 1, 1, 5, 1, overflowWait)
 	oversize := chargedEnvelope(t, b, 10)
 	oversize.Message = &testMessage{Value: "too large"}

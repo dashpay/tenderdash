@@ -310,11 +310,12 @@ func (r *Router) OpenChannel(ctx context.Context, chDesc *ChannelDescriptor) (Ch
 	if err != nil {
 		return nil, err
 	}
+	peerShare := recvPeerShare(recvBytes, *chDesc)
 	r.logger.Debug("opening channel", "channel", chDesc.Name, "ch_id", id,
-		"recv_queue_bytes", recvBytes, "recv_queue_bytes_disabled", r.options.RecvQueueBytesDisabled)
+		"recv_queue_bytes", recvBytes, "recv_peer_bytes", peerShare, "recv_queue_bytes_disabled", r.options.RecvQueueBytesDisabled)
 	var recvBudget *channelRecvBudget
 	if !r.options.RecvQueueBytesDisabled {
-		recvBudget = newChannelRecvBudget(recvBytes, r.metrics.RouterChannelRecvBytes.With("ch_id", strconv.Itoa(int(id))))
+		recvBudget = newChannelRecvBudget(recvBytes, peerShare, r.metrics.RouterChannelRecvBytes.With("ch_id", strconv.Itoa(int(id))))
 		r.channelRecvBudgets[id] = recvBudget
 	}
 	r.chDescs[id] = chDesc
@@ -1020,7 +1021,7 @@ func (r *Router) receivePeer(ctx, ioCtx context.Context, peerID types.NodeID, co
 
 		// Charged before decoding, so a full channel costs no decode work and the
 		// decoded message is accounted before it is allocated.
-		charge, ok := recvBudget.charge(recvChargeBytes(cap(bz), len(bz)))
+		charge, ok := recvBudget.charge(peerID, recvChargeBytes(cap(bz), len(bz)))
 		if ok {
 			ok, err = charge.chargeDecoded(bz)
 		}

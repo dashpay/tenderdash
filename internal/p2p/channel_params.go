@@ -80,8 +80,9 @@ func ChannelDescriptors(cfg *config.Config) map[ChannelID]*ChannelDescriptor {
 			SendQueueCapacity:   4,
 			RecvBufferCapacity:  1024,
 			RecvMessageCapacity: blockSyncMsgSize,
-			// Room for one maximum-size response; a dropped response is requested again.
-			RecvQueueBytes: recvChargeBytes(blockSyncMsgSize, blockSyncMsgSize) + decodeMargin,
+			// Room for one maximum-size response, which is one peer's share, and for
+			// messages of other peers; a dropped response is requested again.
+			RecvQueueBytes: recvChargeBytes(blockSyncMsgSize, blockSyncMsgSize) + decodeMargin + minRecvQueueBytes,
 			Name:           "blockSync",
 		},
 		MempoolChannel: {
@@ -89,7 +90,7 @@ func ChannelDescriptors(cfg *config.Config) map[ChannelID]*ChannelDescriptor {
 			Priority:            2, // 5
 			RecvMessageCapacity: mempoolBatchSize(cfg.Mempool.MaxTxBytes),
 			RecvBufferCapacity:  1000,
-			RecvQueueBytes:      twoMessagesRecvBytes(mempoolBatchSize(cfg.Mempool.MaxTxBytes)),
+			RecvQueueBytes:      twoMessagesPerPeerRecvBytes(mempoolBatchSize(cfg.Mempool.MaxTxBytes)),
 			Name:                "mempool",
 			EnqueueTimeout:      cfg.Mempool.TxEnqueueTimeout,
 		},
@@ -114,6 +115,7 @@ func StatesyncChannelDescriptors() map[ChannelID]*ChannelDescriptor {
 			SendQueueCapacity:   10,
 			RecvMessageCapacity: snapshotMsgSize,
 			RecvBufferCapacity:  128,
+			RecvQueueBytes:      twoMessagesPerPeerRecvBytes(snapshotMsgSize),
 			Name:                "snapshot",
 		},
 		ChunkChannel: {
@@ -122,7 +124,7 @@ func StatesyncChannelDescriptors() map[ChannelID]*ChannelDescriptor {
 			SendQueueCapacity:   4,
 			RecvMessageCapacity: chunkMsgSize,
 			RecvBufferCapacity:  128,
-			RecvQueueBytes:      twoMessagesRecvBytes(chunkMsgSize),
+			RecvQueueBytes:      twoMessagesPerPeerRecvBytes(chunkMsgSize),
 			Name:                "chunk",
 		},
 		LightBlockChannel: {
