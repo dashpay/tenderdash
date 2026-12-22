@@ -343,7 +343,7 @@ func witnessPartsFor(rs cstypes.RoundState, prs *cstypes.PeerRoundState, isValid
 		if w == nil || !w.Parts.HasHeader(*prs.WitnessPartSetHeader) {
 			continue
 		}
-		if _, ok := w.Parts.BitArray().Sub(prs.WitnessParts).PickRandom(); ok {
+		if !w.Parts.BitArray().Sub(prs.WitnessParts).IsEmpty() {
 			return w.Parts
 		}
 	}

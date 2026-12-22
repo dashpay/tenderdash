@@ -3,7 +3,6 @@ package consensus
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
@@ -28,14 +27,6 @@ import (
 
 // testWitnessSize makes a sidecar of two parts.
 const testWitnessSize = int(types.BlockPartSizeBytes) + 100
-
-// envelopeOf returns the envelope committing to witness, with body as the
-// application's bytes.
-func envelopeOf(witness []byte, body string) types.Tx {
-	hash := sha256.Sum256(witness)
-	tx := append([]byte{types.EnvelopeMarker, types.EnvelopeVersion1}, hash[:]...)
-	return append(tx, body...)
-}
 
 // version3Params are the genesis parameters of CONSENSUS_VERSION_3, which
 // state both witness limits.
@@ -62,7 +53,7 @@ func prepareWithEnvelope(witnessSize int) kvstore.PrepareTxsFunc {
 		witness := bytes.Repeat([]byte{byte(req.Height)}, witnessSize)
 		records = append(records, &abci.TxRecord{
 			Action:  abci.TxRecord_ADDED,
-			Tx:      envelopeOf(witness, fmt.Sprintf("witness%d=%d", req.Height, req.Round)),
+			Tx:      types.NewWitnessEnvelope(witness, fmt.Appendf(nil, "witness%d=%d", req.Height, req.Round)),
 			Witness: witness,
 		})
 		return records, nil

@@ -2,7 +2,6 @@ package state_test
 
 import (
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -36,9 +35,7 @@ const version3 = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
 
 // witnessEnvelope returns a version-1 envelope that commits to witness.
 func witnessEnvelope(witness []byte, body string) types.Tx {
-	hash := sha256.Sum256(witness)
-	tx := append([]byte{types.EnvelopeMarker, types.EnvelopeVersion1}, hash[:]...)
-	return append(tx, body...)
+	return types.NewWitnessEnvelope(witness, []byte(body))
 }
 
 type witnessExecFixture struct {
@@ -172,33 +169,32 @@ func TestCreateProposalBlockRefusesInvalidWitnesses(t *testing.T) {
 		maxWitnessBytes int64
 		record          *abci.TxRecord
 		wantErr         error
-		wantMsg         string
 	}{
 		"envelope without witness": {1000, &abci.TxRecord{Action: abci.TxRecord_UNMODIFIED, Tx: e1},
-			types.ErrMalformedWitnessPair, ""},
+			types.ErrMalformedWitnessPair},
 		"witness of another hash": {1000,
 			&abci.TxRecord{Action: abci.TxRecord_UNMODIFIED, Tx: e1, Witness: []byte("other")},
-			types.ErrMalformedWitnessPair, ""},
+			types.ErrMalformedWitnessPair},
 		"witness beside a plain transaction": {1000,
 			&abci.TxRecord{Action: abci.TxRecord_UNMODIFIED, Tx: plain, Witness: w1},
-			types.ErrMalformedWitnessPair, ""},
+			types.ErrMalformedWitnessPair},
 		"added witness over the budget": {20,
 			&abci.TxRecord{Action: abci.TxRecord_ADDED, Tx: witnessEnvelope(make([]byte, 19), "x"),
 				Witness: make([]byte, 19)},
-			nil, "sidecar of 21 bytes exceeds the maximum 20"},
+			types.ErrSidecarTooLarge{Max: 20, Actual: 21}},
 		"witnesses forbidden": {0,
 			&abci.TxRecord{Action: abci.TxRecord_UNMODIFIED, Tx: e1, Witness: w1},
-			nil, "sidecar of"},
+			types.ErrWitnessesForbidden},
 	}
 	for name, tc := range testCases {
 		t.Run(name, func(t *testing.T) {
 			f := newWitnessExecFixture(t, version3, tc.maxWitnessBytes)
 			_, _, _, err := f.prepare(t, types.Txs{plain, e1}, types.WitnessData{nil, w1}, []*abci.TxRecord{tc.record})
-			require.Error(t, err)
-			if tc.wantErr != nil {
-				assert.ErrorIs(t, err, tc.wantErr)
+			require.ErrorIs(t, err, tc.wantErr)
+			var tooLarge types.ErrSidecarTooLarge
+			if errors.As(err, &tooLarge) {
+				require.ErrorContains(t, err, "sidecar of 21 bytes exceeds the maximum 20")
 			}
-			assert.ErrorContains(t, err, tc.wantMsg)
 		})
 	}
 }

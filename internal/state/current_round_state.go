@@ -77,6 +77,19 @@ func (candidate *CurrentRoundState) MatchesBlock(blockHeader types.Header, round
 		bytes.Equal(candidate.ResultsHash, blockHeader.ResultsHash)
 }
 
+// CanReuseProcessProposal reports whether the cached result applies to this
+// block and round. Blocks with the same header can have different sidecars.
+// Check the complete block ID last so consensus can defer hashing the block.
+func (candidate *CurrentRoundState) CanReuseProcessProposal(
+	header types.Header,
+	round int32,
+	processedID types.BlockID,
+	hasID func(types.BlockID) bool,
+) bool {
+	return candidate.Params.Source == ProcessProposalSource && !candidate.WitnessesOmitted &&
+		candidate.MatchesBlock(header, round) && hasID(processedID)
+}
+
 // UpdateBlock changes block fields to reflect the ones returned in PrepareProposal
 func (candidate *CurrentRoundState) UpdateBlock(target *types.Block) error {
 	if candidate.Params.Source != PrepareProposalSource {

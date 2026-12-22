@@ -10,6 +10,15 @@ import (
 // Block.WitnessPartSetHeader.
 const blockWitnessPartSetHeaderField = 6
 
+// UnmarshalWithLegacyFallback decodes a block before its consensus version is
+// known. If the current decoder fails, try the pre-witness format. ok reports
+// whether either succeeded. strictErr retains the first error so callers can
+// report it if the legacy block fails subsequent validation.
+func (m *Block) UnmarshalWithLegacyFallback(data []byte) (ok bool, strictErr error) {
+	strictErr = proto.Unmarshal(data, m)
+	return strictErr == nil || m.UnmarshalLegacy(data) == nil, strictErr
+}
+
 // UnmarshalLegacy decodes dAtA as releases without segregated witness decode a
 // Block: every witness_part_set_header field is skipped unparsed, whatever its
 // wire type or content, as an unknown field; the other fields decode as with

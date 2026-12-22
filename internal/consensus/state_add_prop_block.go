@@ -48,7 +48,7 @@ type AddProposalBlockPartAction struct {
 func (c *AddProposalBlockPartAction) Execute(ctx context.Context, stateEvent StateEvent) error {
 	event := stateEvent.Data.(*AddProposalBlockPartEvent)
 	stateData := stateEvent.StateData
-	commitNotExist := stateData.Commit == nil
+	hadCommit := stateData.Commit != nil
 	var (
 		added bool
 		err   error
@@ -64,16 +64,21 @@ func (c *AddProposalBlockPartAction) Execute(ctx context.Context, stateEvent Sta
 		return err
 	}
 
-	// A parked commit that was rejected leaves a complete block that still needs
-	// the ordinary flow, as if no commit had been parked.
-	commitRejected := !commitNotExist && stateData.Commit == nil && stateData.Height == event.Msg.Height
-	if added && (commitNotExist || commitRejected) && stateData.ProposalBlockParts.IsComplete() {
+	processProposal := stateData.shouldProcessCompletedProposal(hadCommit, event.Msg.Height)
+	if added && processProposal && stateData.ProposalBlockParts.IsComplete() {
 		return stateEvent.Ctrl.Dispatch(ctx, &ProposalCompletedEvent{
 			Height:     event.Msg.Height,
 			FromReplay: event.FromReplay,
 		}, stateData)
 	}
 	return nil
+}
+
+// While adding a block or witness part, selectParkedCommit can clear Commit.
+// If the height has not advanced, the completed block still needs ordinary
+// proposal processing, just as when no commit was parked.
+func (s *StateData) shouldProcessCompletedProposal(hadCommit bool, height int64) bool {
+	return !hadCommit || (s.Commit == nil && s.Height == height)
 }
 
 func (c *AddProposalBlockPartAction) addProposalBlockPart(

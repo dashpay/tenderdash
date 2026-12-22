@@ -220,14 +220,7 @@ func (bs *BlockStore) LoadBlock(height int64) *types.Block {
 		}
 		buf = append(buf, part.Bytes...)
 	}
-	err := proto.Unmarshal(buf, pbb)
-	if err != nil && pbb.UnmarshalLegacy(buf) == nil {
-		// Only a block committed below CONSENSUS_VERSION_3 can carry a
-		// Block.WitnessPartSetHeader that does not decode, and the field is
-		// ignored there: the block is read as earlier releases read it.
-		err = nil
-	}
-	if err != nil {
+	if ok, err := pbb.UnmarshalWithLegacyFallback(buf); !ok {
 		// NOTE: The existence of meta should imply the existence of the
 		// block. So, make sure meta is only saved after blocks are saved.
 		panic(fmt.Errorf("error reading block: %w", err))

@@ -74,26 +74,9 @@ func proposalWitnesses(block *types.Block, w BlockWitnesses, params types.Consen
 // included transactions txs under params, and returns the part set of the
 // sidecar built from them, or nil when no witness is set.
 func makeWitnessParts(txs types.Txs, witnesses types.WitnessData, params types.ConsensusParams) (*types.PartSet, error) {
-	hasWitness := false
-	for i, tx := range txs {
-		witness := witnesses[i]
-		if !params.Version.SegregatedWitnessEnabled() {
-			if len(witness) != 0 {
-				return nil, fmt.Errorf("transaction %d: %w", i, types.ErrWitnessesForbidden)
-			}
-			continue
-		}
-		if err := types.ValidateWitnessPair(tx, witness); err != nil {
-			return nil, fmt.Errorf("transaction %d: %w", i, err)
-		}
-		hasWitness = hasWitness || len(witness) != 0
+	hasWitness, err := types.ValidateWitnesses(txs, witnesses, params)
+	if err != nil || !hasWitness {
+		return nil, err
 	}
-	if !hasWitness {
-		return nil, nil
-	}
-	sidecar := witnesses.Encode()
-	if size := int64(len(sidecar)); size > params.Block.MaxWitnessBytes {
-		return nil, fmt.Errorf("sidecar of %d bytes exceeds the maximum %d", size, params.Block.MaxWitnessBytes)
-	}
-	return types.MakeWitnessPartSet(sidecar)
+	return types.MakeWitnessPartSet(witnesses.Encode())
 }

@@ -1,7 +1,6 @@
 package kvstore
 
 import (
-	"crypto/sha256"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -13,16 +12,10 @@ import (
 	tmtypes "github.com/dashpay/tenderdash/types"
 )
 
-func witnessEnvelope(witness []byte, body string) []byte {
-	hash := sha256.Sum256(witness)
-	tx := append([]byte{tmtypes.EnvelopeMarker, tmtypes.EnvelopeVersion1}, hash[:]...)
-	return append(tx, body...)
-}
-
 func TestKVStoreWitnesses(t *testing.T) {
 	ctx := t.Context()
 	witness := []byte("witness")
-	plain, envelope := []byte("plain=1"), witnessEnvelope(witness, "wkey=wvalue")
+	plain, envelope := []byte("plain=1"), tmtypes.NewWitnessEnvelope(witness, []byte("wkey=wvalue"))
 	txs := [][]byte{plain, envelope}
 
 	app := newKvApp(ctx, t, 1)
@@ -58,5 +51,5 @@ func TestKVStoreWitnesses(t *testing.T) {
 func TestKVStoreEnvelopeBody(t *testing.T) {
 	ctx := t.Context()
 	app := newKvApp(ctx, t, 1)
-	testKVStore(ctx, t, app, witnessEnvelope([]byte("witness"), "wkey=wvalue"), "wkey", "wvalue", 1)
+	testKVStore(ctx, t, app, tmtypes.NewWitnessEnvelope([]byte("witness"), []byte("wkey=wvalue")), "wkey", "wvalue", 1)
 }

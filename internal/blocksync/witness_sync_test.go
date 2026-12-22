@@ -3,7 +3,6 @@ package blocksync
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"slices"
 	"strings"
@@ -35,6 +34,26 @@ import (
 
 const testMaxWitnessBytes = 1 << 20
 
+// HasWitnessPeer reports whether a peer reports holding the sidecar of the
+// block at height, busy or not.
+func (p *InMemPeerStore) HasWitnessPeer(height int64) bool {
+	return len(p.Query(witnessHeldBy(height), 1)) > 0
+}
+
+// reserveWitnessRequest marks the sidecar of height requested from peerID and
+// returns its assignment ID and the longest sidecar the request may bring: any
+// sidecar for the block to apply, otherwise the reservation it holds in the
+// backlog.
+func (s *Synchronizer) reserveWitnessRequest(
+	height int64,
+	peerID types.NodeID,
+	cancel context.CancelFunc,
+) (uint64, int) {
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+	return s.reserveWitnessRequestLocked(height, peerID, cancel)
+}
+
 // enableWitnesses puts CONSENSUS_VERSION_3 in force with witnesses allowed.
 func enableWitnesses() func(*sm.State) {
 	return func(state *sm.State) {
@@ -45,13 +64,6 @@ func enableWitnesses() func(*sm.State) {
 			2*time.Second, 9*time.Second
 		state.ConsensusParams.Block.MaxWitnessBytes = testMaxWitnessBytes
 	}
-}
-
-// witnessEnvelope returns a version-1 envelope that commits to witness.
-func witnessEnvelope(witness []byte) types.Tx {
-	hash := sha256.Sum256(witness)
-	tx := append([]byte{types.EnvelopeMarker, types.EnvelopeVersion1}, hash[:]...)
-	return append(tx, "body"...)
 }
 
 // witnessBlock is a committed block with a witness commitment.
@@ -75,8 +87,8 @@ func makeWitnessBlock(
 ) witnessBlock {
 	t.Helper()
 	proposer := state.GetProposerFromState(height, 0)
-	block := state.MakeBlock(height, types.Txs{witnessEnvelope(witness), types.Tx("plain")}, lastCommit, nil,
-		proposer.ProTxHash, 0)
+	txs := types.Txs{types.NewWitnessEnvelope(witness, []byte("body")), types.Tx("plain")}
+	block := state.MakeBlock(height, txs, lastCommit, nil, proposer.ProTxHash, 0)
 	block.CoreChainLockedHeight = state.LastCoreChainLockedBlockHeight
 	block.AppHash = make([]byte, crypto.DefaultAppHashSize)
 	var err error

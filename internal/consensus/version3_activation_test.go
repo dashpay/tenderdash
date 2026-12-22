@@ -57,8 +57,9 @@ func envelopeWireFieldTag(msg proto.Message) (uint64, error) {
 // activating parameter update round-tripped through protobuf encoding.
 func mockActivatingConsensusParamsUpdate(t *testing.T, base types.ConsensusParams) tmproto.ConsensusParams {
 	t.Helper()
-	// MOCK: TODO(PL-8): replace with the golden bytes of Drive's activating update from PL-8 (plan: segwit-plan-team/plan.md PL-8); until then this test uses mock bytes generated here
-	t.Log("using mock activating consensus-params update bytes (TODO(PL-8))")
+	// TODO(PL-8): Replace the mock bytes with Drive's golden activation update.
+	// See "Activation" in https://github.com/dashpay/tenderdash/pull/1673.
+	t.Log("using mock activating consensus-params update bytes")
 	full := base
 	full.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
 	if full.Validator.VotingPowerThreshold == nil {
