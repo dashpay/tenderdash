@@ -250,3 +250,10 @@ func stopConsensusAtHeight(height int64, round int32) func(cs *State) bool {
 		return stateData.Height == height && stateData.Round == round
 	}
 }
+
+// CreateProposalBlock safely creates a proposal block.
+func (cs *State) CreateProposalBlock(ctx context.Context) (*types.Block, error) {
+	stateData := cs.GetStateData()
+	block, _, err := cs.blockExecutor.create(ctx, &stateData.RoundState, stateData.Round)
+	return block, err
+}
