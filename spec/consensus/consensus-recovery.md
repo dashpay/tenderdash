@@ -53,7 +53,7 @@ application's `(LastBlockHeight, LastBlockAppHash)`:
 
 Each replayed block is processed with the consensus parameters in force at
 its height. From `CONSENSUS_VERSION_3`, a block that has a witness sidecar is
-processed as `spec/core/segregated-witness.md` ("ABCI handshake") requires
+processed as `spec/core/prunable-signatures.md` ("ABCI handshake") requires
 (`BlockReplayer.replayWitnesses`):
 
 | Sidecar held | Witness status | Block applied (height ≤ state height) | `ProcessProposal` |

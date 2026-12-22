@@ -1,4 +1,4 @@
-# ADR D002: Segregated witness
+# ADR D002: Prunable signatures
 
 ## Changelog
 
@@ -6,10 +6,11 @@
 
 ## Status
 
-Proposed. The Tenderdash part is implemented on `dev` behind
+Proposed. Prunable signatures (similar to Bitcoin's Segregated Witness, BIP 141)
+are implemented in Tenderdash on `dev` behind
 `CONSENSUS_VERSION_3`, in no released version, except the witness trust anchor
 ([#1716](https://github.com/dashpay/tenderdash/pull/1716)). The protocol changes are
-specified in the draft [Segregated Witness](../../spec/core/segregated-witness.md)
+specified in the draft [Prunable signatures](../../spec/core/prunable-signatures.md)
 page of the specification.
 
 ## Context
@@ -410,7 +411,7 @@ they reach a live network.
 
 ## References
 
-* [Segregated Witness](../../spec/core/segregated-witness.md), draft
+* [Prunable signatures](../../spec/core/prunable-signatures.md), draft
   specification
 * [BIP 141](https://github.com/bitcoin/bips/blob/master/bip-0141.mediawiki),
   Segregated Witness (consensus layer)

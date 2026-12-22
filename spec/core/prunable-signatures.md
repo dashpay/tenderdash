@@ -1,4 +1,4 @@
-# Segregated Witness
+# Prunable signatures
 
 > **Status: draft.** The rules are implemented on `dev`, in no released
 > version, except the [witness trust anchor](#block-sync), which is proposed in
@@ -11,7 +11,7 @@
 > [Full Consensus Parameter Commitment for Platform](https://github.com/dashpay/dips/pull/207).
 > "Today" on this page means the protocol without these rules. The rationale,
 > the rejected alternatives and the open questions are in
-> [ADR D002](../../docs/architecture/adr-d002-segregated-witness.md).
+> [ADR D002](../../docs/architecture/adr-d002-prunable-signatures.md).
 
 ## Overview
 
@@ -20,7 +20,9 @@ part of that string, so they count against the block size limit, are stored
 with the block for as long as the block is stored, and are sent to every node
 that syncs it.
 
-Segregated witness splits what a client submits into two byte strings:
+With prunable signatures (similar to Bitcoin's Segregated Witness,
+[BIP 141](https://github.com/bitcoin/bips/blob/master/bip-0141.mediawiki)),
+a client submits two byte strings:
 
 - the **transaction**, which says what to do and stays in the block;
 - the **witness**, which proves that the transaction is authorized
@@ -189,7 +191,7 @@ In the JSON of the genesis document the two `BlockParams` fields are
 - `witness_retention >= 0`, and `witness_retention > 0` while
   `max_witness_bytes > 0`. Each network chooses its value; Tenderdash has no
   default, and no parameter update replaces a zero or an absent value by one.
-- Activating segregated witness requires both parameters, stated explicitly and
+- Activating prunable signatures requires both parameters, stated explicitly and
   positive: the update that raises the consensus version to 3 and a genesis at
   consensus version 3 or higher name `max_witness_bytes > 0` and
   `witness_retention > 0`, and after merging the genesis with
