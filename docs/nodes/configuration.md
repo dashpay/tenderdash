@@ -272,10 +272,12 @@ bootstrap-peers = ""
 # Comma separated list of nodes to keep persistent connections to
 persistent-peers = ""
 
-# Comma separated list of archive nodes, in the format of persistent-peers,
-# that block sync asks for witness sidecars older than its other peers keep.
-# An archive node keeps every sidecar from the chain's initial height. The
-# listed peers are persistent peers, each with a reserved connection slot.
+# Comma-separated archive nodes in the format of persistent-peers.
+# Block sync tries ordinary peers first. If none holds a required witness
+# sidecar, it can dial one archive node within the normal connection limits.
+# It releases that connection when the gap closes or block sync ends.
+# Nodes also listed in bootstrap-peers or persistent-peers keep those roles.
+# Block sync dials only the remaining archive nodes on demand.
 witness-archive-peers = ""
 
 # UPNP port forwarding
@@ -634,9 +636,10 @@ This section will cover settings within the p2p section of the `config.toml`.
 - `external-address` = is the address that will be advertised for other nodes to use. We recommend setting this field with your public IP and p2p port.
     - > We recommend setting an external address. When used in a private network, Tenderdash Core currently doesn't advertise the node's public address. There is active and ongoing work to improve the P2P system, but this is a helpful workaround for now.
 - `persistent-peers` = is a list of comma separated peers that you will always want to be connected to. If you're already connected to the maximum number of peers, persistent peers will not be added.
-- `witness-archive-peers` = is a list of comma separated archive nodes, in the format of `persistent-peers`, that block sync asks for witness sidecars older than its other peers keep. They are persistent peers. Empty by default.
+- `witness-archive-peers` lists fallback nodes that retain every sidecar from the chain's initial height. Use the same address format as `persistent-peers`. The list is empty by default. Block sync tries ordinary peers first. When no connected peer holds the sidecar of a verified block, it can dial one archive node on demand. This uses a normal connection slot. Block sync releases that connection when it no longer needs the archive or when sync stops.
+    - Nodes also listed in `bootstrap-peers` or `persistent-peers` keep those roles. They still serve as fallback sources for sidecars when connected. Block sync dials only the remaining archive nodes on demand.
 - `pex` = turns the peer exchange reactor on or off. Validator node will want the `pex` turned off so it would not begin gossiping to unknown peers on the network. PeX can also be turned off for statically configured networks with fixed network connectivity. For full nodes on open, dynamic networks, it should be turned on.
-- `allowlist-only` = if true, only peers from `persistent-peers` and `bootstrap-peers` are allowed to connect (inbound and outbound).
+- `allowlist-only` = if true, only peers from `persistent-peers`, `bootstrap-peers` and `witness-archive-peers` are allowed to connect (inbound and outbound). Startup requires at least one entry in `persistent-peers` or `bootstrap-peers` for peer discovery.
 - `private-peer-ids` = is a comma-separated list of node ids that will _not_ be exposed to other peers (i.e., you will not tell other peers about the ids in this list). This can be filled with a validator's node id.
 
 The P2P configuration includes parameters for the router and legacy networking

@@ -696,7 +696,11 @@ func (r *Router) connectPeer(ctx context.Context, address NodeAddress) {
 
 	err = r.peerManager.Dialed(address, SetProTxHashToPeerInfo(peerInfo.ProTxHash))
 	if err != nil {
-		r.logger.Error("failed to dial peer", "op", "outgoing/dialing", "peer", address.NodeID, "err", err)
+		if errors.Is(err, errOnDemandReleased) {
+			r.logger.Debug("closing released on-demand connection", "peer", address.NodeID)
+		} else {
+			r.logger.Error("failed to dial peer", "op", "outgoing/dialing", "peer", address.NodeID, "err", err)
+		}
 		r.peerManager.dialWaker.Wake()
 		r.closeConnection(conn)
 		return

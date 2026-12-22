@@ -184,16 +184,19 @@ type (
 		maxWitnessBytes  int64
 		// witnessWake wakes the witness request loop.
 		witnessWake chan struct{}
-		// lastUnavailableReport is when a missing sidecar was last reported. Used
-		// by the witness request loop only.
+		// lastUnavailableReport marks the last missing-sidecar report or
+		// accepted archive request. Only the witness request loop uses it.
 		lastUnavailableReport time.Time
 		// rotator replaces peers while no peer holds a needed sidecar; may be nil.
 		rotator PeerRotator
 		// archivePeers are the peers listed in witness-archive-peers, set before
 		// the synchronizer starts, and initialHeight the chain's initial height,
 		// which an archive peer's witness base is.
-		archivePeers  map[types.NodeID]bool
-		initialHeight atomic.Int64
+		archivePeers     map[types.NodeID]bool
+		archiveDialer    *p2p.PeerManager
+		archiveRequested bool      // owned by the witness request loop
+		archiveUntil     time.Time // idle deadline guarded by mtx
+		initialHeight    atomic.Int64
 		// archiveWarned holds the witness base last reported for a listed peer
 		// whose witness base is not initialHeight. Guarded by mtx.
 		archiveWarned map[types.NodeID]int64
@@ -311,7 +314,10 @@ func (s *Synchronizer) OnStart(ctx context.Context) error {
 	s.workerPool.Run(s.ctx)
 	s.Go(ctx, func(ctx context.Context) { s.runHandler(ctx, s.produceJob) })
 	s.Go(ctx, func(ctx context.Context) { s.runHandler(ctx, s.askEveryPeer) })
-	s.Go(ctx, func(ctx context.Context) { s.runHandler(ctx, s.produceWitnessJobs) })
+	s.Go(ctx, func(ctx context.Context) {
+		defer s.releaseArchive()
+		s.runHandler(ctx, s.produceWitnessJobs)
+	})
 	s.Go(ctx, func(ctx context.Context) {
 		s.runHandler(ctx, func(handlerCtx context.Context) error {
 			// Handover cancels consumer I/O; parent cancellation also stops application.
@@ -946,6 +952,20 @@ func (s *Synchronizer) applyBlock(ctx context.Context) (BlockResponse, error) {
 				fmt.Errorf("cannot apply block: %w", err)
 		case err != nil:
 			return resp, fmt.Errorf("cannot apply block: %w", err)
+		}
+		// A prefetched sidecar can be verified and applied without ever
+		// setting sidecarNeeded. Count it only after successful application.
+		if s.archiveDialer != nil && witness.PeerID != "" && resp.WitnessHeader != nil && !s.anchor.covers(resp.Height) {
+			owned := s.archiveDialer.OnDemandPeerID()
+			s.mtx.Lock()
+			if s.segwit {
+				if witness.PeerID == owned {
+					s.archiveUntil = s.clock.Now().Add(sidecarReportInterval)
+				} else {
+					s.archiveUntil = time.Time{}
+				}
+			}
+			s.mtx.Unlock()
 		}
 		state := s.applier.State()
 		s.advance(state.LastBlockTime, state.ConsensusParams.Synchrony.SynchronyParamsOrDefaults().Precision)
