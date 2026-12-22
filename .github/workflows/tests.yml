@@ -52,21 +52,17 @@ jobs:
             echo 'protected=true' >> "$GITHUB_OUTPUT"
           fi
 
-  select-runner:
-    if: github.event.action != 'edited' || github.event.changes.base.ref
-    uses: ./.github/workflows/select-runner.yml
-    permissions: {}
-
   tests:
-    needs: [draft-base, select-runner]
+    needs: draft-base
     # On ready, run only the matrices that were deferred in draft.
     if: >-
       !cancelled() && (github.event.action != 'edited' || github.event.changes.base.ref) &&
       (failure() ||
        (github.event.action == 'ready_for_review' && needs.draft-base.outputs.protected != 'true') ||
        (github.event.action != 'ready_for_review' && (!github.event.pull_request.draft || needs.draft-base.outputs.protected == 'true')))
-    # The dash-x64-build pool or GitHub-hosted; see select-runner.yml.
-    runs-on: ${{ fromJSON(needs.select-runner.outputs.runner || '"ubuntu-26.04"') }}
+    # Not on the self-hosted pool: several tests depend on timing, and fail on
+    # its slower or busier machines.
+    runs-on: ubuntu-26.04
     strategy:
       fail-fast: false
       matrix:
