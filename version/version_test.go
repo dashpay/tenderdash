@@ -22,9 +22,9 @@ func TestOpenAPIVersionMatchesTMVersionDefault(t *testing.T) {
 }
 
 func TestProtocolVersions(t *testing.T) {
-	// CONSENSUS_VERSION_3 raises ABCISemVer and keeps P2PProtocol and BlockProtocol unchanged.
+	// CONSENSUS_VERSION_3 raises ABCISemVer. The v2.1 networking changes raise P2PProtocol.
 	assert.Equal(t, "1.6.0", ABCISemVer)
 	assert.Equal(t, ABCISemVer, ABCIVersion)
-	assert.Equal(t, uint64(11), P2PProtocol)
+	assert.Equal(t, uint64(12), P2PProtocol)
 	assert.Equal(t, uint64(14), BlockProtocol)
 }

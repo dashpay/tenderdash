@@ -261,6 +261,7 @@ func (s *pqScheduler) remove(fifo *pqFIFO) *pqEnvelope {
 func (s *pqScheduler) drop(pqEnv *pqEnvelope) {
 	s.metrics.PeerQueueDroppedMsgs.With("ch_id", strconv.Itoa(int(pqEnv.envelope.ChannelID))).Add(1)
 	pqEnv.envelope.NotifyDelivery()
+	pqEnv.envelope.releaseRecvCharge()
 }
 
 // release unblocks the senders of the Envelopes still queued or buffered.
@@ -268,11 +269,14 @@ func (s *pqScheduler) drop(pqEnv *pqEnvelope) {
 func (s *pqScheduler) release() {
 	if s.pending != nil {
 		s.pending.envelope.NotifyDelivery()
+		s.pending.envelope.releaseRecvCharge()
 		s.pending = nil
 	}
 	for _, fifo := range s.fifos {
 		for fifo.len() > 0 {
-			s.remove(fifo).envelope.NotifyDelivery()
+			pqEnv := s.remove(fifo)
+			pqEnv.envelope.NotifyDelivery()
+			pqEnv.envelope.releaseRecvCharge()
 		}
 	}
 	for _, ch := range []chan Envelope{s.dequeueCh, s.enqueueCh} {
@@ -280,6 +284,7 @@ func (s *pqScheduler) release() {
 			select {
 			case e := <-ch:
 				e.NotifyDelivery()
+				e.releaseRecvCharge()
 			default:
 			}
 		}

@@ -88,7 +88,8 @@ go test -race -count=1 -run 'TestName' ./internal/p2p/
   another checkout that already built the same BLS revision.
 - macOS: append `-L$(brew --prefix gmp)/lib` to `CGO_LDFLAGS` and
   `-I$(brew --prefix gmp)/include` to `CGO_CXXFLAGS`, as the Makefile does.
-- CI (`.github/workflows/tests.yml`) installs BLS into `/usr/local` and runs
+- CI (`.github/workflows/tests.yml`) builds BLS into the job's temp directory,
+  exports the cgo flags for it (`.github/actions/bls`) and runs
   `go test -race -timeout=5m` over package groups (`make test-group-N
   NUM_SPLIT=6`).
 - `cmd/abcidump` needs `libpcap-dev`.
@@ -108,12 +109,10 @@ go test -race -count=1 -run 'TestName' ./internal/p2p/
 ## Branching and PR Workflow
 
 - `dev` is the integration branch; `master` is the latest stable Dash Platform release line.
-- Do all development on `dev`: create feature branches from `origin/dev` and
-  open PRs into `dev`. The only exception is a stable hotfix, which branches
-  from `master` and is forward-ported to `dev`.
-- Versioned `vX.Y-dev` branches (e.g. `v1.8-dev`, `v1.9-dev`) are retired. Never
-  branch from, target, or compare against them, even if one still exists on
-  the remote.
+- Create feature branches from `origin/dev` and open PRs into `dev` by default.
+  Stable hotfixes branch from `master` and are forward-ported to `dev`.
+- Use a `vX.Y-dev` base only for release work when maintainers explicitly
+  designate that branch. Never select one just because it exists on the remote.
 - Keep commits focused and well-described.
 - Use conventional commit format for commit and PR titles.
 - Do not manually edit or generate `CHANGELOG.md` for development changes.

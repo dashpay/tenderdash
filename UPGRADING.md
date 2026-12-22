@@ -134,10 +134,11 @@ fields on ABCI requests and does not send P2P Envelope tags 34–37.
 the full consensus parameter commitment (`HashedParamsV2`) and segregated
 witnesses once the application activates version 3. `version.ABCISemVer` is
 raised to `1.6.0` so applications can distinguish this release in
-`RequestInfo.abci_version`; `P2PProtocol` (11) and `BlockProtocol` (14) remain
-unchanged. `P2PProtocol` stays 11 although Envelope tags 34–37 are new: no peer
-compares it, an earlier release drops the new messages, and a node sends none of
-them before `CONSENSUS_VERSION_3` activates.
+`RequestInfo.abci_version`. `BlockProtocol` remains 14. `P2PProtocol` is 12
+for the changes to block part delivery, receive limits and socket deadlines.
+Envelope tags 34–37 require no further bump. No peer compares the P2P version,
+an earlier release drops the new messages, and a node sends none of them
+before `CONSENSUS_VERSION_3` activates.
 
 Operator rollout checklist:
 
@@ -297,6 +298,53 @@ oldest queued messages of the lowest priority first. They drop the incoming
 message if removing lower-priority messages cannot make enough room. The
 scheduler limits queued messages by count and bytes. It drops a message that
 exceeds the byte limit even when the queue is empty.
+
+### Receive-path memory is now bounded by default
+
+A new `[p2p]` key, `recv-budget-bytes` (default `536870912`, i.e. 512 MiB),
+caps the total memory held in receive-path message assembly buffers across all
+connections. A message stays counted until the router takes it, and a buffer
+that grows counts both its old and new size while it is copied. Each
+connection may also use 2 MiB of its own for channels whose messages are at
+most 1 MiB (such as consensus, evidence and peer exchange), so those messages
+are still accepted while large ones hold the shared budget, as long as the
+connection's own 2 MiB has room for them (including while a buffer grows).
+
+If you lower the shared limit, allow twice the sync channel's maximum message
+size per concurrent response, plus room for other traffic. This covers both
+buffers during growth, even if the response itself is smaller. If the node
+cannot reserve the next buffer, it releases the current buffer and skips
+the rest of that message. Other channels on the connection keep working.
+
+From its first request for shared memory, an unfinished message has one pong
+timeout (90 seconds by default) plus the time to receive the channel's
+largest message at `recv-rate`, rounded up to whole seconds. With
+`recv-rate = 0`, only the pong timeout applies. The node disconnects the
+peer if the final fragment misses this deadline, even when the node is
+skipping the message. Set `recv-budget-bytes = 0` to disable both the shared
+limit and this assembly deadline.
+
+### Inbound channel queues are bounded by bytes
+
+Each p2p channel also bounds the bytes the router accounts for inbound messages
+it holds for that channel, from receipt until the channel's reactor takes them.
+Each message is accounted, before it is decoded, as its receive buffer
+capacity plus its encoded length plus 1 KiB. These are accounted bytes, not a
+heap measurement. When a channel's cap is full, new messages on that channel
+are dropped and counted in `p2p_router_channel_recv_bytes_dropped_msgs`; other
+channels and the sender's connection are unaffected.
+`p2p_router_channel_recv_bytes` reports the bytes accounted for each channel.
+
+The caps are fixed per channel and do not scale with `recv-budget-bytes`: one
+maximum-size response for block sync, 100 MiB for consensus block parts, 72 MiB
+for consensus votes, and room for two maximum-size messages (at least 16 MiB)
+on every other channel. The node logs each channel's cap at debug level when it opens.
+The vote cap is sized for votes carrying `THRESHOLD_RECOVER_RAW` (signature
+request) extensions, which Dash Platform uses. An application whose vote
+extensions are larger, such as `THRESHOLD_RECOVER`, can raise
+`RecvQueueBytes` in the vote channel's descriptor
+(`internal/p2p/channel_params.go`) in its build.
+`recv-budget-bytes = 0` disables the caps as well.
 
 ## v2.0.0
 

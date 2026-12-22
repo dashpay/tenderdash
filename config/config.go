@@ -804,6 +804,16 @@ type P2PConfig struct { //nolint: maligned
 	// Rate at which packets can be received, in bytes/second
 	RecvRate int64 `mapstructure:"recv-rate"`
 
+	// RecvBudgetBytes bounds the memory shared by receive-path message assembly
+	// buffers across all connections, on top of a 2 MiB allowance per
+	// connection for channels whose messages are at most 1 MiB. A failed
+	// reservation drops the message. The first shared reservation attempt
+	// starts a deadline of one pong timeout plus time to receive the channel
+	// maximum at RecvRate (only the timeout if zero).
+	// A zero budget disables the shared limit, the deadline and the per-channel
+	// inbound queue byte caps.
+	RecvBudgetBytes int64 `mapstructure:"recv-budget-bytes"`
+
 	// Peer connection configuration.
 	HandshakeTimeout time.Duration `mapstructure:"handshake-timeout"`
 	DialTimeout      time.Duration `mapstructure:"dial-timeout"`
@@ -832,8 +842,9 @@ func DefaultP2PConfig() *P2PConfig {
 		// Ethernet is 1500 - 20 -20 = 1460
 		// Source: https://stackoverflow.com/a/3074427/820520
 		MaxPacketMsgPayloadSize: 1400,
-		SendRate:                5120000, // 5 mB/s
-		RecvRate:                5120000, // 5 mB/s
+		SendRate:                5120000,   // 5 mB/s
+		RecvRate:                5120000,   // 5 mB/s
+		RecvBudgetBytes:         536870912, // 512 MiB
 		HandshakeTimeout:        20 * time.Second,
 		DialTimeout:             3 * time.Second,
 		QueueType:               "priority",
@@ -867,6 +878,9 @@ func (cfg *P2PConfig) ValidateBasic() error {
 	}
 	if cfg.RecvRate < 0 {
 		return fmt.Errorf("recv-rate must be >= 0 bytes/second, got %d", cfg.RecvRate)
+	}
+	if cfg.RecvBudgetBytes < 0 {
+		return fmt.Errorf("recv-budget-bytes must be >= 0 bytes (0 disables it), got %d", cfg.RecvBudgetBytes)
 	}
 	maxConnections := cfg.EffectiveMaxConnections()
 	if cfg.MaxOutgoingConnections > maxConnections {
