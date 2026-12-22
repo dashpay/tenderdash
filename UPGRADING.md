@@ -62,6 +62,10 @@ removed and reserved; `types.VersionParams.AppVersion` is gone.
   `Header.Version.App` (`0` when there is no previous block). `Header.Version.App`
   for the proposed block comes only from `ResponsePrepareProposal.app_version`,
   which must be nonzero.
+- Exception after an upgrade from 2.x: until the node applies its first block,
+  `RequestPrepareProposal.version.app` can hold the version that 2.x stored,
+  which can differ from the last block's version, for example after state sync or
+  a version change. Do not derive `ResponsePrepareProposal.app_version` from it.
 - `NodeInfo.protocol_version.app` (`/status` `node_info`) is the
   `ResponseInfo.app_version` returned at the startup handshake, also after a
   restart, which for Dash Platform is the version it wants to run, not the one
@@ -69,7 +73,8 @@ removed and reserved; `types.VersionParams.AppVersion` is gone.
   in `/status`, the header version of the latest block. Seed nodes report 0.
 - `RequestInitChain` carries no application version. The application must
   determine its initial protocol version itself, for example per network or
-  from the genesis `app_state`. Dash Platform must do so before upgrading.
+  from the genesis `app_state`. The Drive version deployed together with this
+  release must do so.
 - Genesis files containing `consensus_params.version.app_version` still load;
   the value is ignored.
 - `/consensus_params`, `/genesis` and `/block_results` no longer report it.
@@ -168,10 +173,11 @@ and older releases drop the new messages.
 
 Complete these steps before the application submits the activating update.
 
-1. **Upgrade every validator and full node.** Starting with this release,
-   nodes stop on unsupported versions. Older releases, including v2.0.0,
-   accept version 3 but compute a different `ConsensusHash`, losing sync
-   or halting the chain at activation with enough voting power.
+1. **Upgrade every validator and full node.** Older releases fail at the block
+   that carries the activating update, because its `NextConsensusHash` already
+   uses the version 3 rules: v2.0.0 accepts the update but computes a different
+   hash, and v2.1.0-dev.1 refuses the update. Such nodes lose sync, or the chain
+   halts if they hold enough voting power.
 2. **Check the application's ABCI message limits.** They must fit
    `max_bytes + max_witness_bytes` and the proposer's whole
    `ResponsePrepareProposal`. Tenderdash's own limit is fixed at 100 MiB per

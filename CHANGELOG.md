@@ -24,7 +24,7 @@ After activation, a node cannot return to an earlier version.
 - Consensus: an update that activates version 3 must state every parameter group and duration, the voting power threshold and positive witness limits (#1695, #1715).
 - ABCI: the version is 2.0.0 (1.5.0 in 2.0.0 and 2.1.0-dev.1). An application that checks the version by SemVer and was built for ABCI 1.x refuses this release when it connects. Rebuild it for ABCI 2.0; it then refuses older Tenderdash releases.
 - ABCI: consensus parameters no longer carry `version.app_version`. `RequestInitChain` gives the application no version, so it must determine its initial protocol version itself (#1689).
-- ABCI: `RequestPrepareProposal.version.app` is the application version of the last committed block, or 0 when there is none (#1696). Known limitation: until a node applies its first block after an upgrade from 2.x, the field can hold the version that 2.x stored, which differs if the application changed the block's version without a parameter update. Block headers are not affected.
+- ABCI: `RequestPrepareProposal.version.app` is the application version of the last committed block, or 0 when there is none (#1696). Known limitation: until a node applies its first block after an upgrade from 2.x, the field can hold the version that 2.x stored, which can differ from the last block's version, for example after state sync or a version change. Block headers are not affected if the application chooses `ResponsePrepareProposal.app_version` without using this field.
 - RPC: `/consensus_params`, `/genesis`, `/genesis_chunked` and `/block_results` no longer report `app_version` (#1689). `node_info.protocol_version.app` in `/status` is the version the application returned at startup; read the version in force from `sync_info.latest_app_version` (#1696).
 - Genesis: a parameter group that the file leaves out takes its defaults. A file without the `abci` group now enables `recheck_tx`; set `abci.recheck_tx` to `false` to keep the old behavior. A synchrony or timeout group that states only zeros is refused instead of being replaced by the defaults. The merged values apply to a chain start and to a sync from genesis; a node that already has blocks keeps its stored parameters. The file is validated at every start, so a refused file also stops an existing node (#1755).
 
@@ -55,7 +55,7 @@ Go API:
 
 ### Dash Platform Integration
 
-- Required: a Drive build that includes [dashpay/platform#7087](https://github.com/dashpay/platform/pull/7087) and also uses an `rs-tenderdash-abci` release built for ABCI 2.0, planned as 3.0.0-dev.1 ([rs-tenderdash-abci#240](https://github.com/dashpay/rs-tenderdash-abci/pull/240)). The revision that platform#7087 uses is built for ABCI 1.5.0 and refuses this version.
+- Required: a Drive build that includes [dashpay/platform#7087](https://github.com/dashpay/platform/pull/7087) and also uses the matching `rs-tenderdash-abci` release, 3.0.0-dev.1 ([rs-tenderdash-abci#240](https://github.com/dashpay/rs-tenderdash-abci/pull/240)), built for ABCI 2.0. The revision that platform#7087 uses is built for ABCI 1.5.0 and refuses this version. When this prerelease was prepared, no Drive build met both requirements.
 - platform#7087 makes Drive independent of `app_version`. On mainnet and testnet it always starts at protocol version 1. On other networks it reads the initial version from the genesis `app_state`, so private networks must keep their original version there; dashmate writes it for local networks and devnets.
 - Drive 5.1.2 and earlier do not work with this version: they are built for ABCI 1.x and refuse it when Tenderdash connects. A Drive built for ABCI 2.0 refuses Tenderdash 2.0.0 and 2.1.0-dev.1 in the same way, so replace both together on each node. This follows from the code of these projects and was not tested by running them. See [UPGRADING.md](UPGRADING.md#breaking-abci-version-is-200).
 - Witness support in Drive and the activation of version 3 are separate Platform changes.
@@ -69,7 +69,7 @@ Go API:
 ### Features
 
 - Carry transactions and their witnesses through the mempool, block proposals, consensus, block sync, storage and replay at start-up (#1698, #1704, #1705, #1706, #1707, #1708, #1709)
-- Accept a `witness` parameter in `broadcast_tx*` and `check_tx`. Except for `broadcast_tx_async`, which only logs refusals, they return `-32007` for a malformed pair, `-32008` while witnesses are not enabled and `-32001` for a witness that is too large (#1704)
+- Accept a `witness` parameter in `broadcast_tx*` and `check_tx`. Except for `broadcast_tx_async`, which only logs refusals, they return `-32007` for a malformed pair, `-32008` while witnesses are not enabled and `-32001` for a witness that is too large. For a transaction that the node knows is committed, the broadcast methods return `-32006` instead of `-32008` or `-32001`; `check_tx` does not (#1704)
 - Return witnesses from `/tx`, or `witness_not_held` when the node does not hold them, and from `/unconfirmed_txs` and `/unconfirmed_tx` (#1711)
 - Serve sidecars from the new `/block_witness`; error `-32009` means that the node does not hold the sidecar (#1711)
 - Report `witness_part_set_header` in blocks, `witness_base` and `validated_base` in `/status`, and both witness limits in `/consensus_params` and `/genesis` (#1692, #1711)
