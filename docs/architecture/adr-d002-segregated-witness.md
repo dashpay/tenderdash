@@ -398,10 +398,10 @@ they reach a live network.
   setting, and releases ship none. The first activation does not need it, since
   a node syncs from archive nodes without one; the setting may follow in a
   later release.
-* **Q5. Removing or changing a trust anchor.** After a mismatch, or before the
-  anchor's height is reached, an operator can remove the anchor or set another
-  one. The node then holds blocks applied with witnesses omitted that no anchor
-  has matched. Whether it continues from them or requires a wipe is open.
+* **Q5. Removing or changing a trust anchor.** Decided: it adds no new state.
+  After a mismatch the operator checks the anchor and wipes the node. The node
+  does not enforce this: once the anchor is removed or changed, it continues
+  from the blocks it holds, those applied with witnesses omitted included.
 
 ## References
 
