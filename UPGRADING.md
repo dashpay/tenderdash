@@ -295,9 +295,16 @@ the peer's receive loop waits for room. If the channel has an enqueue timeout,
 the router drops a message that cannot enter the queue before that timeout.
 Outbound peer queues make room for higher-priority messages by dropping the
 oldest queued messages of the lowest priority first. They drop the incoming
-message if removing lower-priority messages cannot make enough room. The
-scheduler limits queued messages by count and bytes. It drops a message that
-exceeds the byte limit even when the queue is empty.
+message if removing lower-priority messages cannot make enough room.
+
+The queue limits messages by count. Outbound queues, and inbound queues with
+`recv-budget-bytes = 0`, also hold at most 20 MB of messages, or one larger
+message, besides their buffers. Other inbound queues have no byte limit of their
+own: the byte cap of the channel applies, and messages over it are dropped (see
+[Inbound channel queues are bounded by bytes](#inbound-channel-queues-are-bounded-by-bytes)).
+Block responses over 20 MB, possible with the default `block.max_bytes` of
+21 MiB, are delivered when both the serving and the requesting node run this
+version.
 
 ### Receive-path memory is now bounded by default
 

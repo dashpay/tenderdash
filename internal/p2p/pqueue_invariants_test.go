@@ -10,15 +10,15 @@ import (
 )
 
 // TestPQSchedulerAdmitInvariants checks admit against its contract on random
-// sequences: the queue stays within its limits, keeps arrival order within a
-// priority, and drops only envelopes of lower priority than the incoming one,
-// lowest priority and oldest first and no more than needed, or else the
-// incoming one.
+// sequences: the queue stays within its limits, except for the size of an
+// envelope queued alone, keeps arrival order within a priority, and drops only
+// envelopes of lower priority than the incoming one, lowest priority and oldest
+// first and no more than needed, or else the incoming one.
 func TestPQSchedulerAdmitInvariants(t *testing.T) {
 	priorities := map[ChannelID]uint{1: 1, 2: 2, 3: 3, 4: 4}
 	for seed := int64(1); seed <= 200; seed++ {
 		rng := rand.New(rand.NewSource(seed))
-		capacity, maxLen := uint(50+rng.Intn(400)), 1+rng.Intn(12)
+		capacity, maxLen := uint(30+rng.Intn(400)), 1+rng.Intn(12)
 		// Nothing reads the unbuffered output, so admit never hands off.
 		s := newPQScheduler(NopMetrics(), newMetricsLabelCache(),
 			func(chID ChannelID) uint { return priorities[chID] }, 0, 0, capacity, maxLen, overflowDrop)
@@ -46,7 +46,7 @@ func TestPQSchedulerAdmitInvariants(t *testing.T) {
 			}
 			require.Equal(t, size, s.size, "seed %d", seed)
 			require.Equal(t, len(after), s.length, "seed %d", seed)
-			require.LessOrEqual(t, s.size, capacity, "seed %d", seed)
+			require.True(t, s.size <= capacity || s.length == 1, "seed %d", seed)
 			require.LessOrEqual(t, s.length, maxLen, "seed %d", seed)
 
 			kept := map[*testMessage]bool{}
@@ -70,7 +70,7 @@ func TestPQSchedulerAdmitInvariants(t *testing.T) {
 						lowerLen--
 					}
 				}
-				require.True(t, lowerSize+uint(proto.Size(msg)) > capacity || lowerLen+1 > maxLen,
+				require.True(t, lowerLen > 0 && lowerSize+uint(proto.Size(msg)) > capacity || lowerLen+1 > maxLen,
 					"seed %d: incoming dropped although dropping lower priorities made room", seed)
 				select {
 				case <-done:
