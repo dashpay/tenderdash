@@ -426,6 +426,19 @@ func (s *StateData) proposalIsTimely() error {
 	}
 }
 
+// proposalHasPOL reports whether the proposal names an earlier round as its POL
+// round and this node holds +2/3 prevotes for exactly the proposal block there.
+// Correct validators found such a block timely when it was first proposed, so its
+// re-proposal is not judged again (PBTS, rule at line 28).
+func (s *StateData) proposalHasPOL() bool {
+	polRound := s.Proposal.POLRound
+	if polRound < 0 || polRound >= s.Round {
+		return false
+	}
+	blockID, ok := s.Votes.Prevotes(polRound).TwoThirdsMajority()
+	return ok && s.ProposalBlockHasID(blockID)
+}
+
 // preferredWitness uses a complete, verified witness for blockID from the
 // valid slot, then the locked slot, falling back to the caller's default.
 // When updateValidBlock installs a new block, it has already put the proposal's
@@ -826,7 +839,8 @@ func (s *StateData) isValidForPrevote() error {
 
 	// if this block was not validated yet, we check if it's timely; only the
 	// complete BlockID tells the valid block apart from one sharing its hash
-	if s.ValidBlock == nil || !s.ValidBlockHasID(s.ProposalBlock.BlockID(s.ProposalBlockParts)) {
+	if !s.proposalHasPOL() &&
+		(s.ValidBlock == nil || !s.ValidBlockHasID(s.ProposalBlock.BlockID(s.ProposalBlockParts))) {
 		if err := s.proposalIsTimely(); err != nil {
 			return err
 		}

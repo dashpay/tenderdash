@@ -180,8 +180,9 @@ proposal names this block, else `now`. It is called from:
 otherwise `ValidBlock.IsTimely(ValidBlockRecvTime, SynchronyParams, ValidRound)`.
 A re-proposal keeps the original header (proposer, time) and carries
 `POLRound = ValidRound`. Receivers skip the timeliness check for a block that
-is their own `ValidBlock` (`isValidForPrevote`) and skip the proposer check
-when `POLRound ≥ 0`. When `ValidBlock` is **not** timely a fresh block is
+is their own `ValidBlock`, or for which they hold a polka in the proposal's
+`POLRound` (`isValidForPrevote`), and skip the proposer check when
+`POLRound ≥ 0`. When `ValidBlock` is **not** timely a fresh block is
 built and proposed with `POLRound = -1`, so receivers judge it like any new
 proposal (timeliness, proposer check, rule P-Lock-NoPOL). A validator locked
 on another block prevotes nil for it; see
@@ -295,9 +296,9 @@ and `addVoteErrorMw` (`internal/consensus/state_add_vote.go`).
   receive time (`ProposalReceiveTime` = enqueue time of the
   `ProposalMessage`, `chanMsgSender.send`), with the window of
   `checkTimely` (rule P-Timely). It is skipped for a block that is the
-  node's `ValidBlock`, so re-proposals of an already polka'd block are not
-  re-judged. In replay mode the receive time is the time of the proposal's
-  WAL entry, and only a proposal received too early fails. The entry is never
+  node's `ValidBlock` or for which the node holds a polka in the proposal's
+  `POLRound`, so re-proposals of an already polka'd block are not re-judged.
+  In replay mode the receive time is the time of the proposal's WAL entry, and only a proposal received too early fails. The entry is never
   earlier than the receipt, so replay refuses only what the node refused when
   it received the proposal, not always all of it. That time also becomes
   `ValidBlockRecvTime` for a block made valid during replay, which decides

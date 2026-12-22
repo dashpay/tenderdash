@@ -213,8 +213,8 @@ POL round's prevotes already have a majority) → `EnterPrevote(h, Round)`.
 
 1. `StateData.isValidForPrevote`: block and proposal held; proposal timestamp
    equals block time; the proposal is timely (unless the block is already
-   `ValidBlock`; in replay, only a proposal received too early fails); the
-   core chain lock is consistent
+   `ValidBlock` or has a polka in the proposal's `POLRound`; in replay, only a
+   proposal received too early fails); the core chain lock is consistent
    (`sm.ValidateBlockChainLock`); for `POLRound == -1` the block's
    `ProposerProTxHash` is this round's proposer.
 2. `blockExecutor.ensureProcess(rs, Round)` → `ValidateBlock` against the
