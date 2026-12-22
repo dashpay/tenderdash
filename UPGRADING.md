@@ -115,12 +115,12 @@ genesis. Subsequent version 3 partial block updates preserve the effective
 threshold when the `validator` group or `threshold` field is omitted. Lower
 consensus versions are unchanged.
 
-### BREAKING: segregated witness wire schema and `types.MaxDataBytes`
+### BREAKING: wire schema and `types.MaxDataBytes` for prunable signatures (similar to Bitcoin's Segregated Witness, BIP 141)
 
 `types.MaxDataBytes` takes a fourth argument, `maxWitnessBytes`; pass
 `ConsensusParams.Block.MaxWitnessBytes` (0 keeps today's result).
 
-The protobuf schema gains the segregated witness fields and messages: ABCI
+The protobuf schema gains the fields and messages for prunable signatures: ABCI
 `RequestCheckTx.witness`, `RequestPrepareProposal.witnesses` and
 `max_witness_bytes`, `TxRecord.witness`, `RequestProcessProposal.witnesses`,
 `witnesses_omitted` and `witness_part_set_header`; `Block` and `Proposal`
@@ -131,8 +131,8 @@ fields on ABCI requests and does not send P2P Envelope tags 34–37.
 ### BREAKING: `CONSENSUS_VERSION_3` enabled and operator upgrade notes
 
 `types.MaxConsensusVersion` is raised to 3 (`CONSENSUS_VERSION_3`), enabling
-the full consensus parameter commitment (`HashedParamsV2`) and segregated
-witnesses once the application activates version 3. `version.ABCISemVer` is
+the full consensus parameter commitment (`HashedParamsV2`) and prunable
+signatures once the application activates version 3. `version.ABCISemVer` is
 raised to `1.6.0` so applications can distinguish this release in
 `RequestInfo.abci_version`. `BlockProtocol` remains 14. `P2PProtocol` is 12
 for the changes to block part delivery, receive limits and socket deadlines.
@@ -246,8 +246,8 @@ must accept requests of that size before witnesses are enabled.
 ### RPC: witnesses in `/tx`, `/block`, `/block_witness` and `/status`
 
 The state store records each consensus version's first effective activation
-height in a small non-pruned table so `/tx` can determine whether segregated
-witness applied at an indexed transaction's height even after blocks and
+height in a small non-pruned table so `/tx` can determine whether prunable
+signatures applied at an indexed transaction's height even after blocks and
 consensus parameters are pruned. Existing pre-v3 transaction indexes need no
 migration: when no consensus version 3 activation height is recorded on a
 pre-v3 chain, `/tx` treats indexed transactions as having no witnesses (even
@@ -263,7 +263,7 @@ across pruning and restarts without backdating older heights.
 `broadcast_tx`, its deprecated variants and `check_tx` take an optional
 `witness` parameter, which the mempool holds, checks (`RequestCheckTx.witness`)
 and gossips (`Txs.witnesses`) with its transaction. Witnesses are refused until
-the consensus parameters enable segregated witness (consensus version 3 with a
+the consensus parameters enable prunable signatures (consensus version 3 with a
 positive `block.max_witness_bytes`); until then no new field is sent to the
 application or to peers. Pairs refused before `CheckTx` get their own JSON-RPC
 errors: -32007, "Tx malformed", for a pair that is not well formed, including,
