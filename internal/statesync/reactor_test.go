@@ -660,6 +660,33 @@ func TestReactor_BlockProviders(t *testing.T) {
 
 }
 
+// A light block response without a header ends the request with an error instead
+// of leaving the caller to time out.
+func TestReactorLightBlockResponseWithoutHeader(t *testing.T) {
+	for name, lb := range map[string]*tmproto.LightBlock{
+		"missing signed header": {},
+		"missing header":        {SignedHeader: &tmproto.SignedHeader{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			rts := setup(ctx, t, nil, nil, nil, 4)
+			peer := factory.NodeID(t, "a")
+			go func() {
+				select {
+				case <-rts.blockOutCh:
+					sendMsgToChan(ctx, rts.blockInCh, newLBMessage(peer, lb))
+				case <-ctx.Done():
+				}
+			}()
+
+			got, err := rts.reactor.dispatcher.LightBlock(ctx, 2, peer)
+			require.ErrorIs(t, err, errMalformedLightBlock)
+			require.Nil(t, got)
+		})
+	}
+}
+
 func TestReactor_StateProviderP2P(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
