@@ -967,8 +967,9 @@ and omission rests on the commits and on the operator's anchor.
   height. If they differ, the node panics, again after every restart with the
   same anchor. The error names both hashes and tells the operator to check the
   configured height and hash against a trusted source, and to correct or remove
-  the anchor if it is wrong. A mistyped anchor therefore stops a healthy node.
-  If the node holds no header for that height, it ignores the anchor.
+  the anchor if it is wrong; if it is right, the node holds another chain. A
+  mistyped anchor therefore stops a healthy node. If the node holds no header
+  for that height, it ignores the anchor.
 
 As for every block, the results of execution are compared with the header. A
 block whose app hash depends on its witnesses, contrary to

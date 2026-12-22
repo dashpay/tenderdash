@@ -406,7 +406,7 @@ they reach a live network.
   removed or changed, it continues from the blocks it holds, those applied with
   witnesses omitted included. The exception is a changed anchor that names a
   height whose header the node already holds with another hash: the node panics
-  until the operator corrects or removes that anchor (D8).
+  until the operator corrects or removes that anchor, if it is wrong (D8).
 
 ## References
 
