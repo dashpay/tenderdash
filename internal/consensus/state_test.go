@@ -2062,6 +2062,11 @@ func TestStatePrevoteLateReproposalWithPOL(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			config := configSetup(t)
+			consensusParams := factory.ConsensusParams()
+			if tc.wantPrevote {
+				// The polka must lead to the prevote, not round 1's propose timeout.
+				consensusParams.Timeout.ProposeDelta = time.Minute
+			}
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 
@@ -2077,7 +2082,7 @@ func TestStatePrevoteLateReproposalWithPOL(t *testing.T) {
 					}
 				})
 			}
-			cs1, vss := makeState(ctx, t, makeStateArgs{config: config, stateOpts: []StateOption{delayProposal}})
+			cs1, vss := makeState(ctx, t, makeStateArgs{config: config, consensusParams: consensusParams, stateOpts: []StateOption{delayProposal}})
 			others := vss[1:]
 			stateData := cs1.GetStateData()
 			height, round := stateData.Height, stateData.Round
@@ -2144,11 +2149,15 @@ func TestStatePrevoteLateReproposalWithPOL(t *testing.T) {
 			ensureNewProposal(t, proposalCh, height, round)
 			addVotes(cs1, prevotes[tc.before:tc.before+tc.after]...)
 
-			var want []byte
+			var want types.BlockID
 			if tc.wantPrevote {
-				want = blockID.Hash
+				want = blockID
 			}
-			ensurePrevoteMatch(t, voteCh, height, round, want)
+			event, ok := ensureMessageBeforeTimeout(t, voteCh, ensureTimeout).Data().(types.EventDataVote)
+			require.True(t, ok)
+			require.Equal(t, tmproto.PrevoteType, event.Vote.Type)
+			require.Equal(t, round, event.Vote.Round)
+			require.True(t, want.Equals(event.Vote.BlockID), "want prevote for %v, got %v", want, event.Vote.BlockID)
 		})
 	}
 }

@@ -38,8 +38,8 @@ block's `Header.Time`, which the proposer takes from its local clock (the
 genesis time for the initial block). Fresh proposals must be *timely* with respect
 to their receive time and the chain's `SynchronyParams` before a validator
 prevotes their block. The timeliness check is skipped for a locally recorded
-valid block, for a block with a polka in the proposal's POL round, and during
-replay. The rules are specified in
+valid block and for a block with a polka in the proposal's POL round. In replay,
+only a proposal received too early fails it. The rules are specified in
 [Proposal timestamps and time rules](./consensus-alternative-flows.md#proposal-timestamps-and-time-rules)
 and the prevote decision in
 [Transitions and decision rules](./consensus-transitions.md#prevote-decision-prevoterdo).

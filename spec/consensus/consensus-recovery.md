@@ -109,7 +109,8 @@ ticker and, unless `doWALCatchup` was disabled by block sync, runs
   and propose step (`State.replaySkipsRounds`, `State.readReplayMessage`;
   [Recovery](./consensus-proposer-liveness.md#recovery));
 - replay mode: the node does not propose (`EnterProposeAction.Execute`) and
-  skips timeliness checks (`isValidForPrevote`), but it may still attempt to
+  does not refuse a proposal as received too late, only as received too early
+  (`StateData.proposalIsTimely`), but it may still attempt to
   sign votes: replayed messages drive the normal actions, and neither
   `prevoter.Do` nor `voteSigner.signVote` checks replay mode, so a replayed
   step can also produce a vote that was never signed before the crash. Its

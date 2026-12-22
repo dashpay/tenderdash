@@ -211,10 +211,10 @@ func TestIsValidForPrevoteExemptsOnlyTheValidBlockFromTimeliness(t *testing.T) {
 	}
 }
 
-// TestIsValidForPrevoteReproposalTimeliness pins when a late re-proposal of a block
-// that is not this node's valid block skips the timeliness check: only when the node
-// holds +2/3 prevotes for exactly that block in the POL round, an earlier round of
-// this height.
+// TestIsValidForPrevoteReproposalTimeliness pins when an untimely re-proposal of a
+// block that is not this node's valid block skips the timeliness check: only when the
+// node holds +2/3 prevotes for exactly that block in the POL round, an earlier round
+// of this height. Skipping it does not release a lock on another block.
 func TestIsValidForPrevoteReproposalTimeliness(t *testing.T) {
 	const (
 		chainID = "test-chain"
@@ -241,9 +241,17 @@ func TestIsValidForPrevoteReproposalTimeliness(t *testing.T) {
 		voteRound int32
 		voted     types.BlockID
 		voters    int
+		early     bool // received before the timestamp instead of an hour after it
+		initial   bool // at the initial height, with another genesis time
+		locked    bool // on another block, in a round after the POL round
 		wantErr   error
 	}{
 		"polka for the block in the POL round":        {polRound: 1, voteRound: 1, voted: blockID, voters: len(privVals)},
+		"received too early":                          {polRound: 1, voteRound: 1, voted: blockID, voters: len(privVals), early: true},
+		"received too early without a polka":          {polRound: 1, early: true, wantErr: errPrevoteProposalNotTimely},
+		"initial height":                              {polRound: 1, voteRound: 1, voted: blockID, voters: len(privVals), initial: true},
+		"initial height without a polka":              {polRound: 1, initial: true, wantErr: errPrevoteProposalNotTimely},
+		"locked on another block since":               {polRound: 1, voteRound: 1, voted: blockID, voters: len(privVals), locked: true},
 		"no prevotes in the POL round":                {polRound: 1, wantErr: errPrevoteProposalNotTimely},
 		"prevotes short of a majority":                {polRound: 1, voteRound: 1, voted: blockID, voters: 1, wantErr: errPrevoteProposalNotTimely},
 		"polka for nil":                               {polRound: 1, voteRound: 1, voters: len(privVals), wantErr: errPrevoteProposalNotTimely},
@@ -278,14 +286,27 @@ func TestIsValidForPrevoteReproposalTimeliness(t *testing.T) {
 					Votes:               votes,
 				},
 			}
+			if tc.early {
+				stateData.ProposalReceiveTime = proposed.Add(-time.Hour)
+			}
+			if tc.initial {
+				stateData.state.InitialHeight = height
+				stateData.state.LastBlockTime = proposed.Add(-time.Hour)
+			}
+			if tc.locked {
+				stateData.LockedRound = tc.polRound + 1
+				stateData.LockedBlock = &types.Block{Header: *factory.MakeHeader(t, &types.Header{Height: height}), LastCommit: &types.Commit{}}
+			}
 
 			err := stateData.isValidForPrevote()
 
-			if tc.wantErr == nil {
-				require.NoError(t, err)
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
 				return
 			}
-			require.ErrorIs(t, err, tc.wantErr)
+			require.NoError(t, err)
+			p := prevoter{logger: log.NewNopLogger()}
+			require.Equal(t, !tc.locked, p.shouldVoteBeSent(stateData.RoundState))
 		})
 	}
 }
