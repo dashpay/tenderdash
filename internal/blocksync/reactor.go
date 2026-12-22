@@ -332,7 +332,8 @@ func (r *Reactor) switchToBlockSync(ctx context.Context, state sm.State) error {
 	r.blockSyncFlag.Store(true)
 	r.initialState = state
 	r.executor.UpdateState(state)
-	r.synchronizer.setStartHeight(state.LastBlockHeight + 1)
+	// Without a snapshot the state is the genesis one, of a chain that may not start at 1.
+	r.synchronizer.setStartHeight(max(state.LastBlockHeight+1, state.InitialHeight))
 
 	if err := r.synchronizer.Start(ctx); err != nil {
 		return err
