@@ -551,15 +551,14 @@ func TestValidWitnessRefreshAcrossRoundChanges(t *testing.T) {
 		require.NotEqual(t, blockID, qp.proposal.BlockID)
 	})
 
-	t.Run("refresh preserves original receive time for non-initial height timeliness", func(t *testing.T) {
+	t.Run("refresh preserves original receive time, which does not decide re-proposal", func(t *testing.T) {
 		for _, tc := range []struct {
 			name        string
 			origOffset  time.Duration
 			laterOffset time.Duration
-			wantTimely  bool
 		}{
-			{name: "originally timely stays timely despite late re-receive", origOffset: 0, laterOffset: time.Hour, wantTimely: true},
-			{name: "originally untimely stays untimely despite timely re-receive", origOffset: time.Hour, laterOffset: 0, wantTimely: false},
+			{name: "originally timely, received again late", origOffset: 0, laterOffset: time.Hour},
+			{name: "originally untimely, received again in time", origOffset: time.Hour, laterOffset: 0},
 		} {
 			t.Run(tc.name, func(t *testing.T) {
 				h := newWitnessHarness(ctx, t)
@@ -582,10 +581,9 @@ func TestValidWitnessRefreshAcrossRoundChanges(t *testing.T) {
 				require.Equal(t, cstypes.WitnessValid, h.sd.ValidWitness.Verdict)
 				require.Equal(t, origRecvTime, h.sd.ValidBlockRecvTime)
 
-				// Evaluate timeliness under non-initial height rules using ValidBlockRecvTime.
 				proposer := h.proposaler()
 				proposer.committedState.InitialHeight = 0
-				require.Equal(t, tc.wantTimely, proposer.checkValidBlock(&h.sd.RoundState))
+				require.True(t, proposer.checkValidBlock(&h.sd.RoundState))
 			})
 		}
 	})

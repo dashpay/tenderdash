@@ -134,9 +134,8 @@ tock to `EnterNewRoundEvent{Height}`. `EnterNewRoundAction.Execute`
 
 `Proposaler.Create` (`internal/consensus/state_proposaler.go`):
 
-1. If `checkValidBlock(rs)` — `ValidBlock != nil` and it is timely with
-   respect to `ValidBlockRecvTime` and `ValidRound` (or has the genesis time
-   at `InitialHeight`) — reuse `ValidBlock`; otherwise build a new block via
+1. If `checkValidBlock(rs)` — `ValidBlock != nil` and its sidecar, if any, is
+   not verified invalid — reuse `ValidBlock`; otherwise build a new block via
    `blockExecutor.create` → `BlockExecutor.CreateProposalBlock`
    (`internal/state/execution.go`):
     - `commit = LastCommit` (an empty commit at `InitialHeight`);

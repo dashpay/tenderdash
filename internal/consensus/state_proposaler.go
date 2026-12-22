@@ -131,8 +131,8 @@ func (p *Proposaler) Set(
 // Create creates, signs and sends a created proposal to the queue
 //
 // RoundState.ValidBlock is re-proposed with ValidRound as its POL round if it
-// is set and still usable; otherwise a new block is created and proposed
-// without a POL round.
+// is set and its sidecar is not known to be invalid; otherwise a new block is
+// created and proposed without a POL round.
 func (p *Proposaler) Create(ctx context.Context, height int64, round int32, rs *cstypes.RoundState) error {
 	block, blockParts, polRound := rs.ValidBlock, rs.ValidBlockParts, rs.ValidRound
 	segwitEnabled := p.committedState.ConsensusParams.Version.SegregatedWitnessEnabled()
@@ -231,6 +231,10 @@ func (p *Proposaler) signProposal(ctx context.Context, height int64, proposal *t
 	return nil
 }
 
+// checkValidBlock reports whether the valid block is to be proposed again. Its
+// time is not judged, however late this node learned it: PBTS requires timeliness
+// only of proposals without a POL round, and this one names ValidRound, in which
+// +2/3 prevoted the block.
 func (p *Proposaler) checkValidBlock(rs *cstypes.RoundState) bool {
 	if rs.ValidBlock == nil {
 		return false
@@ -241,20 +245,6 @@ func (p *Proposaler) checkValidBlock(rs *cstypes.RoundState) bool {
 				"height", rs.Height, "round", rs.ValidRound, "block", rs.ValidBlock.Hash())
 			return false
 		}
-	}
-	sp := p.committedState.ConsensusParams.Synchrony.SynchronyParamsOrDefaults()
-	if rs.Height == p.committedState.InitialHeight {
-		// by definition, initial block must have genesis time
-		return rs.ValidBlock.Time.Equal(p.committedState.LastBlockTime)
-	}
-	if !rs.ValidBlock.IsTimely(rs.ValidBlockRecvTime, sp, rs.ValidRound) {
-		p.logger.Error(
-			"proposal block is not timely",
-			"height", rs.Height,
-			"round", rs.ValidRound,
-			"received", rs.ValidBlockRecvTime,
-			"block", rs.ValidBlock.Hash())
-		return false
 	}
 	return true
 }

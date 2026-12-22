@@ -428,8 +428,8 @@ func (s *StateData) proposalIsTimely() error {
 
 // proposalHasPOL reports whether the proposal names an earlier round as its POL
 // round and this node holds +2/3 prevotes for exactly the proposal block there.
-// Correct validators found such a block timely when it was first proposed, so its
-// re-proposal is not judged again (PBTS, rule at line 28).
+// PBTS requires timeliness only of proposals without a POL round, so such a
+// re-proposal is not judged by its time (rule at line 28).
 func (s *StateData) proposalHasPOL() bool {
 	polRound := s.Proposal.POLRound
 	if polRound < 0 || polRound >= s.Round {
@@ -460,9 +460,7 @@ func (s *StateData) updateValidBlock() bool {
 		s.ValidBlock = s.ProposalBlock
 		// Only a proposal for this block dates it; one for another block measures
 		// the arrival of something else and is dropped as stale moments later. With
-		// no live proposal to date it, now is when this node learned the block --
-		// and the zero time is not an option, since propose reads this back and the
-		// zero time is not timely.
+		// no live proposal to date it, now is when this node learned the block.
 		s.ValidBlockRecvTime = tmtime.Now()
 		if s.Proposal != nil && s.Proposal.BlockID.Equals(blockID) && !s.ProposalReceiveTime.IsZero() {
 			s.ValidBlockRecvTime = s.ProposalReceiveTime

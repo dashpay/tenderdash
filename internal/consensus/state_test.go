@@ -268,6 +268,9 @@ func TestStateBadProposal(t *testing.T) {
 }
 
 // TestStateProposalTime tries to sign and vote on proposal with invalid time.
+// The block is set as the valid block of the proposer only, with no polka behind
+// it: the proposal has no POL round, so an invalid time is refused at prevote and
+// the next round commits a new block.
 func TestStateProposalTime(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -291,6 +294,8 @@ func TestStateProposalTime(t *testing.T) {
 	require.NoError(t, err)
 
 	newRoundCh := subscribe(ctx, t, cs1.eventBus, types.EventQueryNewRound)
+	proposalCh := subscribe(ctx, t, cs1.eventBus, types.EventQueryCompleteProposal)
+	voteCh := subscribeToVoter(ctx, t, cs1, cs1.privValidator.ProTxHash)
 
 	startTestRound(ctx, cs1, height, round)
 
@@ -344,22 +349,33 @@ func TestStateProposalTime(t *testing.T) {
 			// sleep if needed
 			time.Sleep(tc.sleep)
 
-			// Wait for complete proposal.
 			err = cs.ctrl.Dispatch(ctx, &EnterProposeEvent{
 				Height: height,
 				Round:  round,
 			}, &stateData)
 			require.NoError(t, err)
 
+			ensureProposal(t, proposalCh, height, round, blockID)
+
+			committedID := blockID
+			if tc.expectNewBlock {
+				ensurePrevoteMatch(t, voteCh, height, round, nil)
+				ensurePrecommitMatch(t, voteCh, height, round, nil)
+				round++
+				ensureNewRound(t, newRoundCh, height, round)
+				stateData = cs.GetStateData()
+				err = cs.ctrl.Dispatch(ctx, &EnterProposeEvent{Height: height, Round: round}, &stateData)
+				require.NoError(t, err)
+				committedID = ensureProposal(t, proposalCh, height, round, types.BlockID{})
+				require.NotEqual(t, blockID, committedID, "expected that block will be regenerated")
+			}
+			ensurePrevoteMatch(t, voteCh, height, round, committedID.Hash)
+			ensurePrecommitMatch(t, voteCh, height, round, committedID.Hash)
 			ensureNewRound(t, newRoundCh, height+1, 0)
 
 			stateData = cs.GetStateData()
 
-			if tc.expectNewBlock {
-				assert.NotEqual(t, blockID, stateData.LastCommit.BlockID, "expected that block will be regenerated")
-			} else {
-				assert.Equal(t, blockID, stateData.LastCommit.BlockID, "expected that block will not change")
-			}
+			assert.Equal(t, committedID, stateData.LastCommit.BlockID)
 		})
 	}
 }
@@ -1941,10 +1957,9 @@ func TestProposeValidBlock(t *testing.T) {
 
 // What we want:
 // P0 holds an untimely valid block B, not locked, when its turn to propose
-// comes. It proposes a new block X instead, without a POL round, and prevotes
-// X. Carrying B's valid round as X's POL round makes every receiver, P0
-// included, prevote nil: the polka at that round is for B, not X.
-func TestProposeNewBlockOverUntimelyValidBlock(t *testing.T) {
+// comes. It proposes B again, unchanged and with B's valid round as the POL
+// round, and prevotes B. Validators locked on B prevote nil for any new block.
+func TestProposeUntimelyValidBlock(t *testing.T) {
 	config := configSetup(t)
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -2038,10 +2053,16 @@ func TestProposeNewBlockOverUntimelyValidBlock(t *testing.T) {
 
 	ensureNewProposal(t, proposalCh, height, round)
 	rs = cs1.GetRoundState()
-	require.False(t, bytes.Equal(rs.ProposalBlock.Hash(), validBlockID.Hash),
-		"the untimely valid block must not be re-proposed")
-	ensurePrevoteMatch(t, voteCh, height, round, rs.ProposalBlock.Hash())
-	assert.EqualValues(t, -1, rs.Proposal.POLRound)
+	require.True(t, rs.ProposalBlockHasID(validBlockID), "the untimely valid block must be re-proposed")
+	assert.EqualValues(t, 0, rs.Proposal.POLRound)
+	assert.True(t, rs.Proposal.Timestamp.Equal(propBlock.Time), "a re-proposal keeps the block's time")
+	ensurePrevoteMatch(t, voteCh, height, round, validBlockID.Hash)
+
+	// The others hold the same polka and prevote B too, which decides the height.
+	signAddVotes(ctx, t, cs1, tmproto.PrevoteType, config.ChainID(), validBlockID, vs2, vs3, vs4)
+	ensurePrecommitMatch(t, voteCh, height, round, validBlockID.Hash)
+	signAddVotes(ctx, t, cs1, tmproto.PrecommitType, config.ChainID(), validBlockID, vs2, vs3, vs4)
+	ensureNewBlockHeader(t, newBlockHeaderCh, height, validBlockID.Hash)
 }
 
 // TestStatePrevoteLateReproposalWithPOL tests that a validator that missed block B
