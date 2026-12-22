@@ -112,6 +112,29 @@ returns serialized sign bytes in a signature field; verification failure is the
 inferred effect (no reproducing test). This differs from a guarantee of successful
 signature reuse during recovery. WAL replay itself does not create proposals.
 
+## Raising `Block.MaxBytes` can interrupt block sync
+
+The receive limit of the block sync channel follows the parameters in force at
+the next height to apply (`Synchronizer.reportResponseSize`,
+`internal/blocksync/witness_sync.go`; `responseRecvLimits`,
+`internal/p2p/channel_recv_budget.go`). Blocks are requested up to
+`maxOutstandingHeights` ahead, before a parameter change in between is known.
+When `Block.MaxBytes` is raised to more than about 9 MiB, larger blocks fetched
+ahead may not fit the old limit. The router drops them until the change is
+applied, and block sync requests them again after `peerTimeout` (60 seconds,
+`internal/p2p/client/client.go`).
+
+A peer with `maxConsecutiveFailures` (5) failed requests in a row is removed
+from block sync and, if still connected, returns with its next status. With
+three or fewer peers serving blocks, all of them can be removed at the same time.
+`stallVerdictFor` then ends block sync, because no known peer holds the next
+block, and the node switches to consensus before it has caught up. It has to be
+restarted to continue block sync. (The switch was seen in a simulation with a
+fake clock, not on a live network.)
+
+The block that makes the change obeys the old limit, so the change itself is
+always applied. The 2 MiB blocks of Dash Platform are not affected.
+
 ## Code/comment drift and dead code
 
 - `BlockExecutor.ProcessProposal` (`internal/state/execution.go`) checks
