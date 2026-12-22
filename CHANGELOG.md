@@ -30,7 +30,7 @@ This section lists the changes since 2.1.0-dev.1. The [2.1.0-dev.1](#210-dev1---
 
 ### Dash Platform Integration
 
-- Do not run this version with Drive 5.1.x. Drive 5.1.2 passes the ABCI version check but reads its initial protocol version from the removed `app_version`, so a node that syncs from genesis starts at the wrong version. Use a Drive release that takes it from the genesis `app_state`.
+- Required: a Drive build that includes [dashpay/platform#7087](https://github.com/dashpay/platform/pull/7087), which takes the initial protocol version from the genesis `app_state`. Do not pair this version with Drive 5.1.2: it passes the ABCI version check but reads the initial protocol version from the removed `app_version`, so a node that syncs from genesis would start at the wrong version. This follows from the code of both projects and was not reproduced by running them. See [UPGRADING.md](UPGRADING.md#breaking-consensus-parameters-no-longer-carry-an-application-version).
 - An application built on an `rs-tenderdash-abci` release for this version accepts ABCI `^1.6`, so it refuses Tenderdash 2.0.0 and 2.1.0-dev.1. Upgrade Drive and Tenderdash together.
 - Before activation, nodes send no witness messages and block encoding and hashes are unchanged, so nodes can upgrade one by one.
 - After activation, a node cannot return to an earlier version.
