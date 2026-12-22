@@ -15,8 +15,8 @@ const anchorReportInterval = statusUpdateIntervalSeconds * time.Second
 
 // TrustAnchor is the witness trust anchor an operator configured: a height and
 // the header hash at that height. Block sync omits the witnesses of the blocks
-// up to and including it, and stops the node unless the block committed at that
-// height has that hash. A nil TrustAnchor is no anchor.
+// up to and including it, and stops the node if the block committed at that
+// height, or already held, has another hash. A nil TrustAnchor is no anchor.
 type TrustAnchor struct {
 	Height int64
 	Hash   []byte
