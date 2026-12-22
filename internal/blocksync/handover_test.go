@@ -19,15 +19,18 @@ import (
 	"github.com/dashpay/tenderdash/libs/workerpool"
 )
 
-func TestSwitchToBlockSyncStartsAfterSnapshot(t *testing.T) {
+func TestSwitchToBlockSyncStartHeight(t *testing.T) {
 	for _, tc := range []struct {
 		name                    string
 		initialHeight, peerBase int64
+		lastHeight, wantStart   int64
 		retry                   bool
 	}{
-		{name: "full history", initialHeight: 1, peerBase: 1},
-		{name: "pruned history", initialHeight: 1, peerBase: 100},
-		{name: "custom initial height and stale retry", initialHeight: 10, peerBase: 100, retry: true},
+		{name: "full history", initialHeight: 1, peerBase: 1, lastHeight: 100, wantStart: 101},
+		{name: "pruned history", initialHeight: 1, peerBase: 100, lastHeight: 100, wantStart: 101},
+		{name: "custom initial height and stale retry", initialHeight: 10, peerBase: 100, lastHeight: 100, wantStart: 101, retry: true},
+		{name: "no snapshot", initialHeight: 1, peerBase: 1, wantStart: 1},
+		{name: "no snapshot and custom initial height", initialHeight: 10, peerBase: 10, wantStart: 10},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			defer leaktest.Check(t)()
@@ -60,20 +63,20 @@ func TestSwitchToBlockSyncStartsAfterSnapshot(t *testing.T) {
 			require.NoError(t, reactor.Start(ctx))
 			defer reactor.Wait()
 			defer cancel()
-			state := sm.State{InitialHeight: tc.initialHeight, LastBlockHeight: 100}
+			state := sm.State{InitialHeight: tc.initialHeight, LastBlockHeight: tc.lastHeight}
 			require.NoError(t, reactor.SwitchToBlockSync(ctx, state))
 			defer synchronizer.Wait()
 			defer cancel()
 			select {
 			case height := <-requests:
-				require.Equal(t, int64(101), height, "first request must follow the state-sync snapshot")
+				require.Equal(t, tc.wantStart, height, "first request must follow the snapshot, or be the initial height without one")
 			case <-ctx.Done():
 				t.Fatal("no block requested from a peer serving the next height")
 			}
 			synchronizer.mtx.RLock()
 			startHeight := synchronizer.startHeight
 			synchronizer.mtx.RUnlock()
-			require.Equal(t, int64(101), startHeight, "sync metrics must start after the snapshot")
+			require.Equal(t, tc.wantStart, startHeight, "sync metrics must start at the first requested height")
 		})
 	}
 }

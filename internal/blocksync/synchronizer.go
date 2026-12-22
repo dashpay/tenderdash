@@ -197,6 +197,8 @@ type (
 		// archiveWarned holds the witness base last reported for a listed peer
 		// whose witness base is not initialHeight. Guarded by mtx.
 		archiveWarned map[types.NodeID]int64
+		// anchor is the witness trust anchor, nil without one.
+		anchor *TrustAnchor
 
 		ctx context.Context
 	}
@@ -256,6 +258,9 @@ func NewSynchronizer(start int64, client client.BlockClient, blockExec *blockApp
 	for _, opt := range opts {
 		opt(bp)
 	}
+	if bp.anchor != nil && blockExec != nil {
+		blockExec.anchor = bp.anchor
+	}
 	bp.peerStore.clock = bp.clock
 	bp.BaseService = *service.NewBaseService(logger, "Synchronizer", bp)
 	return bp
@@ -296,6 +301,7 @@ func (s *Synchronizer) OnStart(ctx context.Context) error {
 		s.precision = state.ConsensusParams.Synchrony.SynchronyParamsOrDefaults().Precision
 		s.initialHeight.Store(state.InitialHeight)
 		s.setWitnessParams(state.ConsensusParams)
+		s.startAnchor(state)
 	}
 	s.ctx = ctx
 	applicationCtx, ok := ctx.Value(applicationContextKey{}).(context.Context)
@@ -593,6 +599,9 @@ func (s *Synchronizer) IsCaughtUp() bool {
 // last block has got tipGain younger: the node is still closing the gap. A
 // stall of maxSyncStall that began on a block less than staleBlockAge old ends
 // block sync the same way.
+//
+// A witness trust anchor at or above the next height overrides all of this: block
+// sync does not end, unless ctx does, before the anchor's block is applied.
 func (s *Synchronizer) WaitForSync(ctx context.Context) (caughtUp bool, targetHeight int64) {
 	ticker := s.clock.NewTicker(switchToConsensusIntervalSeconds * time.Second)
 	defer ticker.Stop()
@@ -601,6 +610,7 @@ func (s *Synchronizer) WaitForSync(ctx context.Context) (caughtUp bool, targetHe
 	tipAge := atTipSince.Sub(s.stallSnapshot().lastBlockTime)
 	// nearTarget is the highest claim seen within maxCatchupGap of the node.
 	var nearTarget int64
+	var heldReported time.Time
 	for {
 		select {
 		case <-ctx.Done():
@@ -620,6 +630,13 @@ func (s *Synchronizer) WaitForSync(ctx context.Context) (caughtUp bool, targetHe
 			}
 			if age := now.Sub(st.lastBlockTime); !recent || tipAge-age > tipGain {
 				atTipSince, tipAge = now, age
+			}
+			if s.anchor.covers(st.height) {
+				if now.Sub(heldReported) >= anchorReportInterval {
+					heldReported = now
+					s.reportHeldHandover(st)
+				}
+				continue
 			}
 			// Rotation can leave only lagging peers. Hand a missing sidecar
 			// over to consensus only when the last applied block is recent.

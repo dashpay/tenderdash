@@ -1,6 +1,7 @@
 package config
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 	"github.com/dashpay/dashd-go/btcjson"
 	"github.com/hashicorp/go-multierror"
 
+	"github.com/dashpay/tenderdash/crypto"
 	"github.com/dashpay/tenderdash/internal/test/factory"
 	"github.com/dashpay/tenderdash/libs/log"
 	tmos "github.com/dashpay/tenderdash/libs/os"
@@ -72,29 +74,31 @@ type Config struct {
 	Abci *AbciConfig `mapstructure:"abci"`
 
 	// Options for services
-	RPC             *RPCConfig             `mapstructure:"rpc"`
-	P2P             *P2PConfig             `mapstructure:"p2p"`
-	Mempool         *MempoolConfig         `mapstructure:"mempool"`
-	StateSync       *StateSyncConfig       `mapstructure:"statesync"`
-	Consensus       *ConsensusConfig       `mapstructure:"consensus"`
-	TxIndex         *TxIndexConfig         `mapstructure:"tx-index"`
-	Instrumentation *InstrumentationConfig `mapstructure:"instrumentation"`
-	PrivValidator   *PrivValidatorConfig   `mapstructure:"priv-validator"`
+	RPC                *RPCConfig                `mapstructure:"rpc"`
+	P2P                *P2PConfig                `mapstructure:"p2p"`
+	Mempool            *MempoolConfig            `mapstructure:"mempool"`
+	StateSync          *StateSyncConfig          `mapstructure:"statesync"`
+	Consensus          *ConsensusConfig          `mapstructure:"consensus"`
+	TxIndex            *TxIndexConfig            `mapstructure:"tx-index"`
+	Instrumentation    *InstrumentationConfig    `mapstructure:"instrumentation"`
+	PrivValidator      *PrivValidatorConfig      `mapstructure:"priv-validator"`
+	WitnessTrustAnchor *WitnessTrustAnchorConfig `mapstructure:"witness-trust-anchor"`
 }
 
 // DefaultConfig returns a default configuration for a Tendermint node
 func DefaultConfig() *Config {
 	return &Config{
-		Abci:            DefaultAbciConfig(),
-		BaseConfig:      DefaultBaseConfig(),
-		RPC:             DefaultRPCConfig(),
-		P2P:             DefaultP2PConfig(),
-		Mempool:         DefaultMempoolConfig(),
-		StateSync:       DefaultStateSyncConfig(),
-		Consensus:       DefaultConsensusConfig(),
-		TxIndex:         DefaultTxIndexConfig(),
-		Instrumentation: DefaultInstrumentationConfig(),
-		PrivValidator:   DefaultPrivValidatorConfig(),
+		Abci:               DefaultAbciConfig(),
+		BaseConfig:         DefaultBaseConfig(),
+		RPC:                DefaultRPCConfig(),
+		P2P:                DefaultP2PConfig(),
+		Mempool:            DefaultMempoolConfig(),
+		StateSync:          DefaultStateSyncConfig(),
+		Consensus:          DefaultConsensusConfig(),
+		TxIndex:            DefaultTxIndexConfig(),
+		Instrumentation:    DefaultInstrumentationConfig(),
+		PrivValidator:      DefaultPrivValidatorConfig(),
+		WitnessTrustAnchor: DefaultWitnessTrustAnchorConfig(),
 	}
 }
 
@@ -108,16 +112,17 @@ func DefaultValidatorConfig() *Config {
 // TestConfig returns a configuration that can be used for testing
 func TestConfig() *Config {
 	return &Config{
-		Abci:            TestAbciConfig(),
-		BaseConfig:      TestBaseConfig(),
-		RPC:             TestRPCConfig(),
-		P2P:             TestP2PConfig(),
-		Mempool:         TestMempoolConfig(),
-		StateSync:       TestStateSyncConfig(),
-		Consensus:       TestConsensusConfig(),
-		TxIndex:         TestTxIndexConfig(),
-		Instrumentation: TestInstrumentationConfig(),
-		PrivValidator:   DefaultPrivValidatorConfig(),
+		Abci:               TestAbciConfig(),
+		BaseConfig:         TestBaseConfig(),
+		RPC:                TestRPCConfig(),
+		P2P:                TestP2PConfig(),
+		Mempool:            TestMempoolConfig(),
+		StateSync:          TestStateSyncConfig(),
+		Consensus:          TestConsensusConfig(),
+		TxIndex:            TestTxIndexConfig(),
+		Instrumentation:    TestInstrumentationConfig(),
+		PrivValidator:      DefaultPrivValidatorConfig(),
+		WitnessTrustAnchor: DefaultWitnessTrustAnchorConfig(),
 	}
 }
 
@@ -171,6 +176,9 @@ func (cfg *Config) ValidateBasic() error {
 	}
 	if err := cfg.Instrumentation.ValidateBasic(); err != nil {
 		errs = multierror.Append(errs, fmt.Errorf("error in [instrumentation] section: %w", err))
+	}
+	if err := cfg.WitnessTrustAnchor.ValidateBasic(); err != nil {
+		errs = multierror.Append(errs, fmt.Errorf("error in [witness-trust-anchor] section: %w", err))
 	}
 
 	return errs
@@ -1148,6 +1156,53 @@ func (cfg *StateSyncConfig) ValidateBasic() error {
 		return errors.New("fetchers is required")
 	}
 	return nil
+}
+
+//-----------------------------------------------------------------------------
+// WitnessTrustAnchorConfig
+
+// WitnessTrustAnchorConfig identifies a block the operator trusts: block sync
+// omits the witnesses of the blocks up to and including it, and the node stops
+// if the block committed at that height has another header hash. All fields are
+// empty/zero by default (no anchor). Until the anchor block is applied, block
+// sync does not hand over to consensus. The section and key names are working
+// names.
+type WitnessTrustAnchorConfig struct {
+	Height int64  `mapstructure:"height"`
+	Hash   string `mapstructure:"hash"`
+}
+
+// DefaultWitnessTrustAnchorConfig returns an unset witness trust anchor config.
+func DefaultWitnessTrustAnchorConfig() *WitnessTrustAnchorConfig {
+	return &WitnessTrustAnchorConfig{}
+}
+
+// ValidateBasic checks that the anchor is unset or a valid height and header hash.
+func (cfg *WitnessTrustAnchorConfig) ValidateBasic() error {
+	_, _, _, err := cfg.Parse()
+	return err
+}
+
+// Parse decodes the anchor height and header hash. It reports ok == false
+// when no anchor is configured.
+func (cfg *WitnessTrustAnchorConfig) Parse() (int64, []byte, bool, error) {
+	if cfg == nil || (cfg.Height == 0 && cfg.Hash == "") {
+		return 0, nil, false, nil
+	}
+	if cfg.Height <= 0 {
+		return 0, nil, false, errors.New("height must be positive")
+	}
+	if cfg.Hash == "" {
+		return 0, nil, false, errors.New("hash is required when witness-trust-anchor is set")
+	}
+	hash, err := hex.DecodeString(cfg.Hash)
+	if err != nil {
+		return 0, nil, false, fmt.Errorf("invalid hex in hash: %w", err)
+	}
+	if len(hash) != crypto.HashSize {
+		return 0, nil, false, fmt.Errorf("hash must be %d bytes, got %d", crypto.HashSize, len(hash))
+	}
+	return cfg.Height, hash, true, nil
 }
 
 //-----------------------------------------------------------------------------
