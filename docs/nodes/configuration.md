@@ -630,7 +630,9 @@ A node already at or above the anchor's height omits nothing more. It compares
 `hash` with the header hash it holds at that height when block sync starts, and
 if they differ it stops with `witness trust anchor mismatch` on every start.
 Check the configured height and hash against a trusted source, correct the anchor
-or remove it if it is wrong, and restart the node. If the anchor is right, the
+or remove it if it is wrong, and restart the node. A node stopped right after
+state sync, before it applied a block, may still fail to start, for example if it
+stored no header, and then has to be wiped. If the anchor is right, the
 node holds another chain. A node that no longer holds that header, for example
 after pruning, ignores the anchor. See `spec/core/segregated-witness.md`
 ("Block sync", added by #1673).
