@@ -115,7 +115,9 @@ Summary of the design. The specification has the exact rules.
   check the configured anchor, then wipe the node and resync.
   It hands over to consensus only after the anchor's block has matched and is
   applied. An anchor at or below the last applied height does not hold the
-  handover, and a difference there is only reported. An attacker who holds a quorum's threshold keys, current or
+  handover, but the node panics in the same way if the header hash it holds at
+  that height differs. The cost is that a mistyped anchor stops a healthy node,
+  until the operator corrects or removes the anchor. An attacker who holds a quorum's threshold keys, current or
   historic, is out of scope, because such an attacker breaks the system as a
   whole; a linked chain with verified commits is therefore the honest chain.
   Second, when a node replays blocks from its own store at start-up, by their
@@ -399,9 +401,12 @@ they reach a live network.
   a node syncs from archive nodes without one; the setting may follow in a
   later release.
 * **Q5. Removing or changing a trust anchor.** Decided: it adds no new state.
-  After a mismatch the operator checks the anchor and wipes the node. The node
-  does not enforce this: once the anchor is removed or changed, it continues
-  from the blocks it holds, those applied with witnesses omitted included.
+  After a mismatch while syncing up to the anchor, the operator checks the
+  anchor and wipes the node. The node does not enforce this: once the anchor is
+  removed or changed, it continues from the blocks it holds, those applied with
+  witnesses omitted included. The exception is a changed anchor that names a
+  height whose header the node already holds with another hash: the node panics
+  until the operator corrects or removes that anchor (D8).
 
 ## References
 

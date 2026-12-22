@@ -962,9 +962,13 @@ and omission rests on the commits and on the operator's anchor.
   both heights to the operator.
 - Above the anchor's height the node never omits witnesses.
 - A node whose last applied height is at or above the anchor's height has
-  nothing left to omit, and the anchor does not hold the handover. It compares the anchor with the header hash it holds
-  for that height and reports a difference to the operator as an error. If it
-  holds none, it ignores the anchor.
+  nothing left to omit, and the anchor does not hold the handover. When block
+  sync starts, it compares the anchor with the header hash it holds for that
+  height. If they differ, the node panics, again after every restart with the
+  same anchor. The error names both hashes and tells the operator to check the
+  configured height and hash against a trusted source, and to correct or remove
+  the anchor if it is wrong. A mistyped anchor therefore stops a healthy node.
+  If the node holds no header for that height, it ignores the anchor.
 
 As for every block, the results of execution are compared with the header. A
 block whose app hash depends on its witnesses, contrary to
