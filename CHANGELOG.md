@@ -1,51 +1,77 @@
 ## [3.0.0-dev.1] - 2026-12-22
 
-First prerelease of the 3.0 line, prepared from `168459bc7685f620360bafaf605f83a1a8e484c0`. It adds consensus version 3: a commitment to every consensus parameter and prunable signatures, which carry transaction signatures ("witnesses") beside the block so that nodes can delete them later. Nothing changes on a running chain until its application activates version 3.
+First prerelease of the 3.0 line, prepared from `168459bc7685f620360bafaf605f83a1a8e484c0`. It adds consensus version 3: a commitment to every consensus parameter and prunable signatures, which carry transaction signatures ("witnesses") beside the block so that nodes can delete them later.
 
-This section lists the changes since 2.1.0-dev.1. The [2.1.0-dev.1](#210-dev1---2026-12-17) changes are included too, so read both sections, breaking changes included, when upgrading from 2.0.0. [UPGRADING.md](UPGRADING.md) has the detailed steps.
+The version 3 rules apply only after the application activates that version. The other ABCI, RPC, genesis and configuration changes apply as soon as you run this release.
+
+This section lists the changes since 2.1.0-dev.1. When upgrading from 2.0.0, also read the [2.1.0-dev.1](#210-dev1---2026-12-17) section, including its breaking changes. [UPGRADING.md](UPGRADING.md) has more detail on most of them.
+
+### Upgrade Order
+
+1. On each node, stop Tenderdash and the application and replace both together. See [Dash Platform Integration](#dash-platform-integration) for the versions that work together.
+2. Finish this on every validator and full node before the application submits the update that activates version 3. The block that carries this update already contains the new parameter hash for the next height, so older nodes fail at that block, not one block later.
+3. Prepare applications, transaction producers and archive nodes for witnesses before the same point (see Migration Notes).
+
+After activation, a node cannot return to an earlier version.
 
 ### Breaking Changes
 
-- Consensus: new `CONSENSUS_VERSION_3`. Once a chain activates it, only nodes running 3.0.0-dev.1 or later can follow it, so upgrade every validator and full node first (#1715). From version 3:
+- Consensus: new `CONSENSUS_VERSION_3` (#1715). From version 3:
     - the header's `ConsensusHash` commits to every consensus parameter (#1694);
-    - a block can carry a witness sidecar, and nodes vote for or apply that block only with the sidecar, except below an operator's trust anchor (#1697, #1706, #1716).
-- Consensus: a parameter update that lowers the consensus version is refused (#1692). An update that activates version 3 must state every parameter group and duration, the voting power threshold and positive witness limits (#1695, #1715).
-- ABCI: consensus parameters no longer carry `version.app_version`. `RequestInitChain` gives the application no version, so it must determine its initial protocol version itself. Update the application before Tenderdash (#1689).
-- ABCI: `RequestPrepareProposal.version.app` is the application version of the last committed block, or 0 when there is none (#1696).
-- RPC: `/consensus_params`, `/genesis` and `/block_results` no longer report `app_version` (#1689). `node_info.protocol_version.app` in `/status` is the version the application returned at startup; read the version in force from `sync_info.latest_app_version` (#1696).
-- RPC: `broadcast_tx`, `broadcast_tx_sync` and `broadcast_tx_commit` answer a copy of a transaction that entered the mempool or a block while the copy was being checked with `-32000` or `-32006` instead of its `CheckTx` result (#1704).
-- Genesis: a stated zero for a synchrony or timeout duration that must be positive fails validation instead of being replaced by the default. Omit the field to use its default (#1755).
+    - a block can carry a witness sidecar, and validators vote for that block only with the sidecar (#1697, #1706);
+    - a transaction that starts with the byte `0xff` is a witness envelope and is refused without its witness (#1697, #1704).
+- Consensus: a parameter update that lowers the consensus version is refused, before version 3 too. An update that includes the version group without `consensus_version` counts as version 0; omit the group to keep the version (#1692).
+- Consensus: an update that activates version 3 must state every parameter group and duration, the voting power threshold and positive witness limits (#1695, #1715).
+- ABCI: consensus parameters no longer carry `version.app_version`. `RequestInitChain` gives the application no version, so it must determine its initial protocol version itself (#1689).
+- ABCI: `RequestPrepareProposal.version.app` is the application version of the last committed block, or 0 when there is none (#1696). Known limitation: until a node applies its first block after an upgrade from 2.x, the field can hold the version that 2.x stored, which differs if the application changed the block's version without a parameter update. Block headers are not affected.
+- RPC: `/consensus_params`, `/genesis`, `/genesis_chunked` and `/block_results` no longer report `app_version` (#1689). `node_info.protocol_version.app` in `/status` is the version the application returned at startup; read the version in force from `sync_info.latest_app_version` (#1696).
+- Genesis: a parameter group that the file leaves out takes its defaults. A file without the `abci` group now enables `recheck_tx`; set `abci.recheck_tx` to `false` to keep the old behavior. A synchrony or timeout group that states only zeros is refused instead of being replaced by the defaults. This applies to a chain start and to a sync from genesis, not to a restart with stored state (#1755).
 
 ### Migration Notes
 
-- Before activating version 3, raise the message size limits of Tenderdash and the application to fit `max_bytes + max_witness_bytes`. Custom gRPC servers must accept at least 100 MiB (#1705).
-- Before activating version 3, provide archive nodes: nodes that synced from the initial height and keep every block and sidecar. New nodes need them to fetch sidecars that other peers have deleted (#1708).
+Before activating version 3:
+
+- Check that no existing transaction format starts with the byte `0xff`, and update transaction producers (#1697).
+- The application must return the matching witness for every envelope it includes in `PrepareProposal`. When `RequestProcessProposal.witnesses_omitted` is set, it must execute the block as if every transaction were authorized, without checking witnesses. This happens in block sync up to a trust anchor and in replay of blocks whose sidecar was deleted (#1705, #1709, #1716).
+- Tenderdash accepts ABCI messages up to 100 MiB, which cannot be configured. Make sure that the application's own limits fit `max_bytes + max_witness_bytes` and its whole proposal response; custom gRPC servers must accept at least 100 MiB (#1705).
+- `max_bytes + max_witness_bytes` can be at most 99 MiB. A later update of the `block` group must repeat both witness limits, or they become 0 (#1692, #1715).
+- Provide archive nodes: nodes that synced from the initial height without a trust anchor and keep every block and sidecar. New nodes need them to fetch sidecars that other peers have deleted (#1708).
+
+To start a new chain at version 3, the genesis file must set both proposer timeouts, `validator.threshold` and positive witness limits (#1689, #1692, #1715).
+
+Configuration and metrics:
+
 - `sidecar-pruning` (default `false`) lets a node delete sidecars older than both the network's `witness_retention` and its own `sidecar-retention` (default 0). Block pruning also keeps at least `witness_retention` blocks (#1710).
 - `p2p.witness-archive-peers` lists archive nodes that block sync dials only when no connected peer has a sidecar it needs (#1708, #1753).
-- `[witness-trust-anchor]` names a block you trust. Block sync skips the sidecars up to that block, and the node stops if it holds a different block at that height. It is unset by default (#1716, #1758).
+- `[witness-trust-anchor]` names a block you trust. Block sync skips the sidecars up to and including that block and does not hand over to consensus before it has applied it, so a height that is too high keeps a validator out of consensus. The node stops if it holds a different block at that height. It is unset by default, and the setting's name may still change. See [configuration](docs/nodes/configuration.md#witness-trust-anchor) for checks and recovery (#1716, #1758).
 - `p2p.queue-type` defaults to `priority`. The `simple-priority` queue is removed; the old value still works, selects `priority` and logs a warning (#1690).
 - `mempool.max-tx-bytes` limits a transaction together with its witness (#1704).
-- New metric `consensus_witness_parts` counts witness parts by peer (#1707).
-- Go API: `types.MaxDataBytes` takes `maxWitnessBytes` (#1697), `ConsensusParams.Complete` is removed (#1755) and `VersionParams.AppVersion` is removed (#1689).
+- New metrics `consensus_witness_parts` and `consensus_witness_gossip_parts_received`; `consensus_block_part_proof_drops` also counts witness parts (#1707).
+
+Go API:
+
+- `types.MaxDataBytes` takes `maxWitnessBytes`; pass 0 for the previous result (#1697). `ConsensusParams.Complete` (#1755) and `VersionParams.AppVersion` (#1689) are removed.
 
 ### Dash Platform Integration
 
-- Required: a Drive build that includes [dashpay/platform#7087](https://github.com/dashpay/platform/pull/7087), which takes the initial protocol version from the genesis `app_state`. Do not pair this version with Drive 5.1.2: it passes the ABCI version check but reads the initial protocol version from the removed `app_version`, so a node that syncs from genesis would start at the wrong version. This follows from the code of both projects and was not reproduced by running them. See [UPGRADING.md](UPGRADING.md#breaking-consensus-parameters-no-longer-carry-an-application-version).
-- An application built on an `rs-tenderdash-abci` release for this version accepts ABCI `^1.6`, so it refuses Tenderdash 2.0.0 and 2.1.0-dev.1. Upgrade Drive and Tenderdash together.
-- Before activation, nodes send no witness messages and block encoding and hashes are unchanged, so nodes can upgrade one by one.
-- After activation, a node cannot return to an earlier version.
+- Required: a Drive build that includes [dashpay/platform#7087](https://github.com/dashpay/platform/pull/7087), which no longer needs `app_version`. On mainnet and testnet it always starts at protocol version 1. On other networks it reads the initial version from the genesis `app_state`, so private networks must keep their original version there; dashmate writes it for local networks and devnets.
+- Do not pair this version with Drive 5.1.2. It passes the ABCI version check but finds no `app_version` and starts at its own latest protocol version, so a sync of mainnet or testnet from genesis would start at the wrong version. This follows from the code of both projects and was not reproduced by running them. See [UPGRADING.md](UPGRADING.md#breaking-consensus-parameters-no-longer-carry-an-application-version).
+- An application built on the matching `rs-tenderdash-abci` release accepts ABCI `^1.6`, so it does not start with Tenderdash 2.0.0 or 2.1.0-dev.1. Replace Drive and Tenderdash together on each node.
+- Witness support in Drive and the activation of version 3 are separate Platform changes.
 
 ### Protocol Versions
 
-- ABCI 1.6.0 (was 1.5.0): adds `CONSENSUS_VERSION_3`, the witness fields and the `max_witness_bytes` and `witness_retention` block parameters, and removes `version.app_version` (#1689, #1697, #1715).
+- ABCI 1.6.0 (was 1.5.0): adds `CONSENSUS_VERSION_3`, the witness fields and the `max_witness_bytes` and `witness_retention` block parameters, and removes `version.app_version` (#1689, #1697, #1715). The removal is backward incompatible, so strict SemVer would require 2.0.0; 1.6.0 is a recorded exception. The version check therefore does not stop an application built for ABCI 1.5; follow the Drive requirement above.
 - P2P protocol stays 12 (11 in 2.0.0). New witness messages are sent only from consensus version 3 (#1697, #1707, #1708).
-- Block protocol stays 14. The consensus version selects the new block field and parameter hash, and blocks below version 3 keep their encoding and hashes (#1694, #1697).
+- Block protocol stays 14. The consensus version selects the new block field and parameter hash. Existing blocks keep their encoding and hashes (#1694, #1697).
 
 ### Features
 
 - Carry transactions and their witnesses through the mempool, block proposals, consensus, block sync, storage and replay at start-up (#1698, #1704, #1705, #1706, #1707, #1708, #1709)
-- Accept a `witness` parameter in `broadcast_tx*` and `check_tx`, with errors `-32007` (malformed pair) and `-32008` (witnesses not enabled) (#1704)
-- Return witnesses from `/tx`, serve sidecars from the new `/block_witness` and report `witness_base` and `validated_base` in `/status`; error `-32009` means the node does not hold the sidecar (#1711)
+- Accept a `witness` parameter in `broadcast_tx*` and `check_tx`. Except for `broadcast_tx_async`, which only logs refusals, they return `-32007` for a malformed pair, `-32008` while witnesses are not enabled and `-32001` for a witness that is too large (#1704)
+- Return witnesses from `/tx`, or `witness_not_held` when the node does not hold them, and from `/unconfirmed_txs` and `/unconfirmed_tx` (#1711)
+- Serve sidecars from the new `/block_witness`; error `-32009` means that the node does not hold the sidecar (#1711)
+- Report `witness_part_set_header` in blocks, `witness_base` and `validated_base` in `/status`, and both witness limits in `/consensus_params` and `/genesis` (#1692, #1711)
 
 ### Bug Fixes
 
