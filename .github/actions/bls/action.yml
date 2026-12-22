@@ -1,6 +1,9 @@
 ---
 name: BLS
-description: Build and install BLS library. Assumes the caller did actions/setup-go and actions-checkout.
+description: >-
+  Build the BLS library and point cgo at it. Assumes the caller did
+  actions/setup-go and actions/checkout. The library stays in the job's temp
+  directory rather than being installed system-wide.
 inputs:
   arch:
     description: "Target architecture, one of: amd64 arm"
@@ -23,17 +26,24 @@ runs:
         submodules: true
     - name: Get BLS library revision
       id: bls-revision
+      # ImageOS exists only on GitHub-hosted runners; elsewhere the key names
+      # the distribution, and always the machine's architecture.
       run: |
         revision=$(git -C third_party/bls-signatures/src rev-parse HEAD)
-        echo "cache_key=${{ runner.os }}-${ImageOS}-${{ inputs.arch }}-bls-${revision}-${{ hashFiles('third_party/bls-signatures/build.sh', '.github/actions/bls/action.yml') }}" >> "$GITHUB_OUTPUT"
+        os="${ImageOS:-$(. /etc/os-release && echo "${ID}${VERSION_ID}")}"
+        echo "cache_key=${{ runner.os }}-${os}-${{ runner.arch }}-${{ inputs.arch }}-bls-${revision}-${{ hashFiles('third_party/bls-signatures/build.sh', '.github/actions/bls/action.yml') }}" >> "$GITHUB_OUTPUT"
       shell: bash
     - uses: actions/cache@v4
       id: bls-cache
       with:
-        path: ~/bls-cache
+        path: ${{ runner.temp }}/bls-cache
         key: ${{ steps.bls-revision.outputs.cache_key }}
-    - name: install bls deps
-      run: sudo apt-get update -qq && sudo apt-get install -qq --yes libgmp-dev
+    - name: Install BLS build dependencies
+      # Only where missing: runner-prepare installs it on the self-hosted pool.
+      run: |
+        if ! dpkg -s libgmp-dev > /dev/null 2>&1; then
+          sudo apt-get update -qq && sudo apt-get install -qq --yes libgmp-dev
+        fi
       shell: bash
     - name: Build BLS library
       run: make build-bls
@@ -41,24 +51,28 @@ runs:
       shell: bash
     - name: Save BLS library
       run: |
-        mkdir -p ~/bls-cache/include/bls-dash
-        mkdir -p ~/bls-cache/lib
-        cp -r ./third_party/bls-signatures/build/depends/mimalloc/libmimalloc-secure.a ~/bls-cache/lib
-        cp -r ./third_party/bls-signatures/build/depends/relic/lib/librelic_s.a ~/bls-cache/lib
-        cp -r ./third_party/bls-signatures/build/src/libdashbls.a ~/bls-cache/lib
-        cp -rv ./third_party/bls-signatures/build/depends/relic/include/* ~/bls-cache/include
-        cp -rv ./third_party/bls-signatures/src/depends/mimalloc/include/* ~/bls-cache/include
-        cp -rv ./third_party/bls-signatures/src/depends/relic/include/* ~/bls-cache/include
-        cp -rv ./third_party/bls-signatures/src/include/* ~/bls-cache/include
+        bls="$RUNNER_TEMP/bls-cache"
+        mkdir -p "$bls/include/bls-dash" "$bls/lib"
+        cp -r ./third_party/bls-signatures/build/depends/mimalloc/libmimalloc-secure.a "$bls/lib"
+        cp -r ./third_party/bls-signatures/build/depends/relic/lib/librelic_s.a "$bls/lib"
+        cp -r ./third_party/bls-signatures/build/src/libdashbls.a "$bls/lib"
+        cp -r ./third_party/bls-signatures/build/depends/relic/include/* "$bls/include"
+        cp -r ./third_party/bls-signatures/src/depends/mimalloc/include/* "$bls/include"
+        cp -r ./third_party/bls-signatures/src/depends/relic/include/* "$bls/include"
+        cp -r ./third_party/bls-signatures/src/include/* "$bls/include"
       if: steps.bls-cache.outputs.cache-hit != 'true'
       shell: bash
     - uses: actions/cache@v4
       with:
-        path: ~/bls-cache
+        path: ${{ runner.temp }}/bls-cache
         key: ${{ steps.bls-revision.outputs.cache_key }}
       if: steps.bls-cache.outputs.cache-hit != 'true'
-    - name: Install BLS library
+    - name: Point cgo at the BLS library
+      # For every later step of the job.
       run: |
-        sudo cp -vr ~/bls-cache/include/* /usr/local/include/
-        sudo cp -vr ~/bls-cache/lib/* /usr/local/lib/
+        bls="$RUNNER_TEMP/bls-cache"
+        {
+          echo "CGO_LDFLAGS=-L$bls/lib -ldashbls -lrelic_s -lmimalloc-secure -lgmp${CGO_LDFLAGS:+ $CGO_LDFLAGS}"
+          echo "CGO_CXXFLAGS=-I$bls/include${CGO_CXXFLAGS:+ $CGO_CXXFLAGS}"
+        } >> "$GITHUB_ENV"
       shell: bash

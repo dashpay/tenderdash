@@ -1,0 +1,39 @@
+---
+name: Prepare runner
+description: >-
+  Installs what a Go job needs that a GitHub-hosted image already ships. The
+  self-hosted dash-x64-build VMs carry little beyond the runner, so there it
+  adds a C and C++ toolchain, CMake and GMP for cgo and the BLS library. With `libpcap: true` it adds the libpcap headers
+  that cmd/abcidump needs, on any runner.
+inputs:
+  libpcap:
+    description: "Provide libpcap headers and library for cgo: true or false"
+    default: "false"
+    required: false
+runs:
+  using: composite
+  steps:
+    - name: Install build dependencies
+      env:
+        SELF_HOSTED: ${{ runner.environment == 'self-hosted' }}
+        LIBPCAP: ${{ inputs.libpcap }}
+      run: |
+        set -euo pipefail
+        packages=()
+        if [ "$SELF_HOSTED" = true ]; then
+          packages+=(build-essential cmake libgmp-dev)
+        fi
+        if [ "$LIBPCAP" = true ]; then
+          packages+=(libpcap-dev)
+        fi
+        missing=()
+        for package in "${packages[@]}"; do
+          dpkg -s "$package" > /dev/null 2>&1 || missing+=("$package")
+        done
+        if [ "${#missing[@]}" -gt 0 ]; then
+          apt=(sudo DEBIAN_FRONTEND=noninteractive apt-get -qq
+            -o DPkg::Lock::Timeout=300 -o Acquire::Retries=3)
+          "${apt[@]}" update
+          "${apt[@]}" install --yes --no-install-recommends "${missing[@]}"
+        fi
+      shell: bash
