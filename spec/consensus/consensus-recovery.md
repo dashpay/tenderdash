@@ -11,14 +11,17 @@ The consensus WAL (`internal/consensus/wal.go`; file layout in
 
 | Record | Written by | Durability |
 | -------- | ------------ | ------------ |
-| `msgInfo` — proposal, block part, vote or commit, with the peer id and receive time | `walMiddleware` (`internal/consensus/msg_handlers.go`) | peer messages `Write` (buffered); the node's own messages `WriteSync` (fsync), **panic** on failure |
+| `msgInfo` — proposal, block part, vote or commit, with the peer id and receive time; a peer's vote only as in the next row | `walMiddleware` (`internal/consensus/msg_handlers.go`) | peer messages `Write` (buffered); the node's own messages `WriteSync` (fsync), **panic** on failure |
+| `msgInfo` — a peer's vote, once its signatures verify and the vote set takes it or finds it conflicting, before anything acts on it | `recordPeerVote` (`internal/consensus/state_add_vote.go`) | `Write`; a failure is only logged |
 | `msgInfo` — round skip certificate, once verified and news | `AddRoundSkipCertificateAction.Execute` | `Write`; a failure is only logged |
 | `timeoutInfo` — every tock | `State.receiveRoutine` | `Write` |
 | `EventDataRoundState` — every step change | `EventPublisher.PublishNewRoundStepEvent` | `Write` |
 | `EndHeightMessage{h}` | `ApplyCommitAction.Execute`, after `SaveBlock` and before `FinalizeBlock` | `WriteSync`, **panic** on failure |
 
 `verificationBudgetMiddleware` wraps `walMiddleware`, so a message dropped
-for budget reasons leaves no WAL record. Proposer heartbeats and round skip
+for budget reasons leaves no WAL record; neither does a peer vote that is a
+duplicate, for another height, or rejected by verification, the verification
+budget or the application. Proposer heartbeats and round skip
 votes are never written (`livenessMessage`). Before signing a proposal or a vote
 the WAL is flushed and fsynced (`EnterProposeAction.Execute`,
 `voteSigner.signVote`) so that replay reproduces the same message for the
@@ -97,8 +100,11 @@ ticker and, unless `doWALCatchup` was disabled by block sync, runs
 - every record after it is replayed through `readReplayMessage`: step
   events are only logged (except as below), `msgInfo`s are dispatched with `fromReplay` (no
   peer budgets, no evictions), tocks go through `handleTimeout`. With
-  `WalSkipRoundsToLast` a replayed proposal for a later round advances the
-  round directly; on `CONSENSUS_VERSION_2` chains that skip rounds the setting
+  `WalSkipRoundsToLast`, a replayed proposal for a later round advances
+  the round directly. The node instead replays the full height in WAL order
+  if a vote arrives ahead of its round, a later round has votes before its
+  proposal, or a propose step skips a round (`canSkipWALRounds`).
+  On `CONSENSUS_VERSION_2` chains that skip rounds the setting
   is ignored, and a replayed `Propose` step event re-enters the recorded round
   and propose step (`State.replaySkipsRounds`, `State.readReplayMessage`;
   [Recovery](./consensus-proposer-liveness.md#recovery));

@@ -105,7 +105,7 @@ func NewController(cs *State, wal *wrapWAL, statsQueue *chanQueue[msgInfo], prop
 		AddProposalBlockPartType: addBlockPart,
 		AddWitnessPartType:       &AddWitnessPartAction{logger: cs.logger, blockParts: addBlockPart},
 		ProposalCompletedType:    &ProposalCompletedAction{logger: cs.logger, blockExec: cs.blockExecutor},
-		AddVoteType:              newAddVoteAction(cs, ctrl, statsQueue),
+		AddVoteType:              newAddVoteAction(cs, ctrl, wal, statsQueue),
 		EnterCommitType: &EnterCommitAction{
 			logger:          cs.logger,
 			eventPublisher:  cs.eventPublisher,

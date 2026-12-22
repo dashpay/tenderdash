@@ -412,10 +412,10 @@ func TestNodeSetAppVersion(t *testing.T) {
 		// default config uses the kvstore app
 		appVersion := kvstore.ProtocolVersion
 
-		// node info reports the version returned by the handshake, while P2P and
-		// block protocol versions stay unchanged.
+		// Node info reports the app version from the handshake alongside the
+		// node's P2P and block protocol versions.
 		assert.Equal(t, appVersion, n.nodeInfo.ProtocolVersion.App)
-		assert.Equal(t, uint64(11), n.nodeInfo.ProtocolVersion.P2P)
+		assert.Equal(t, uint64(12), n.nodeInfo.ProtocolVersion.P2P)
 		assert.Equal(t, uint64(14), n.nodeInfo.ProtocolVersion.Block)
 
 		cancel()
@@ -1328,6 +1328,17 @@ func TestGetRouterConfigWiresMaxIncomingConnectionAttempts(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, uint(7), opts.MaxIncomingConnectionAttempts,
 		"config max-incoming-connection-attempts must flow into RouterOptions")
+}
+
+func TestGetRouterConfigDisablesRecvQueueBytesWithRecvBudget(t *testing.T) {
+	for _, budget := range []int64{0, 1 << 20} {
+		cfg := config.TestConfig()
+		cfg.P2P.RecvBudgetBytes = budget
+		opts, err := getRouterConfig(cfg, nil)
+		require.NoError(t, err)
+		require.Equal(t, budget == 0, opts.RecvQueueBytesDisabled,
+			"recv-budget-bytes = 0 must also disable the per-channel inbound byte caps")
+	}
 }
 
 // TestInitDBsAppliesUnsafeNoFsyncOnlyWhenConfigured pins where the no-fsync

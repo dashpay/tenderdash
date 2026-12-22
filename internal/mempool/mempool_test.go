@@ -1319,3 +1319,37 @@ func TestTxMempool_SimultaneousDuplicateResponses(t *testing.T) {
 		})
 	}
 }
+
+// A late duplicate of an already-held transaction with a non-empty sender must
+// be refused as ErrTxInCache (exact-hash precedence), not ErrTxDuplicateSender,
+// and must keep the held transaction in the seen cache.
+func TestTxMempool_LateExactDuplicateWithSenderPrecedesDuplicateSender(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	client := abciclient.NewLocalClient(log.NewNopLogger(), &application{Application: mustKvStore(t)})
+	require.NoError(t, client.Start(ctx))
+	t.Cleanup(client.Wait)
+
+	txmp := setup(t, client, 10)
+	held := types.Tx("alice=XX=50")
+	txmp.cache.Push(held)
+
+	add := func(peer uint16) error {
+		wtx := &WrappedTx{tx: held, hash: held.Key(), timestamp: time.Now().UTC()}
+		wtx.SetPeer(peer)
+		return txmp.addNewTransaction(wtx, &abci.ResponseCheckTx{
+			Code:      abci.CodeTypeOK,
+			GasWanted: 1,
+			Priority:  50,
+			Sender:    "alice",
+		})
+	}
+
+	require.NoError(t, add(1))
+	err := add(2)
+	require.ErrorIs(t, err, types.ErrTxInCache)
+	require.NotErrorIs(t, err, types.ErrTxDuplicateSender)
+	require.True(t, txmp.cache.Has(held), "late duplicate must not evict the held transaction from the seen cache")
+	require.Equal(t, 1, txmp.Size())
+}
