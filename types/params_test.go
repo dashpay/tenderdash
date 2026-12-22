@@ -420,6 +420,20 @@ func TestConsensusParamsUpdate_Version(t *testing.T) {
 	assert.EqualValues(t, 1, updated.Version.ConsensusVersion)
 }
 
+// An ABCI update that omits a synchrony field keeps the value in force, not
+// the default that genesis decoding would use.
+func TestConsensusParamsUpdatePartialSynchronyKeepsInForce(t *testing.T) {
+	params := *DefaultConsensusParams()
+	params.Synchrony.Precision = 7 * time.Millisecond
+	require.NotEqual(t, DefaultSynchronyParams().Precision, params.Synchrony.Precision)
+
+	delay := 3 * time.Second
+	updated := params.UpdateConsensusParams(
+		&tmproto.ConsensusParams{Synchrony: &tmproto.SynchronyParams{MessageDelay: &delay}})
+
+	assert.Equal(t, SynchronyParams{Precision: 7 * time.Millisecond, MessageDelay: delay}, updated.Synchrony)
+}
+
 func TestProto(t *testing.T) {
 	params := []ConsensusParams{
 		makeParams(makeParamsArgs{blockBytes: 4, blockGas: 2, evidenceAge: 3, maxEvidenceBytes: 1}),
