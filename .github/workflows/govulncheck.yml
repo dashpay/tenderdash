@@ -21,7 +21,7 @@ concurrency:
 jobs:
   govulncheck:
     name: govulncheck
-    # On the ephemeral dash-x64-build pool when the repository variable
+    # Uses any runner labeled dash-x64-build when the repository variable
     # RUNNER_SELFHOSTED names it, except for pull requests from forks and from
     # bots; see tests.yml.
     runs-on: >-
@@ -30,7 +30,7 @@ jobs:
       || (github.event.pull_request.head.repo.full_name == github.repository
       && github.event.pull_request.user.type != 'Bot'
       && github.event.sender.type != 'Bot'))
-      && '{"group":"dash-x64-build","labels":["dash-x64-build"]}'
+      && '"dash-x64-build"'
       || '"ubuntu-26.04"') }}
     timeout-minutes: 60
     steps:

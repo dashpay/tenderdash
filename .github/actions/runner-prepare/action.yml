@@ -2,7 +2,7 @@
 name: Prepare runner
 description: >-
   Installs what a Go job needs that a GitHub-hosted image already ships. The
-  self-hosted dash-x64-build VMs carry little beyond the runner, so there it
+  action prepares self-hosted runners that lack these packages. When needed it
   adds a C and C++ toolchain, CMake and GMP for cgo and the BLS library. With `libpcap: true` it adds the libpcap headers
   that cmd/abcidump needs, on any runner.
 inputs:
