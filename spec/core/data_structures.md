@@ -355,8 +355,8 @@ Address is a type alias of a slice of bytes, calculated by hashing the public ke
 | --- | --- | --- | --- |
 | max_bytes | int64 | Max size of a block, in bytes. | 1 |
 | max_gas | int64 | Max sum of `GasWanted` in a proposed block. NOTE: blocks that violate this may be committed if there are Byzantine proposers. It's the application's responsibility to handle this when processing a block! | 2 |
-| max_witness_bytes | int64 | Draft, for [segregated witness](https://github.com/dashpay/tenderdash/pull/1673): maximum length of the witness sidecar of one block; `0` forbids witnesses. Not implemented yet, so witnesses stay forbidden. | 4 |
-| witness_retention | int64 | Draft, for segregated witness: minimum number of the latest blocks whose witness sidecars a node keeps. A node may keep more; by default it keeps all of them. Not implemented yet. | 5 |
+| max_witness_bytes | int64 | Draft, for [prunable signatures](https://github.com/dashpay/tenderdash/pull/1673) (similar to Bitcoin's Segregated Witness, BIP 141): maximum length of the witness sidecar of one block; `0` forbids witnesses. Not implemented yet, so witnesses stay forbidden. | 4 |
+| witness_retention | int64 | Draft, for prunable signatures: minimum number of the latest blocks whose witness sidecars a node keeps. A node may keep more; by default it keeps all of them. Not implemented yet. | 5 |
 
 ### EvidenceParams
 
@@ -400,7 +400,7 @@ parameter is absent from a particular header-hash subset.
 
 | Name        | Type   | Description                   | Field Number |
 |-------------|--------|-------------------------------|--------------|
-| consensus_version | `ConsensusVersion` | Version of the consensus protocol, selecting the [proposer strategy](../consensus/proposer-selection.md). `CONSENSUS_VERSION_2` also enables [proposer liveness](../consensus/consensus-proposer-liveness.md), and `CONSENSUS_VERSION_3` selects the [full consensus parameter commitment](../consensus/consensus-params-commitment.md) and [segregated witness](https://github.com/dashpay/tenderdash/pull/1673) (both draft). An update MUST NOT lower it ([never decrease](../consensus/consensus-params-commitment.md#consensus-version-selects-the-hash-rule)). | 2 |
+| consensus_version | `ConsensusVersion` | Version of the consensus protocol, selecting the [proposer strategy](../consensus/proposer-selection.md). `CONSENSUS_VERSION_2` also enables [proposer liveness](../consensus/consensus-proposer-liveness.md), and `CONSENSUS_VERSION_3` selects the [full consensus parameter commitment](../consensus/consensus-params-commitment.md) and [prunable signatures](https://github.com/dashpay/tenderdash/pull/1673) (both draft). An update MUST NOT lower it ([never decrease](../consensus/consensus-params-commitment.md#consensus-version-selects-the-hash-rule)). | 2 |
 
 Field 1 (`app_version`) is reserved. The application version is not a consensus
 parameter; see

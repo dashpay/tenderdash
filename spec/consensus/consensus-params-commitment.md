@@ -125,9 +125,9 @@ them as follows.
 
 `CONSENSUS_VERSION_3` keeps the version 2 behavior, including the version 1
 proposer selection (`NewHeightRoundProposerSelector`) and proposer liveness, and
-adds the full commitment. Segregated witness
-([#1673](https://github.com/dashpay/tenderdash/pull/1673)) activates at the same
-version, so both changes share one hard fork. Same-block randomness
+adds the full commitment. [Prunable signatures](https://github.com/dashpay/tenderdash/pull/1673)
+(similar to Bitcoin's Segregated Witness, BIP 141) activate at the same version,
+so both changes share one hard fork. Same-block randomness
 ([#1582](https://github.com/dashpay/tenderdash/pull/1582),
 [#1583](https://github.com/dashpay/tenderdash/pull/1583)) is planned for
 `CONSENSUS_VERSION_4`.
@@ -201,9 +201,9 @@ Every valid FULL conformance snapshot contains both positive durations. Node
 tests cover how partial updates merge them and how legacy parameters derive
 defaults.
 
-Tags 18 and 19 commit `BlockParams` fields 4 and 5, which segregated witness
-([#1673](https://github.com/dashpay/tenderdash/pull/1673)) defines; its
-specification sets their validation rules. Earlier binaries that omit both fields
+Tags 18 and 19 commit `BlockParams` fields 4 and 5. The prunable signatures
+specification ([#1673](https://github.com/dashpay/tenderdash/pull/1673)) defines
+the fields and their validation rules. Earlier binaries that omit both fields
 from `types.BlockParams` discard them in ABCI updates. Tenderdash now retains
 and rejects non-zero values until [#1715](https://github.com/dashpay/tenderdash/pull/1715)
 enables version 3. That change permits positive values only at version 3 or
@@ -366,9 +366,9 @@ application. Peer compatibility checks the block protocol version.
 
 1. Keep the version assignment consistent. `CONSENSUS_VERSION_2` is proposer
    liveness, which hashes its two timeouts in the legacy `HashedParams`; the
-   snapshot of the commitment DIP covers them as tags 16 and 17. This document and segregated witness
+   snapshot of the commitment DIP covers them as tags 16 and 17. This document and prunable signatures
    ([#1673](https://github.com/dashpay/tenderdash/pull/1673)) both activate at
-   `CONSENSUS_VERSION_3`, one hard fork; the segregated witness parameters are
+   `CONSENSUS_VERSION_3`, one hard fork; the prunable signatures parameters are
    tags 18 and 19 of that snapshot, and whichever merges second updates the
    other's specification text. Same-block randomness
    ([#1582](https://github.com/dashpay/tenderdash/pull/1582),
