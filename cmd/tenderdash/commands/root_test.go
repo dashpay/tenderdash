@@ -256,3 +256,56 @@ core-rpc-host = "127.0.0.1:19998"
 		})
 	}
 }
+
+func TestParseConfigWitnessTrustAnchor(t *testing.T) {
+	const hash = "0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f20"
+	const hashField = `hash = "` + hash + `"`
+	const anchor = "height = 42\n" + hashField
+	for _, tc := range []struct {
+		name       string
+		fields     string
+		noSection  bool
+		envHeight  string
+		envHash    string
+		wantHeight int64
+		wantErr    string
+	}{
+		{name: "TOML", fields: anchor, wantHeight: 42},
+		{name: "environment override", fields: anchor, envHeight: "99", wantHeight: 99},
+		{name: "environment only", noSection: true, envHeight: "99", envHash: hash, wantHeight: 99},
+		{name: "environment height only", noSection: true, envHeight: "99", wantErr: "hash is required"},
+		{name: "environment hash only", noSection: true, envHash: hash, wantErr: "height must be positive"},
+		{name: "negative height", fields: anchor, envHeight: "-1", wantErr: "height must be positive"},
+		{name: "missing height", fields: hashField, wantErr: "height must be positive"},
+		{name: "missing hash", fields: "height = 42", wantErr: "hash is required"},
+		{name: "invalid hash", fields: "height = 42\nhash = \"zz\"", wantErr: "invalid hex in hash"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			viper.Reset()
+			t.Cleanup(viper.Reset)
+			viper.SetEnvPrefix("TM")
+			viper.SetEnvKeyReplacer(strings.NewReplacer(".", "_", "-", "_"))
+			viper.AutomaticEnv()
+			// An empty variable counts as unset.
+			t.Setenv("TM_WITNESS_TRUST_ANCHOR_HEIGHT", tc.envHeight)
+			t.Setenv("TM_WITNESS_TRUST_ANCHOR_HASH", tc.envHash)
+			// A file written by an earlier release has no section.
+			file := "moniker = \"node\"\n"
+			if !tc.noSection {
+				file += "[witness-trust-anchor]\n" + tc.fields
+			}
+			viper.SetConfigType("toml")
+			require.NoError(t, viper.ReadConfig(strings.NewReader(file)))
+
+			parsed, err := ParseConfig(cfg.DefaultConfig().SetRoot(t.TempDir()))
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, "[witness-trust-anchor]")
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			require.Equal(t, tc.wantHeight, parsed.WitnessTrustAnchor.Height)
+			require.Equal(t, hash, parsed.WitnessTrustAnchor.Hash)
+		})
+	}
+}

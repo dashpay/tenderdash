@@ -21,6 +21,7 @@ import (
 	"github.com/dashpay/tenderdash/config"
 	"github.com/dashpay/tenderdash/crypto"
 	dashcore "github.com/dashpay/tenderdash/dash/core"
+	"github.com/dashpay/tenderdash/internal/blocksync"
 	"github.com/dashpay/tenderdash/internal/consensus"
 	"github.com/dashpay/tenderdash/internal/eventbus"
 	"github.com/dashpay/tenderdash/internal/evidence"
@@ -332,6 +333,27 @@ func witnessArchivePeerIDs(cfg *config.P2PConfig) ([]types.NodeID, error) {
 		ids = append(ids, address.NodeID)
 	}
 	return ids, nil
+}
+
+// witnessTrustAnchorOptions returns the block sync options of the configured
+// witness trust anchor; none without one.
+func witnessTrustAnchorOptions(
+	cfg *config.WitnessTrustAnchorConfig,
+	initialHeight int64,
+) ([]blocksync.OptionFunc, error) {
+	height, hash, ok, err := cfg.Parse()
+	switch {
+	case err != nil:
+		return nil, fmt.Errorf("invalid witness-trust-anchor: %w", err)
+	case !ok:
+		return nil, nil
+	case height < initialHeight:
+		return nil, fmt.Errorf("witness-trust-anchor height %d is below the chain's initial height %d, "+
+			"correct or remove the anchor", height, initialHeight)
+	}
+	return []blocksync.OptionFunc{
+		blocksync.WithTrustAnchor(blocksync.TrustAnchor{Height: height, Hash: hash}),
+	}, nil
 }
 
 // channelDescriptors lists every channel the node's reactors open, so the

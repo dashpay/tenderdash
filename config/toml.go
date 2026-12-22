@@ -26,8 +26,9 @@ func init() {
 	// from the constant the node validates against keeps the file operators are
 	// handed from telling them something the node disagrees with.
 	tmpl := template.New("configFileTemplate").Funcs(template.FuncMap{
-		"StringsJoin":              strings.Join,
-		"MinVerificationRateLimit": func() int { return MinVerificationRateLimit },
+		"StringsJoin":               strings.Join,
+		"MinVerificationRateLimit":  func() int { return MinVerificationRateLimit },
+		"DefaultWitnessTrustAnchor": DefaultWitnessTrustAnchorConfig,
 	})
 	if configTemplate, err = tmpl.Parse(defaultConfigTemplate); err != nil {
 		panic(err)
@@ -691,6 +692,24 @@ max-open-connections = {{ .Instrumentation.MaxOpenConnections }}
 
 # Instrumentation namespace
 namespace = "{{ .Instrumentation.Namespace }}"
+
+#######################################################
+###      Witness Trust Anchor Configuration         ###
+#######################################################
+[witness-trust-anchor]
+
+# Optional height and 32-byte header hash (hex) of a trusted block.
+# Block sync omits the witnesses of the blocks up to and including this height.
+# The node stops, and has to be wiped and resynced, if the block committed at
+# this height has another header hash.
+# Leave both fields unset (the default) to validate every witness.
+# Releases ship no anchor. Until the anchor block is applied, block sync does not
+# hand over to consensus. Working name: the section and keys may change before
+# release.
+{{- with or .WitnessTrustAnchor DefaultWitnessTrustAnchor }}
+height = {{ .Height }}
+hash = "{{ .Hash }}"
+{{- end }}
 `
 
 /****** these are for test settings ***********/

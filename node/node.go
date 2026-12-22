@@ -181,6 +181,11 @@ func makeNode(
 		return nil, combineCloseError(err, makeCloser(closers))
 	}
 
+	anchorOpts, err := witnessTrustAnchorOptions(cfg.WitnessTrustAnchor, state.InitialHeight)
+	if err != nil {
+		return nil, combineCloseError(err, makeCloser(closers))
+	}
+
 	nodeMetrics := defaultMetricsProvider(cfg.Instrumentation)(genDoc.ChainID)
 
 	proxyApp := proxy.New(client, logger.With("module", "proxy"), nodeMetrics.proxy)
@@ -404,6 +409,7 @@ func makeNode(
 			blocksync.WithPeerRotator(peerManager),
 			blocksync.WithArchivePeers(archivePeers),
 		),
+		blocksync.WithSynchronizerOptions(anchorOpts...),
 	)
 	if waitSync {
 		// Prepare consensus to receive the handover before starting sync.

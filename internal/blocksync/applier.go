@@ -47,6 +47,8 @@ type (
 		processedState *sm.CurrentRoundState
 		// processedBlockID is the complete block ID of processedState's block.
 		processedBlockID types.BlockID
+		// anchor is the witness trust anchor, nil without one.
+		anchor *TrustAnchor
 	}
 )
 
@@ -131,8 +133,10 @@ func (e *blockApplier) observeWait() {
 //
 // Under CONSENSUS_VERSION_3 a block with a witness commitment is processed with
 // sidecar, after the block and its commit are verified; errSidecarNeeded asks
-// for it, and errWrongSidecar refuses one that is not the committed one. Below
-// it the commitment is skipped, as earlier releases skip it.
+// for it, and errWrongSidecar refuses one that is not the committed one. Up to the
+// witness trust anchor its witnesses are omitted instead, and apply panics when the
+// block committed at the anchor's height is another one. Below that version the
+// commitment is skipped, as earlier releases skip it.
 func (e *blockApplier) apply(
 	ctx context.Context,
 	block *types.Block,
@@ -167,9 +171,12 @@ func (e *blockApplier) apply(
 		return err
 	}
 	verifyTime := time.Since(start)
-	witnesses, err := blockWitnesses(block, sidecar, params.Block.MaxWitnessBytes)
-	if err != nil {
-		return err
+	e.anchor.mustMatch(block.Height, blockID.Hash)
+	witnesses := sm.BlockWitnesses{Omitted: block.WitnessPartSetHeader != nil && e.anchor.covers(block.Height)}
+	if !witnesses.Omitted {
+		if witnesses, err = blockWitnesses(block, sidecar, params.Block.MaxWitnessBytes); err != nil {
+			return err
+		}
 	}
 
 	// Validate the app response before persisting; save before FinalizeBlock so
@@ -196,10 +203,15 @@ func (e *blockApplier) apply(
 	processTime := time.Since(start)
 
 	start = time.Now()
-	if witnesses.Parts != nil {
-		err := e.store.SaveBlockWithWitness(block, blockParts, commit, witnesses.Parts, types.WitnessStatusValidated)
+	if witnesses.Parts != nil || witnesses.Omitted {
+		status := types.WitnessStatusValidated
+		if witnesses.Omitted {
+			status = types.WitnessStatusOmitted
+		}
+		err := e.store.SaveBlockWithWitness(block, blockParts, commit, witnesses.Parts, status)
 		if err != nil {
-			panic(fmt.Sprintf("failed to save committed block (%d:%X) with its sidecar: %v", block.Height, block.Hash(), err))
+			panic(fmt.Sprintf("failed to save committed block (%d:%X) with its witness status: %v",
+				block.Height, block.Hash(), err))
 		}
 	} else {
 		e.store.SaveBlock(block, blockParts, commit)

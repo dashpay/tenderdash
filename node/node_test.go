@@ -1753,3 +1753,88 @@ func TestWitnessArchivePeersArePersistentPeers(t *testing.T) {
 	_, err = witnessArchivePeerIDs(cfg.P2P)
 	require.Error(t, err)
 }
+
+func testWitnessTrustAnchor() *config.WitnessTrustAnchorConfig {
+	return &config.WitnessTrustAnchorConfig{
+		Height: 10,
+		Hash:   strings.Repeat("01", 32),
+	}
+}
+
+func TestNodeRejectsWitnessTrustAnchorBelowInitialHeight(t *testing.T) {
+	cfg, err := config.ResetTestRoot(t.TempDir(), t.Name())
+	require.NoError(t, err)
+	genDoc, err := types.GenesisDocFromFile(cfg.GenesisFile())
+	require.NoError(t, err)
+	genDoc.InitialHeight = 11
+	require.NoError(t, genDoc.SaveAs(cfg.GenesisFile()))
+	cfg.WitnessTrustAnchor = testWitnessTrustAnchor()
+
+	svc, err := newDefaultNode(t.Context(), cfg, log.NewNopLogger())
+	if svc != nil {
+		defer svc.(*nodeImpl).OnDrain()
+	}
+	require.ErrorContains(t, err, "witness-trust-anchor height 10 is below the chain's initial height 11")
+	require.Nil(t, svc)
+}
+
+// anchorLogWriter passes on the log lines that report the witness trust anchor
+// block sync starts with.
+type anchorLogWriter chan string
+
+func (w anchorLogWriter) Write(line []byte) (int, error) {
+	if strings.Contains(string(line), "block sync omits witnesses up to the witness trust anchor") {
+		select {
+		case w <- string(line):
+		default:
+		}
+	}
+	return len(line), nil
+}
+
+// The configured anchor is the one block sync of a started node uses.
+func TestNodeStartsBlockSyncWithTheWitnessTrustAnchor(t *testing.T) {
+	cfg, err := config.ResetTestRoot(t.TempDir(), t.Name())
+	require.NoError(t, err)
+	cfg.RPC.ListenAddress = ""
+	cfg.P2P.ListenAddress = "tcp://127.0.0.1:0"
+	cfg.WitnessTrustAnchor = testWitnessTrustAnchor()
+	// The only validator of a chain does not run block sync, so this node is none.
+	genDoc, _ := factory.RandGenesisDoc(2, factory.ConsensusParams())
+	require.NoError(t, genDoc.SaveAs(cfg.GenesisFile()))
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	lines := make(anchorLogWriter, 1)
+	logger, err := log.NewLogger(log.LogLevelInfo, lines)
+	require.NoError(t, err)
+	ns, err := newDefaultNode(ctx, cfg, logger)
+	require.NoError(t, err)
+
+	require.NoError(t, ns.Start(ctx))
+	defer func() {
+		cancel()
+		ns.Wait()
+	}()
+
+	select {
+	case line := <-lines:
+		require.Contains(t, line, `"anchor_height":10`)
+		require.Contains(t, line, `"anchor_hash":"`+cfg.WitnessTrustAnchor.Hash+`"`)
+	case <-ctx.Done():
+		t.Fatal("block sync started without the witness trust anchor")
+	}
+}
+
+// Without an anchor block sync gets no option; a malformed one stops the node
+// from being built.
+func TestWitnessTrustAnchorOptions(t *testing.T) {
+	cfg := config.TestConfig()
+	opts, err := witnessTrustAnchorOptions(cfg.WitnessTrustAnchor, 10)
+	require.NoError(t, err)
+	require.Empty(t, opts)
+
+	cfg.WitnessTrustAnchor = testWitnessTrustAnchor()
+	cfg.WitnessTrustAnchor.Hash = ""
+	_, err = witnessTrustAnchorOptions(cfg.WitnessTrustAnchor, 10)
+	require.ErrorContains(t, err, "witness-trust-anchor")
+}
