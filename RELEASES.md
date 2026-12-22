@@ -25,13 +25,21 @@ is published. No image or tag is published by the planning helpers.
 | Branch/source | Purpose |
 | --- | --- |
 | `dev` | Integration for the next coordinated Platform release |
+| `vX.Y-dev` | Optional integration branch explicitly designated by maintainers for a release |
 | `master` | Latest stable release line |
 | Temporary feature/release/hotfix branch | Isolated work, release freeze, or stable fix |
 | Previously released tag | Exceptional fix for another affected Platform deployment |
 
-Next releases start from a reviewed integration commit. Current-stable hotfixes
-start from master, excluding unreleased development work. Forward-port stable
-fixes to integration; do not merge next-version development into a patch release.
+Next releases start from a reviewed integration commit on `dev` by default.
+When maintainers designate a release branch, fetch it and pass its name to
+`scripts/release/plan.py --mode next` (for example `--release-branch v2.1-dev`).
+Target that branch for preparation and prerelease PRs. Review changes from
+the latest published stable tag reachable from the frozen candidate and
+promote the reviewed release to `master`. Keep unrelated `dev` changes out.
+
+Current-stable hotfixes start from master, excluding unreleased development work.
+Forward-port stable fixes to integration. Keep next-version development out of
+a patch release.
 A fix for another deployed line starts from its exact released tag and requires
 an explicit Platform support decision rather than automatic maintenance promises.
 

@@ -233,8 +233,7 @@ func TestHasVoteIndexRejectionIsFloodable(t *testing.T) {
 // ValidateBasic reaches the quorum-hash and vote-extension-count rejections. Both
 // are what an honest peer on a different quorum rotation or vote-extension
 // configuration produces, and copying a commit off the wire costs the sender
-// nothing. A forged threshold signature is the one commit failure that is not
-// free, and it must stay at Error so the eviction it triggers is visible.
+// nothing. A commit extension signature failure stays at Error.
 func TestCommitRejectionsAreFloodable(t *testing.T) {
 	assert.True(t, isPeerFloodableError(types.ErrInvalidCommitQuorumHash{}),
 		"a commit naming another quorum is peer-triggerable at will")
@@ -248,7 +247,30 @@ func TestCommitRejectionsAreFloodable(t *testing.T) {
 		"a genuine commit with an altered extension vector is peer-triggerable at will")
 
 	assert.False(t, isPeerFloodableError(types.ErrInvalidCommitSignature{}),
-		"a forged threshold signature is not free to produce and evicts the sender")
+		"a commit signature error without a routine rejection cause stays at Error")
+}
+
+func TestCommitSignatureFailureLogLevel(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		cause error
+		level string
+	}{
+		{"extension", types.ErrVoteInvalidExtensionSignature{Index: 0}, "error"},
+		{"block", types.ErrVoteInvalidBlockSignature, "debug"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			logger, err := log.NewLogger("debug", &buf)
+			require.NoError(t, err)
+			handler := loggingMiddleware(logger)(func(_ context.Context, _ *StateData, _ msgEnvelope) error {
+				return fmt.Errorf("error verifying commit: %w", types.ErrInvalidCommitSignature{Err: tc.cause})
+			})
+			env := msgEnvelope{msgInfo: msgInfo{Msg: &CommitMessage{Commit: &types.Commit{}}, PeerID: "peer"}}
+			require.NoError(t, handler(context.Background(), &StateData{}, env))
+			assert.Contains(t, buf.String(), `"level":"`+tc.level+`"`)
+		})
+	}
 }
 
 // A peer resending a genuine commit with an altered extension vector gets it

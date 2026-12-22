@@ -12,6 +12,7 @@ on:
     branches:
       - master
       - dev
+      - v[0-9]+.[0-9]+-dev
 
 # get-diff-action does not support edited events. Run all tests on retargets
 # and branch creation/renames, which may refer to a deleted branch.

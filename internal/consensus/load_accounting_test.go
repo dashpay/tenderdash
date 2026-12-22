@@ -126,8 +126,8 @@ func TestLoadStagedPermitsChargeVerifiedWorkNotDeclaredWork(t *testing.T) {
 // A message the node refuses before dispatch must cost nothing at all — no
 // write-ahead log record above everything else, because a record is a disk
 // write per attacker message now and a re-verification of the same attacker
-// message at every restart later. A message the node does dispatch is written
-// once, whether or not it then turns out to be worthless.
+// message at every restart later. A vote the node does dispatch is written once
+// its signatures verify, and not at all if they do not.
 //
 // The three counts only mean
 // something read side by side: zero alone could be a message that never
@@ -167,9 +167,9 @@ func TestLoadWALAccounting(t *testing.T) {
 				"the count above is of a message the node never refused")
 	})
 
-	// Admitted and then found worthless: one record, written before the
-	// verification that rejects it.
-	t.Run("admitted then invalid writes once", func(t *testing.T) {
+	// Admitted and then found worthless: no record, as replay would reject it
+	// again.
+	t.Run("admitted then invalid writes nothing", func(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 
@@ -178,8 +178,13 @@ func TestLoadWALAccounting(t *testing.T) {
 
 		writes := h.wal.count()
 		reportf(t, "WAL records for an admitted message that fails verification: %d", writes)
-		require.Equal(t, 1, writes,
-			"an admitted message is written once, before the verification that rejects it")
+		require.Zero(t, writes, "an admitted vote that fails verification must not be written")
+
+		// Control: a vote that verifies is written once, so the zero above is
+		// the verification's doing.
+		stateData := h.stateData()
+		_ = h.dispatch(ctx, t, &VoteMessage{Vote: signPrecommitWithExtensions(ctx, t, h.vss[1], &stateData, 4)}, "peer")
+		require.Equal(t, 1, h.wal.count(), "a vote that verifies is written once")
 	})
 
 	// Replayed from the log: the record is already there, and writing it again
@@ -189,15 +194,20 @@ func TestLoadWALAccounting(t *testing.T) {
 		defer cancel()
 
 		h := newFloodHarness(ctx, t, floodHarnessArgs{validators: 4})
-		invalid := unsignedPrecommit(ctx, t, h, 4)
+		stateData := h.stateData()
+		vote := signPrecommitWithExtensions(ctx, t, h.vss[1], &stateData, 4)
 
 		// Control: the same message off the wire is written, so a later zero
 		// means replay was exempted rather than the message being ignored.
-		_ = h.dispatch(ctx, t, &VoteMessage{Vote: invalid}, "peer")
+		_ = h.dispatch(ctx, t, &VoteMessage{Vote: vote}, "peer")
 		require.Equal(t, 1, h.wal.count(), "the control message was not written, so the test proves nothing")
 
+		// Replay starts from an empty vote set, so the vote is taken again.
+		resetVotes(h)
 		h.wal.reset()
-		_ = h.dispatchReplayed(ctx, t, &VoteMessage{Vote: invalid}, "peer")
+		_ = h.dispatchReplayed(ctx, t, &VoteMessage{Vote: vote}, "peer")
+		stateData = h.stateData()
+		require.NotNil(t, storedVote(&stateData, vote), "the replayed vote was not taken, so the test proves nothing")
 		writes := h.wal.count()
 		reportf(t, "WAL records for a replayed message: %d", writes)
 		require.Zero(t, writes, "replaying a record must not write it again")
