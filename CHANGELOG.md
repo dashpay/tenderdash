@@ -1,3 +1,70 @@
+## [3.0.0-dev.1] - 2026-12-22
+
+First prerelease of the 3.0 line, prepared from `168459bc7685f620360bafaf605f83a1a8e484c0`. It adds consensus version 3: a commitment to every consensus parameter and prunable signatures, which carry transaction signatures ("witnesses") beside the block so that nodes can delete them later. Nothing changes on a running chain until its application activates version 3.
+
+This section lists the changes since 2.1.0-dev.1. The [2.1.0-dev.1](#210-dev1---2026-12-17) changes are included too, so read both sections, breaking changes included, when upgrading from 2.0.0. [UPGRADING.md](UPGRADING.md) has the detailed steps.
+
+### Breaking Changes
+
+- Consensus: new `CONSENSUS_VERSION_3`. Once a chain activates it, only nodes running 3.0.0-dev.1 or later can follow it, so upgrade every validator and full node first (#1715). From version 3:
+    - the header's `ConsensusHash` commits to every consensus parameter (#1694);
+    - a block can carry a witness sidecar, and nodes vote for or apply that block only with the sidecar, except below an operator's trust anchor (#1697, #1706, #1716).
+- Consensus: a parameter update that lowers the consensus version is refused (#1692). An update that activates version 3 must state every parameter group and duration, the voting power threshold and positive witness limits (#1695, #1715).
+- ABCI: consensus parameters no longer carry `version.app_version`. `RequestInitChain` gives the application no version, so it must determine its initial protocol version itself. Update the application before Tenderdash (#1689).
+- ABCI: `RequestPrepareProposal.version.app` is the application version of the last committed block, or 0 when there is none (#1696).
+- RPC: `/consensus_params`, `/genesis` and `/block_results` no longer report `app_version` (#1689). `node_info.protocol_version.app` in `/status` is the version the application returned at startup; read the version in force from `sync_info.latest_app_version` (#1696).
+- RPC: `broadcast_tx`, `broadcast_tx_sync` and `broadcast_tx_commit` answer a copy of a transaction that entered the mempool or a block while the copy was being checked with `-32000` or `-32006` instead of its `CheckTx` result (#1704).
+- Genesis: a stated zero for a synchrony or timeout duration that must be positive fails validation instead of being replaced by the default. Omit the field to use its default (#1755).
+
+### Migration Notes
+
+- Before activating version 3, raise the message size limits of Tenderdash and the application to fit `max_bytes + max_witness_bytes`. Custom gRPC servers must accept at least 100 MiB (#1705).
+- Before activating version 3, provide archive nodes: nodes that synced from the initial height and keep every block and sidecar. New nodes need them to fetch sidecars that other peers have deleted (#1708).
+- `sidecar-pruning` (default `false`) lets a node delete sidecars older than both the network's `witness_retention` and its own `sidecar-retention` (default 0). Block pruning also keeps at least `witness_retention` blocks (#1710).
+- `p2p.witness-archive-peers` lists archive nodes that block sync dials only when no connected peer has a sidecar it needs (#1708, #1753).
+- `[witness-trust-anchor]` names a block you trust. Block sync skips the sidecars up to that block, and the node stops if it holds a different block at that height. It is unset by default (#1716, #1758).
+- `p2p.queue-type` defaults to `priority`. The `simple-priority` queue is removed; the old value still works, selects `priority` and logs a warning (#1690).
+- `mempool.max-tx-bytes` limits a transaction together with its witness (#1704).
+- New metric `consensus_witness_parts` counts witness parts by peer (#1707).
+- Go API: `types.MaxDataBytes` takes `maxWitnessBytes` (#1697), `ConsensusParams.Complete` is removed (#1755) and `VersionParams.AppVersion` is removed (#1689).
+
+### Dash Platform Integration
+
+- Do not run this version with Drive 5.1.x. Drive 5.1.2 passes the ABCI version check but reads its initial protocol version from the removed `app_version`, so a node that syncs from genesis starts at the wrong version. Use a Drive release that takes it from the genesis `app_state`.
+- An application built on an `rs-tenderdash-abci` release for this version accepts ABCI `^1.6`, so it refuses Tenderdash 2.0.0 and 2.1.0-dev.1. Upgrade Drive and Tenderdash together.
+- Before activation, nodes send no witness messages and block encoding and hashes are unchanged, so nodes can upgrade one by one.
+- After activation, a node cannot return to an earlier version.
+
+### Protocol Versions
+
+- ABCI 1.6.0 (was 1.5.0): adds `CONSENSUS_VERSION_3`, the witness fields and the `max_witness_bytes` and `witness_retention` block parameters, and removes `version.app_version` (#1689, #1697, #1715).
+- P2P protocol stays 12 (11 in 2.0.0). New witness messages are sent only from consensus version 3 (#1697, #1707, #1708).
+- Block protocol stays 14. The consensus version selects the new block field and parameter hash, and blocks below version 3 keep their encoding and hashes (#1694, #1697).
+
+### Features
+
+- Carry transactions and their witnesses through the mempool, block proposals, consensus, block sync, storage and replay at start-up (#1698, #1704, #1705, #1706, #1707, #1708, #1709)
+- Accept a `witness` parameter in `broadcast_tx*` and `check_tx`, with errors `-32007` (malformed pair) and `-32008` (witnesses not enabled) (#1704)
+- Return witnesses from `/tx`, serve sidecars from the new `/block_witness` and report `witness_base` and `validated_base` in `/status`; error `-32009` means the node does not hold the sidecar (#1711)
+
+### Bug Fixes
+
+- Reject a light block response without a header at once instead of waiting for the request to time out (#1756)
+- Keep the defaults of synchrony and timeout durations that a genesis file leaves out of a stated group (#1755)
+
+### Documentation
+
+- Drop the upgrade notes for versions before Tendermint Core 1.0 (#1729)
+
+### Build
+
+- Bump google.golang.org/grpc to 1.86.0 (#1732)
+- Bump golang.org/x/crypto to 0.62.0 (#1770)
+- Bump golang.org/x/net to 0.65.0 (#1736)
+- Bump golang.org/x/sys to 0.51.0 (#1731)
+- Bump github.com/oasisprotocol/oasis-core/go to 0.2606.0 (#1730)
+- Bump github.com/bufbuild/buf to 1.76.0 (#1685)
+
 ## [2.1.0-dev.1] - 2026-12-17
 
 The release owner approved a one-time exception to the [versioning policy](RELEASES.md#versioning-policy) for this prerelease. The broadcast RPC changes in #1691 and #1749 normally require a major version. Clients must handle the new errors before deploying this 2.1 build.
