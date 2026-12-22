@@ -52,42 +52,21 @@ jobs:
             echo 'protected=true' >> "$GITHUB_OUTPUT"
           fi
 
+  select-runner:
+    if: github.event.action != 'edited' || github.event.changes.base.ref
+    uses: ./.github/workflows/select-runner.yml
+    permissions: {}
+
   tests:
-    needs: draft-base
+    needs: [draft-base, select-runner]
     # On ready, run only the matrices that were deferred in draft.
     if: >-
       !cancelled() && (github.event.action != 'edited' || github.event.changes.base.ref) &&
       (failure() ||
        (github.event.action == 'ready_for_review' && needs.draft-base.outputs.protected != 'true') ||
        (github.event.action != 'ready_for_review' && (!github.event.pull_request.draft || needs.draft-base.outputs.protected == 'true')))
-    # The only self-hosted runners these jobs use are the organisation's
-    # dash-x64-build pool: a fresh virtual machine for every job, discarded
-    # after it. They go there while the repository variable RUNNER_SELFHOSTED
-    # is dash-x64-build: pushes to dev and master, and pull requests whose
-    # branch is in this repository, which only an account with write access
-    # can push, unless a bot opened or updated them. Pull requests from forks
-    # and from bots, and everything when the variable is unset or names any
-    # other label, run on the GitHub-hosted runner.
-    #
-    # A fork pull request runs the fork's copy of this file, so this condition
-    # does not bind it. Whether such a run starts without a maintainer's
-    # approval is decided by the repository's approval setting for fork pull
-    # request workflows (Settings, Actions, General).
-    #
-    # The job names the pool's runner group as well as its label, so a runner
-    # outside that group, such as a persistent one given the same label, is
-    # never picked.
-    #
-    # GitHub has no fallback between labels: if the pool is down, delete the
-    # variable and re-run.
-    runs-on: >-
-      ${{ fromJSON(vars.RUNNER_SELFHOSTED == 'dash-x64-build'
-      && (github.event_name != 'pull_request'
-      || (github.event.pull_request.head.repo.full_name == github.repository
-      && github.event.pull_request.user.type != 'Bot'
-      && github.event.sender.type != 'Bot'))
-      && '{"group":"dash-x64-build","labels":["dash-x64-build"]}'
-      || '"ubuntu-26.04"') }}
+    # The dash-x64-build pool or GitHub-hosted; see select-runner.yml.
+    runs-on: ${{ fromJSON(needs.select-runner.outputs.runner || '"ubuntu-26.04"') }}
     strategy:
       fail-fast: false
       matrix:
