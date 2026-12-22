@@ -809,3 +809,60 @@ func TestGenesisDocConsensusParamsRoundTrip(t *testing.T) {
 		})
 	}
 }
+
+// The genesis files dashmate renders for a new node must keep resolving to
+// these parameters: a node that resolves others does not agree with its network.
+// The documents are the merged defaults of dashpay/platform
+// packages/dashmate/configs/defaults, with the keys Tenderdash ignores.
+func TestGenesisDocDashmateConsensusParams(t *testing.T) {
+	const common = `
+		"block": {"max_bytes": "2097152", "max_gas": "57631392000", "time_iota_ms": "5000"},
+		"validator": {"pub_key_types": ["bls12381"]},
+		"abci": {"recheck_tx": true},`
+	const base = common + `
+		"evidence": {"max_age": "100000", "max_age_num_blocks": "100000", "max_age_duration": "172800000000000"},
+		"timeout": {"propose": "50000000000", "propose_delta": "5000000000", "vote": "10000000000", "vote_delta": "1000000000"},
+		"synchrony": {"message_delay": "70000000000", "precision": "1000000000"}`
+	const testnet = common + `
+		"evidence": {"max_age": "100000", "max_age_num_blocks": "100000", "max_age_duration": "172800000000000", "max_bytes": "512000"},
+		"timeout": {"propose": "30000000000", "propose_delta": "1000000000", "vote": "2000000000", "vote_delta": "500000000",
+			"commit": "0", "bypass_commit_timeout": false},
+		"synchrony": {"message_delay": "32000000000", "precision": "500000000"},
+		"version": {"app_version": "1", "consensus": "0"}`
+
+	// Every value is written out, so a changed default cannot move both sides.
+	wantBase := ConsensusParams{
+		Block:     BlockParams{MaxBytes: 2097152, MaxGas: 57631392000},
+		Evidence:  EvidenceParams{MaxAgeNumBlocks: 100000, MaxAgeDuration: 48 * time.Hour, MaxBytes: 0},
+		Validator: ValidatorParams{PubKeyTypes: []string{"bls12381"}},
+		Synchrony: SynchronyParams{Precision: time.Second, MessageDelay: 70 * time.Second},
+		Timeout:   TimeoutParams{Propose: 50 * time.Second, ProposeDelta: 5 * time.Second, Vote: 10 * time.Second, VoteDelta: time.Second},
+		ABCI:      ABCIParams{RecheckTx: true},
+	}
+	wantTestnet := wantBase
+	wantTestnet.Evidence.MaxBytes = 512000
+	wantTestnet.Synchrony = SynchronyParams{Precision: 500 * time.Millisecond, MessageDelay: 32 * time.Second}
+	wantTestnet.Timeout = TimeoutParams{Propose: 30 * time.Second, ProposeDelta: time.Second, Vote: 2 * time.Second, VoteDelta: 500 * time.Millisecond}
+
+	for _, tc := range []struct {
+		chainID    string
+		quorumType btcjson.LLMQType
+		params     string
+		want       ConsensusParams
+	}{
+		{"evo1", btcjson.LLMQType_100_67, base + `, "version": {"app_version": "1"}`, wantBase},
+		{"dash-testnet-51", btcjson.LLMQType_25_67, testnet, wantTestnet},
+		{"dashmate_local_1", btcjson.LLMQType_TEST_PLATFORM, base, wantBase},
+	} {
+		t.Run(tc.chainID, func(t *testing.T) {
+			genDoc, err := GenesisDocFromJSON(fmt.Appendf(nil,
+				`{"chain_id": %q, "validator_quorum_type": %d, "consensus_params": {%s}}`, tc.chainID, tc.quorumType, tc.params))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, *genDoc.ConsensusParams)
+			// At consensus version 0 the hash covers only the block limits, which
+			// are the same on every network.
+			assert.Equal(t, "B4D0A9E84951CADD77E296448003737176B25948ADF668AC6EC06926C81FAC86",
+				genDoc.ConsensusParams.HashConsensusParams().String())
+		})
+	}
+}
