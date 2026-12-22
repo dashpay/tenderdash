@@ -178,7 +178,13 @@ func (d *Dispatcher) Respond(lb *tmproto.LightBlock, peer types.NodeID, connID u
 		// LightBlockFromProto runs the ValidateBasic of every part it decodes, so this
 		// covers the whole of the header, commit and validator set - including the
 		// quorum type, whose sign-hash conversion panics on a value outside a uint8.
-		if result.block, err = types.LightBlockFromProto(lb); err != nil {
+		// It accepts a missing header, which callers read without a check.
+		if lb.SignedHeader.GetHeader() == nil {
+			err = errors.New("missing header")
+		} else {
+			result.block, err = types.LightBlockFromProto(lb)
+		}
+		if err != nil {
 			err = fmt.Errorf("%w: %w", errMalformedLightBlock, err)
 			result.err = err
 		}
