@@ -18,8 +18,15 @@ const (
 	minRecvQueueBytes = 16 << 20
 )
 
-// recvChargeBytes is the charge of an inbound message held in a buffer of the
-// given capacity and length: the buffer, its decoded copy and a flat overhead.
+// twoMessagesRecvBytes is a byte cap with room for two decoded messages of the
+// given capacity, and at least minRecvQueueBytes.
+func twoMessagesRecvBytes(capacity int) int64 {
+	return max(2*recvChargeBytes(capacity, capacity)+decodeMargin, minRecvQueueBytes)
+}
+
+// recvChargeBytes is the least charge of an inbound message held in a buffer of
+// the given capacity and length: the buffer, a decoded copy of the same length
+// and a flat overhead. recvCharge.chargeDecoded adds what decoding takes beyond that.
 func recvChargeBytes(capacity, length int) int64 {
 	return int64(capacity) + int64(length) + recvChargeOverhead
 }
@@ -27,7 +34,7 @@ func recvChargeBytes(capacity, length int) int64 {
 // resolveRecvQueueBytes returns the inbound byte cap of a channel: the
 // descriptor's RecvQueueBytes, or by default room for two maximum-size
 // messages and at least minRecvQueueBytes. A cap that cannot hold one
-// maximum-size message is an error.
+// maximum-size message at its least charge is an error.
 func resolveRecvQueueBytes(chDesc ChannelDescriptor) (int64, error) {
 	desc := chDesc.FillDefaults()
 	maxCharge := recvChargeBytes(desc.RecvMessageCapacity, desc.RecvMessageCapacity)
@@ -99,6 +106,31 @@ func (b *channelRecvBudget) retire() {
 type recvCharge struct {
 	budget *channelRecvBudget
 	n      atomic.Int64
+}
+
+// chargeDecoded raises the charge of the message encoded in bz where decoding it
+// is estimated to take more memory than recvChargeBytes accounts for. It must be
+// called before the charge is shared. It returns false when the message must not
+// be decoded: because the difference exceeds the cap or, with an error, because
+// the message is invalid.
+func (c *recvCharge) chargeDecoded(bz []byte) (bool, error) {
+	if c == nil {
+		return true, nil
+	}
+	cost, valid := envelopeDecodeCost(bz)
+	if !valid {
+		return false, errMalformedEnvelope
+	}
+	extra := max(0, cost-recvChargeBytes(0, len(bz)))
+	if !c.budget.budget.Reserve(extra) {
+		if n := countAttributes(bz); n > maxEnvelopeAttributes {
+			return false, fmt.Errorf("%w: %d attributes, max %d", ErrTooManyEnvelopeAttributes, n, maxEnvelopeAttributes)
+		}
+		return false, nil
+	}
+	c.n.Add(extra)
+	c.budget.publish()
+	return true, nil
 }
 
 func (c *recvCharge) release() {

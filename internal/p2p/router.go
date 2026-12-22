@@ -1018,15 +1018,23 @@ func (r *Router) receivePeer(ctx, ioCtx context.Context, peerID types.NodeID, co
 			continue
 		}
 
-		// Charged before decoding, so a full channel costs no decode work.
+		// Charged before decoding, so a full channel costs no decode work and the
+		// decoded message is accounted before it is allocated.
 		charge, ok := recvBudget.charge(recvChargeBytes(cap(bz), len(bz)))
-		if !ok {
+		if ok {
+			ok, err = charge.chargeDecoded(bz)
+		}
+		if !ok && err == nil {
+			charge.release()
 			r.metrics.RouterChannelRecvBytesDroppedMsgs.With("ch_id", strconv.Itoa(int(chID))).Add(1)
 			continue
 		}
 
 		var protoEnvelope p2p.Envelope
-		if err := proto.Unmarshal(bz, &protoEnvelope); err != nil {
+		if err == nil {
+			err = proto.Unmarshal(bz, &protoEnvelope)
+		}
+		if err != nil {
 			charge.release()
 			// Authenticated frames must contain valid protobuf, even with unknown fields.
 			err = fmt.Errorf("%w: undecodable message: %w", ErrInvalidData, err)

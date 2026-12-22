@@ -329,14 +329,15 @@ limit and this assembly deadline.
 Each p2p channel also bounds the bytes the router accounts for inbound messages
 it holds for that channel, from receipt until the channel's reactor takes them.
 Each message is accounted, before it is decoded, as its receive buffer
-capacity plus its encoded length plus 1 KiB. These are accounted bytes, not a
-heap measurement. When a channel's cap is full, new messages on that channel
+capacity plus the larger of its encoded length plus 1 KiB and the
+estimated memory for decoding it. These are accounted bytes, not a
+heap measurement. Messages that do not fit in what is left of a channel's cap
 are dropped and counted in `p2p_router_channel_recv_bytes_dropped_msgs`; other
 channels and the sender's connection are unaffected.
 `p2p_router_channel_recv_bytes` reports the bytes accounted for each channel.
 
 The caps are fixed per channel and do not scale with `recv-budget-bytes`: one
-maximum-size response for block sync, 100 MiB for consensus block parts, 72 MiB
+maximum-size response for block sync, 100 MiB for consensus block parts, 96 MiB
 for consensus votes, and room for two maximum-size messages (at least 16 MiB)
 on every other channel. The node logs each channel's cap at debug level when it opens.
 The vote cap is sized for votes carrying `THRESHOLD_RECOVER_RAW` (signature

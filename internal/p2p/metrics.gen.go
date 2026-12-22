@@ -120,7 +120,7 @@ func PrometheusMetrics(namespace string, labelsAndValues ...string) *Metrics {
 			Namespace: namespace,
 			Subsystem: MetricsSubsystem,
 			Name:      "router_channel_recv_bytes_dropped_msgs",
-			Help:      "Inbound messages dropped because the channel's inbound byte cap was full.",
+			Help:      "Inbound messages dropped because they did not fit in the channel's inbound byte cap.",
 		}, append(labels, "ch_id")).With(labelsAndValues...),
 	}
 }
