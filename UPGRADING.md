@@ -32,6 +32,22 @@ header; both can trigger `rs-dapi-client`'s retry and ban policy (or evict
 the address from rotation when banning is disabled), depending on client
 settings.
 
+### BREAKING: ABCI version is 2.0.0
+
+`version.ABCISemVer`, sent as `RequestInfo.abci_version`, is `2.0.0` (`1.5.0` in
+v2.0.0), because the application version leaves the consensus parameters and
+`RequestPrepareProposal.version.app` changes meaning (see the next section).
+
+- Applications that check the version with a SemVer caret rule, such as
+  `check_version` in `rs-tenderdash-abci`, refuse this release at the `Info`
+  handshake when built against ABCI 1.x. Rebuild them against ABCI 2.0; they then
+  refuse older Tenderdash releases, so upgrade both together.
+- Dash Platform (Drive) needs dashpay/platform#7087 and, in addition, its
+  `rs-tenderdash-abci` dependency moved to a release built against ABCI 2.0; the
+  revision pinned in that pull request is built against ABCI 1.5.0.
+- Tenderdash does not compare ABCI versions. Applications that do not check
+  `abci_version` still connect, but must handle the changes below.
+
 ### BREAKING: consensus parameters no longer carry an application version
 
 `ConsensusParams.version.app_version` (protobuf field 1 of `VersionParams`) is
@@ -126,7 +142,7 @@ witness fields unset. Those fields also stay unset on replay of pre-v3 blocks.
 
 Activating version 3 enables full parameter commitment (`HashedParamsV2`)
 and prunable signatures. Applications can identify this release by
-`RequestInfo.abci_version` (`version.ABCISemVer` is `1.6.0`). `BlockProtocol`
+`RequestInfo.abci_version` (`version.ABCISemVer` is `2.0.0`). `BlockProtocol`
 stays 14. `P2PProtocol` is 12 for the changes to block part delivery, receive
 limits and socket deadlines. Peers do not compare `P2PProtocol`,
 and older releases drop the new messages.
