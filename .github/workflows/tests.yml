@@ -82,6 +82,12 @@ jobs:
       && github.event.sender.type != 'Bot'))
       && '"dash-x64-build"'
       || '"ubuntu-26.04"') }}
+    # Runner #22 resolves this job container profile locally. Hosted jobs have no container.
+    container: >-
+      ${{ vars.RUNNER_SELFHOSTED == 'dash-x64-build'
+      && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.type != 'Bot' && github.event.sender.type != 'Bot'))
+      && 'lklimek-tenderdash' || '' }}
     strategy:
       fail-fast: false
       matrix:

@@ -40,6 +40,11 @@ jobs:
       && github.event.sender.type != 'Bot'))
       && '"dash-x64-build"'
       || '"ubuntu-26.04"') }}
+    container: >-
+      ${{ vars.RUNNER_SELFHOSTED == 'dash-x64-build'
+      && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.type != 'Bot' && github.event.sender.type != 'Bot'))
+      && 'lklimek-tenderdash' || '' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -68,6 +73,7 @@ jobs:
 
       - name: "Check generated mocks"
         if: env.GIT_DIFF
+        shell: bash
         run: |
           set -euo pipefail
 
@@ -100,6 +106,11 @@ jobs:
       && github.event.sender.type != 'Bot'))
       && '"dash-x64-build"'
       || '"ubuntu-26.04"') }}
+    container: >-
+      ${{ vars.RUNNER_SELFHOSTED == 'dash-x64-build'
+      && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.type != 'Bot' && github.event.sender.type != 'Bot'))
+      && 'lklimek-tenderdash' || '' }}
     steps:
       - uses: actions/checkout@v7
 
@@ -130,6 +141,7 @@ jobs:
 
       - name: "Check protobuf generated code"
         if: env.GIT_DIFF
+        shell: bash
         run: |
           set -euo pipefail
 
