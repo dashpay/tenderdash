@@ -361,14 +361,17 @@ bootstrap-peers = "{{ .P2P.BootstrapPeers }}"
 # Comma separated list of nodes to keep persistent connections to
 persistent-peers = "{{ .P2P.PersistentPeers }}"
 
-# Comma separated list of archive nodes, in the format of persistent-peers,
-# that block sync asks for witness sidecars older than its other peers keep.
-# An archive node keeps every sidecar from the chain's initial height. The
-# listed peers are persistent peers, each with a reserved connection slot.
+# Comma-separated archive nodes in the format of persistent-peers.
+# Block sync tries ordinary peers first. If none holds a required witness
+# sidecar, it can dial one archive node within the normal connection limits.
+# It releases that connection when the gap closes or block sync ends.
+# Nodes also listed in bootstrap-peers or persistent-peers keep those roles.
+# Block sync dials only the remaining archive nodes on demand.
 witness-archive-peers = "{{ .P2P.WitnessArchivePeers }}"
 
-# If true, only peers from persistent-peers and bootstrap-peers are allowed
-# to connect (inbound and outbound).
+# Allow only persistent-peers, bootstrap-peers and witness-archive-peers
+# to connect (inbound and outbound). Startup requires at least one entry
+# in persistent-peers or bootstrap-peers for peer discovery.
 allowlist-only = {{ .P2P.AllowlistOnly }}
 
 # UPNP port forwarding
@@ -700,8 +703,8 @@ namespace = "{{ .Instrumentation.Namespace }}"
 
 # Optional height and 32-byte header hash (hex) of a trusted block.
 # Block sync omits the witnesses of the blocks up to and including this height.
-# The node stops, and has to be wiped and resynced, if the block committed at
-# this height has another header hash.
+# The node stops if the block committed at this height, or already held, has
+# another header hash; the error tells what to do.
 # Leave both fields unset (the default) to validate every witness.
 # Releases ship no anchor. Until the anchor block is applied, block sync does not
 # hand over to consensus. Working name: the section and keys may change before

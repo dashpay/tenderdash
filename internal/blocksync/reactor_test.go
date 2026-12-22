@@ -227,7 +227,9 @@ func (rts *reactorTestSuite) addNode(
 	for blockHeight := int64(1); blockHeight <= maxBlockHeight; blockHeight++ {
 		block, blockID, partSet, seenCommit := makeNextBlockWithBytes(ctx, t, state, privVal, blockHeight, commit,
 			rts.blockBytes)
-		state, err = reactor.blockExec.ApplyBlock(ctx, state, blockID, block, seenCommit, types.VerifiedCommit{})
+		state, err = reactor.blockExec.ApplyBlockWithWitnesses(
+			ctx, state, blockID, block, sm.BlockWitnesses{}, seenCommit, types.VerifiedCommit{},
+		)
 		require.NoError(t, err)
 		reactor.store.SaveBlock(block, partSet, seenCommit)
 		commit = seenCommit

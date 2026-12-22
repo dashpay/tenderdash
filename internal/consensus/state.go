@@ -1147,14 +1147,6 @@ func (cs *State) handleLivenessMessage(
 // State functions
 // Used internally by handleTimeout and handleMsg to make state transitions
 
-// CreateProposalBlock safely creates a proposal block.
-// Only used in tests.
-func (cs *State) CreateProposalBlock(ctx context.Context) (*types.Block, error) {
-	stateData := cs.GetStateData()
-	block, _, err := cs.blockExecutor.create(ctx, &stateData.RoundState, stateData.Round)
-	return block, err
-}
-
 // PublishCommitEvent ...
 func (cs *State) PublishCommitEvent(commit *types.Commit) error {
 	cs.logger.Trace("publish commit event", "commit", commit)

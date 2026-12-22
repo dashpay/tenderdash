@@ -2,7 +2,6 @@ package types
 
 import (
 	"bytes"
-	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
 	"math"
@@ -16,13 +15,6 @@ import (
 	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 )
 
-// envelopeTx builds a version-1 witness envelope committing to witness.
-func envelopeTx(witness []byte, body string) Tx {
-	h := sha256.Sum256(witness)
-	tx := append([]byte{EnvelopeMarker, EnvelopeVersion1}, h[:]...)
-	return append(tx, body...)
-}
-
 func segwitParams(maxWitnessBytes int64) ConsensusParams {
 	params := *DefaultConsensusParams()
 	params.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
@@ -30,10 +22,23 @@ func segwitParams(maxWitnessBytes int64) ConsensusParams {
 	return params
 }
 
+func TestNewWitnessEnvelope(t *testing.T) {
+	witness := []byte("abc")
+	const prefix = "ff01ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	tx := NewWitnessEnvelope(witness, []byte{0, 0xff})
+	require.Equal(t, prefix+"00ff", hex.EncodeToString(tx))
+	require.NoError(t, ValidateWitnessPair(tx, witness))
+	require.Equal(t, prefix, hex.EncodeToString(NewWitnessEnvelope(witness, nil)))
+
+	empty := NewWitnessEnvelope(nil, nil)
+	require.Equal(t, "ff01e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", hex.EncodeToString(empty))
+	require.ErrorIs(t, ValidateWitnessPair(empty, nil), ErrMalformedWitnessPair)
+}
+
 func TestValidateWitnessPair(t *testing.T) {
 	witness := []byte("signature")
-	envelope := envelopeTx(witness, "body")
-	shortEnvelope := envelopeTx(witness, "")[:EnvelopeMinBytes-1]
+	envelope := NewWitnessEnvelope(witness, []byte("body"))
+	shortEnvelope := NewWitnessEnvelope(witness, nil)[:EnvelopeMinBytes-1]
 	unknownVersion := append(Tx{}, envelope...)
 	unknownVersion[1] = 0x02
 
@@ -46,7 +51,7 @@ func TestValidateWitnessPair(t *testing.T) {
 		{"plain tx without witness", Tx("plain"), nil, true},
 		{"empty tx without witness", Tx{}, nil, true},
 		{"envelope with matching witness", envelope, witness, true},
-		{"envelope of 34 bytes with matching witness", envelopeTx(witness, ""), witness, true},
+		{"envelope of 34 bytes with matching witness", NewWitnessEnvelope(witness, nil), witness, true},
 		{"plain tx with witness", Tx("plain"), witness, false},
 		{"empty tx with witness", Tx{}, witness, false},
 		{"envelope with empty witness", envelope, nil, false},
@@ -139,14 +144,63 @@ func TestDecodeWitnessDataBoundsEntries(t *testing.T) {
 	require.Len(t, decoded, 3)
 }
 
+func TestValidateWitnesses(t *testing.T) {
+	witness := bytes.Repeat([]byte{1}, 128)
+	envelope := NewWitnessEnvelope(witness, nil)
+	plain := Tx("plain")
+	txs := Txs{plain, envelope}
+	wd := WitnessData{nil, witness}
+	size := int64(len(wd.Encode()))
+	legacy := segwitParams(0)
+	legacy.Version.ConsensusVersion = 2
+
+	for _, tc := range []struct {
+		name       string
+		txs        Txs
+		witnesses  WitnessData
+		params     ConsensusParams
+		hasWitness bool
+		wantErr    error
+	}{
+		{"empty block", nil, nil, segwitParams(0), false, nil},
+		{"legacy marker", Txs{envelope}, WitnessData{nil}, legacy, false, nil},
+		{"legacy witness", txs, wd, legacy, false, ErrWitnessesForbidden},
+		{"no sidecar", Txs{plain}, WitnessData{nil}, segwitParams(0), false, nil},
+		{"missing witness", Txs{envelope}, WitnessData{nil}, segwitParams(0), false, ErrMalformedWitnessPair},
+		{"forbidden", txs, wd, segwitParams(0), false, ErrWitnessesForbidden},
+		{"negative budget", txs, wd, segwitParams(-1), false, ErrWitnessesForbidden},
+		{"bad pair before budget", Txs{plain}, WitnessData{witness}, segwitParams(0), false, ErrMalformedWitnessPair},
+		{"exact fit", txs, wd, segwitParams(size), true, nil},
+		{"one byte over", txs, wd, segwitParams(size - 1), false, ErrSidecarTooLarge{Max: size - 1, Actual: size}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hasWitness, err := ValidateWitnesses(tc.txs, tc.witnesses, tc.params)
+			require.ErrorIs(t, err, tc.wantErr)
+			require.Equal(t, tc.hasWitness, hasWitness)
+		})
+	}
+	for _, misaligned := range []WitnessData{{witness}, {nil, witness, nil}} {
+		_, err := ValidateWitnesses(txs, misaligned, segwitParams(size))
+		require.ErrorContains(t, err, "witnesses for 2 transactions")
+	}
+}
+
 func TestValidateWitnessData(t *testing.T) {
 	w1, w2 := []byte("witness-1"), []byte("witness-2")
-	txs := Txs{Tx("plain"), envelopeTx(w1, "a"), envelopeTx(w2, "b")}
+	txs := Txs{Tx("plain"), NewWitnessEnvelope(w1, []byte("a")), NewWitnessEnvelope(w2, []byte("b"))}
 	valid := WitnessData{{}, w1, w2}.Encode()
 
 	decoded, err := ValidateWitnessData(txs, valid, int64(len(valid)))
 	require.NoError(t, err)
 	require.Equal(t, WitnessData{{}, w1, w2}, decoded)
+
+	_, err = ValidateWitnessData(txs, WitnessData{{}, w2, w1}.Encode(), 1000)
+	require.ErrorIs(t, err, ErrMalformedWitnessPair)
+	_, err = ValidateWitnessData(txs, []byte{0xff}, 0)
+	require.ErrorIs(t, err, ErrInvalidSidecar)
+	require.NotErrorIs(t, err, ErrNonCanonicalWitnessData)
+	_, err = ValidateWitnessData(txs, []byte{0xff}, 1)
+	require.ErrorIs(t, err, ErrNonCanonicalWitnessData)
 
 	testCases := []struct {
 		name            string
@@ -288,7 +342,7 @@ func TestValidateWitnessPartLength(t *testing.T) {
 func TestBlockValidateWitnessCommitment(t *testing.T) {
 	const maxWitnessBytes = 3*int64(BlockPartSizeBytes) - 1 // up to 3 parts
 	witness := []byte("witness")
-	envelope := envelopeTx(witness, "body")
+	envelope := NewWitnessEnvelope(witness, []byte("body"))
 	hash := bytes.Repeat([]byte{0xab}, 32)
 	psh := func(total uint32, hash []byte) *PartSetHeader { return &PartSetHeader{Total: total, Hash: hash} }
 
@@ -362,7 +416,7 @@ func TestBlockWitnessPartSetHeaderEncoding(t *testing.T) {
 }
 
 // BlockFromProto keeps the witness part set header, a zero one included, so
-// stored blocks round-trip. ReceivedBlockFromProto skips it to reproduce the
+// stored blocks round-trip. UnmarshalLegacy skips the field to reproduce the
 // legacy block encoding and hash.
 func TestBlockWitnessPartSetHeaderDecoding(t *testing.T) {
 	legacyPB, err := legacyVectorBlock().ToProto()
@@ -386,7 +440,9 @@ func TestBlockWitnessPartSetHeaderDecoding(t *testing.T) {
 		require.Equal(t, header.Total, full.WitnessPartSetHeader.Total)
 		require.Equal(t, []byte(header.Hash), []byte(full.WitnessPartSetHeader.Hash))
 
-		received, err := ReceivedBlockFromProto(&decodedPB)
+		var legacy tmproto.Block
+		require.NoError(t, legacy.UnmarshalLegacy(bz))
+		received, err := BlockFromProto(&legacy)
 		require.NoError(t, err)
 		require.Nil(t, received.WitnessPartSetHeader)
 		reencoded, err := received.ToProto()
@@ -395,12 +451,7 @@ func TestBlockWitnessPartSetHeaderDecoding(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, legacyBz, reencodedBz)
 		require.Equal(t, legacyVectorBlock().Hash(), received.Hash())
-		// The decoded proto is left as it was.
-		require.NotNil(t, decodedPB.WitnessPartSetHeader)
 	}
-
-	_, err = ReceivedBlockFromProto(nil)
-	require.Error(t, err)
 }
 
 func TestMaxWitnessPartSetHeaderBytes(t *testing.T) {

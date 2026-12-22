@@ -272,7 +272,7 @@ func createPeerManager(
 	}
 
 	peers := []p2p.NodeAddress{}
-	for _, p := range persistentPeerAddresses(cfg.P2P) {
+	for _, p := range tmstrings.SplitAndTrimEmpty(cfg.P2P.PersistentPeers, ",", " ") {
 		address, err := p2p.ParseNodeAddress(p)
 		if err != nil {
 			return nil, func() error { return nil }, fmt.Errorf("invalid peer address %q: %w", p, err)
@@ -290,6 +290,16 @@ func createPeerManager(
 			return nil, func() error { return nil }, fmt.Errorf("invalid peer address %q: %w", p, err)
 		}
 		peers = append(peers, address)
+	}
+
+	for _, p := range tmstrings.SplitAndTrimEmpty(cfg.P2P.WitnessArchivePeers, ",", " ") {
+		address, err := p2p.ParseNodeAddress(p)
+		if err != nil {
+			return nil, func() error { return nil }, fmt.Errorf("invalid witness archive peer address %q: %w", p, err)
+		}
+		if !slices.ContainsFunc(peers, func(a p2p.NodeAddress) bool { return a.NodeID == address.NodeID }) {
+			options.OnDemandPeers = append(options.OnDemandPeers, address)
+		}
 	}
 
 	peerDB, err := dbProvider(&config.DBContext{ID: "peerstore", Config: cfg})
@@ -313,13 +323,6 @@ func createPeerManager(
 	}
 
 	return peerManager, closer, nil
-}
-
-// persistentPeerAddresses returns the addresses of persistent-peers and
-// witness-archive-peers: archive peers are persistent peers.
-func persistentPeerAddresses(cfg *config.P2PConfig) []string {
-	return append(tmstrings.SplitAndTrimEmpty(cfg.PersistentPeers, ",", " "),
-		tmstrings.SplitAndTrimEmpty(cfg.WitnessArchivePeers, ",", " ")...)
 }
 
 // witnessArchivePeerIDs returns the node IDs listed in witness-archive-peers.

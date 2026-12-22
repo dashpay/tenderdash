@@ -357,7 +357,7 @@ func (suite *GossiperSuiteTest) TestGossipProposalWithoutPrevotes() {
 	suite.dataCh.AssertNumberOfCalls(suite.T(), "Send", 1)
 }
 
-func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchup() {
+func (suite *GossiperSuiteTest) TestGossipPartsForCatchup() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -439,12 +439,12 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchup() {
 	}
 }
 
-// TestGossipBlockPartsForCatchupResends verifies the two halves of the catch-up
+// TestGossipPartsForCatchupResends verifies the two halves of the catch-up
 // contract for a single-part block: the part is never optimistically recorded as
 // delivered (a lagging peer may silently drop it, and marking would wedge the
 // peer with an incomplete block), and it is replayed once the retry interval has
 // elapsed rather than on every gossip tick.
-func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupResends() {
+func (suite *GossiperSuiteTest) TestGossipPartsForCatchupResends() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -496,12 +496,12 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupResends() {
 		"catch-up must not optimistically mark the peer as having the part")
 }
 
-// TestGossipBlockPartsForCatchupResendsMultiPart verifies that catch-up
+// TestGossipPartsForCatchupResendsMultiPart verifies that catch-up
 // block-part gossip iterates across ALL missing indices in a multi-part block,
 // not just a single index, while spending at most one part-set pass per retry
 // interval. The peer's ProposalBlockParts bit-array must never be optimistically
 // marked.
-func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupResendsMultiPart() {
+func (suite *GossiperSuiteTest) TestGossipPartsForCatchupResendsMultiPart() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -576,15 +576,15 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupResendsMultiPart()
 	}
 }
 
-// TestGossipBlockPartsForCatchupBudgetIsNeverRaisedMidPass pins a pass's
+// TestGossipPartsForCatchupBudgetIsNeverRaisedMidPass pins a pass's
 // budget as an upper bound fixed at open: it may be clamped down when the
 // peer's reported missing count drops (see
-// TestGossipBlockPartsForCatchupBudgetShrinksWithReportedMissing) but never
+// TestGossipPartsForCatchupBudgetShrinksWithReportedMissing) but never
 // raised back up once clamped. The peer supplies the bit-array the missing
 // count is derived from and may replace it between ticks, so if raising the
 // count mid-pass were honored, a peer could both recover budget the clamp had
 // taken away and step over the deadline the clamp-triggered exhaustion armed.
-func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupBudgetIsNeverRaisedMidPass() {
+func (suite *GossiperSuiteTest) TestGossipPartsForCatchupBudgetIsNeverRaisedMidPass() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -659,12 +659,12 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupBudgetIsNeverRaise
 	suite.Require().Equal(4, sends, "the next pass opens fresh, unrelated to the one the clamp cut short")
 }
 
-// TestGossipBlockPartsForCatchupBudgetsMissingParts pins the catch-up pass to
+// TestGossipPartsForCatchupBudgetsMissingParts pins the catch-up pass to
 // the number of parts the peer is actually missing rather than the size of its
 // bit-array. The peer supplies that bit-array over the wire and only its length
 // is validated, so budgeting on the length would let a peer reporting a single
 // missing part draw one resend of it per bit in the array.
-func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupBudgetsMissingParts() {
+func (suite *GossiperSuiteTest) TestGossipPartsForCatchupBudgetsMissingParts() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -712,7 +712,7 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupBudgetsMissingPart
 	suite.Require().Equal(2, sends, "the missing part is retried once the interval elapses")
 }
 
-// TestGossipBlockPartsForCatchupRetryIntervalArmsWhenPassEnds verifies the
+// TestGossipPartsForCatchupRetryIntervalArmsWhenPassEnds verifies the
 // pass's retry deadline is measured from its last send, not from when it
 // opened. A pass with enough missing parts to span more gossip ticks than
 // catchupResendInterval allows takes longer than the interval to exhaust; a
@@ -720,7 +720,7 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupBudgetsMissingPart
 // would otherwise reopen a fresh pass immediately - leaving no quiet gap
 // between passes, which is exactly the flooding behavior this throttle
 // exists to stop.
-func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupRetryIntervalArmsWhenPassEnds() {
+func (suite *GossiperSuiteTest) TestGossipPartsForCatchupRetryIntervalArmsWhenPassEnds() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -797,7 +797,7 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupRetryIntervalArmsW
 	suite.Require().Equal(7, sends, "a fresh pass opens once the full interval has elapsed")
 }
 
-// TestGossipBlockPartsForCatchupRetryIntervalArmsAfterSendReturns is a
+// TestGossipPartsForCatchupRetryIntervalArmsAfterSendReturns is a
 // regression test for a defect where the pass's retry deadline was armed from
 // a timestamp taken before the send, so a send that blocked for part of the
 // interval - the p2p channel applies backpressure on this very goroutine -
@@ -806,7 +806,7 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupRetryIntervalArmsW
 // deadline already elapsed on return, so the next gossip tick opened a fresh
 // pass with no gap at all: the slower the peer's channel, the weaker the
 // throttle, which is exactly backwards.
-func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupRetryIntervalArmsAfterSendReturns() {
+func (suite *GossiperSuiteTest) TestGossipPartsForCatchupRetryIntervalArmsAfterSendReturns() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -865,28 +865,10 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupRetryIntervalArmsA
 	suite.Require().Equal(2, sends, "a fresh pass opens an interval after the send returned")
 }
 
-// TestGossipBlockPartsForCatchupHeightAdvanceInterruptingPassIsThrottled is a
-// regression test for a defect where a height change interrupting a pass
-// BEFORE it exhausted its own budget left catchupRetryAt unarmed (only
-// exhaustion or a failed send armed it). A peer that advances its reported
-// height every tick -- legitimate and monotonic, no protocol violation -- then
-// forced a fresh full-budget pass on every single tick, forever, whenever the
-// block at each claimed height took more than one tick to exhaust (i.e. any
-// block with more than one missing part, the common case). The clock is never
-// advanced across the first block of ticks below: a working throttle must
-// still bound the send rate even though the peer supplies a "new" pass at
-// every step.
-//
-// Also pins a narrower defect the fix for the above introduced and this test
-// caught directly: naively granting a new height amnesty from the previous
-// height's deadline whenever catchupRemaining == 0 is wrong when that 0 came
-// from an INTERMEDIATE height that never got a chance to open a pass at all
-// (still serving an earlier interruption's penalty) rather than from a pass
-// that genuinely finished. Every height below except the first is exactly
-// that intermediate case, so a version of the fix that doesn't track WHY
-// catchupRetryAt is armed (see catchupRetrySticky) turns this test's 1 send
-// into a fresh send roughly every other height.
-func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupHeightAdvanceInterruptingPassIsThrottled() {
+// A height change that interrupts an open pass starts a retry interval.
+// Further height changes must respect it even when the intermediate height
+// never opened a pass and therefore has no remaining budget.
+func (suite *GossiperSuiteTest) TestGossipPartsForCatchupHeightAdvanceInterruptingPassIsThrottled() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -939,20 +921,9 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupHeightAdvanceInter
 	suite.Require().Equal(2, sends, "a fresh pass opens once the interval has elapsed since the interrupted pass")
 }
 
-// TestGossipBlockPartsForCatchupCleanHeightAdvanceIsNotThrottled is a
-// regression test for a defect where a pass that closed CLEANLY (its own
-// budget exhausted, catchupRemaining == 0) at the old height left
-// catchupRetryAt armed against that old height, and a peer that then
-// genuinely advanced past it inherited that leftover deadline: the new
-// height's first pass would wait out up to catchupResendInterval for no
-// reason, even though the peer isn't replaying anything and holds no
-// interrupted budget. Catch-up is the only path offered to a peer at a
-// different height than ours, so this taxes every honestly-advancing lagging
-// peer, once per height. Contrast with
-// TestGossipBlockPartsForCatchupHeightAdvanceInterruptingPassIsThrottled,
-// which pins that an height change interrupting an UNEXHAUSTED pass must
-// still throttle - that case is intentionally unchanged here.
-func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupCleanHeightAdvanceIsNotThrottled() {
+// Once the peer exhausts a pass, it can start a fresh pass at the next
+// height without waiting for the old height's retry deadline.
+func (suite *GossiperSuiteTest) TestGossipPartsForCatchupCleanHeightAdvanceIsNotThrottled() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -1005,11 +976,11 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupCleanHeightAdvance
 		"a cleanly-closed pass at the old height must not throttle the new height's first pass")
 }
 
-// TestGossipBlockPartsForCatchupBudgetShrinksWithReportedMissing verifies the
+// TestGossipPartsForCatchupBudgetShrinksWithReportedMissing verifies the
 // pass's remaining budget is clamped down when the peer's bit-array later
 // reports fewer parts missing than when the pass opened. Successful catch-up
 // sends never mark parts delivered locally (see
-// TestGossipBlockPartsForCatchupResends), so the peer fully controls what
+// TestGossipPartsForCatchupResends), so the peer fully controls what
 // ProposalBlockParts.Not().CountTrueBits() reports on every tick -
 // NewValidBlockMessage.ValidateBasic checks only the array's length and
 // ApplyNewValidBlockMessage installs it wholesale. A peer that opens a pass
@@ -1017,7 +988,7 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupCleanHeightAdvance
 // unset bit must not keep the larger original budget: every remaining
 // attempt would draw that same single index, funding repeated duplicate
 // sends of it.
-func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupBudgetShrinksWithReportedMissing() {
+func (suite *GossiperSuiteTest) TestGossipPartsForCatchupBudgetShrinksWithReportedMissing() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -1082,18 +1053,9 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupBudgetShrinksWithR
 	suite.Require().Equal(4, sends)
 }
 
-// TestGossipBlockPartsForCatchupCompleteReportMidPassClosesIt verifies that a
-// peer reporting a complete part set while a pass is still open (budget not
-// yet exhausted) closes the pass and arms the retry deadline, rather than
-// leaving it open indefinitely. This is not about exceeding the pass's
-// budget - catchupRemaining only ever counts down, so total sends per pass
-// are the same either way. It's about what an indefinitely-open pass costs:
-// the bit-array scan above runs on every tick instead of being skipped by
-// backoff (see TestGossipBlockPartsForCatchupRetryIntervalArmsWhenPassEnds'
-// sibling optimization), and the next report of missing parts resumes
-// sending on the very same tick instead of after a fresh
-// catchupResendInterval, which this test pins.
-func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupCompleteReportMidPassClosesIt() {
+// A complete report closes the pass. If the peer reports missing parts
+// again, it must wait a full retry interval before another send.
+func (suite *GossiperSuiteTest) TestGossipPartsForCatchupCompleteReportMidPassClosesIt() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -1155,14 +1117,14 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupCompleteReportMidP
 	suite.Require().Equal(2, sends, "a fresh pass opens once the retry interval has elapsed")
 }
 
-// TestGossipBlockPartsForCatchupMismatchedHeaderEndsPass covers a pass that can
+// TestGossipPartsForCatchupMismatchedHeaderEndsPass covers a pass that can
 // never produce a send. The peer supplies both the part-set header and the size
 // of the missing bit-array, and only their encoding is validated, so a pass
 // opened on a maximum-size array with a header matching no stored block would
 // otherwise charge a block-store read and an error log to every gossip tick for
 // the whole budget - and, its deadline having been armed when the pass opened,
 // reopen immediately afterwards.
-func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupMismatchedHeaderEndsPass() {
+func (suite *GossiperSuiteTest) TestGossipPartsForCatchupMismatchedHeaderEndsPass() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -1199,15 +1161,9 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupMismatchedHeaderEn
 	suite.Require().Equal(2, metaReads, "each elapsed interval allows exactly one further attempt")
 }
 
-// TestGossipBlockPartsForCatchupSendFailureEndsPass is a regression test for a
-// defect where syncProposalBlockPart unconditionally returned nil regardless of
-// the underlying send's real result, so sendCatchupBlockPart always reported
-// success: a send that never reached the peer was indistinguishable from one
-// that did, and the pass kept spending its budget one failed attempt per tick
-// instead of ending on the first one -- exactly the spin endCatchupPass exists
-// to prevent. Uses a multi-part block so the budget itself (rather than
-// endCatchupPass) is never the thing limiting attempts.
-func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupSendFailureEndsPass() {
+// A failed send must end the pass immediately. A multi-part block leaves
+// enough budget to retry on the next tick if the failure goes unnoticed.
+func (suite *GossiperSuiteTest) TestGossipPartsForCatchupSendFailureEndsPass() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -1245,21 +1201,9 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupSendFailureEndsPas
 	suite.Require().Equal(2, partReads, "each elapsed interval allows exactly one further attempt")
 }
 
-// TestGossipBlockPartsForCatchupPanicEndsPass is a regression test for a
-// defect where a panic out of sendCatchupBlockPart's block-store reads left
-// the pass open. LoadBlockMeta and LoadBlockPart panic deliberately on a
-// decode or read failure (see internal/store/store.go), and
-// peerGossipWorker.runGossipHandler recovers that per gossip tick and keeps
-// ticking - GossipBlockPartsForCatchup's own endCatchupPass call used to run
-// only on a normal false return, which a panic's unwind skips entirely,
-// leaving the remaining budget spendable. A peer that can trigger the panic
-// (any store corruption or read failure at a height it names) would then get
-// a fresh attempt - and a fresh panic, and a fresh full-stack log - on every
-// tick for the rest of the pass instead of ending on the first one, same as
-// TestGossipBlockPartsForCatchupSendFailureEndsPass covers for a normal
-// failure. The test recovers the panic itself, standing in for
-// runGossipHandler; that recovery is not itself under test here.
-func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupPanicEndsPass() {
+// A block store panic must end the pass just like a failed send. The test
+// recovers in place of runGossipHandler so it can check the next tick.
+func (suite *GossiperSuiteTest) TestGossipPartsForCatchupPanicEndsPass() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -1302,13 +1246,13 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupPanicEndsPass() {
 	suite.Require().Equal(2, metaReads, "each elapsed interval allows exactly one further attempt")
 }
 
-// TestGossipBlockPartsForCatchupMalformedHeaderDoesNotFundSends pins the budget
+// TestGossipPartsForCatchupMalformedHeaderDoesNotFundSends pins the budget
 // to a pass that got as far as sending. A pass is deliberately not re-derived
 // from the peer's bit-array once open, so a budget opened against an unusable
 // header would otherwise stay spendable when the peer replaces its state, at the
 // same height, with the stored block's real header and a single missing part:
 // the whole inflated budget then lands as duplicate sends of that one part.
-func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupMalformedHeaderDoesNotFundSends() {
+func (suite *GossiperSuiteTest) TestGossipPartsForCatchupMalformedHeaderDoesNotFundSends() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 
@@ -1363,9 +1307,9 @@ func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupMalformedHeaderDoe
 	suite.Require().Equal(1, sends, "the fresh pass is worth the single part the peer now reports missing")
 }
 
-// TestGossipBlockPartsForCatchupPeerHasEveryPart covers the peer reporting a
+// TestGossipPartsForCatchupPeerHasEveryPart covers the peer reporting a
 // complete part set: there is nothing to send, and no pass may be opened.
-func (suite *GossiperSuiteTest) TestGossipBlockPartsForCatchupPeerHasEveryPart() {
+func (suite *GossiperSuiteTest) TestGossipPartsForCatchupPeerHasEveryPart() {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 

@@ -423,35 +423,36 @@ func TestReportHeldHandover(t *testing.T) {
 	}
 }
 
-// A node that starts at or above the anchor compares it with the block it holds
-// and keeps running, whatever the result.
-func TestStartAtOrAboveTheAnchorReportsAMismatch(t *testing.T) {
+// A node that starts at or above the anchor compares it with the block it holds,
+// and stops on every start with an anchor that names another one.
+func TestStartAtOrAboveTheAnchorPanicsOnAMismatch(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	r := newAnchoredRange(ctx, t, 2)
 	for _, wb := range r.blocks {
 		require.NoError(t, r.applier.ApplyBytes(ctx, wb.served, wb.commit, wb.sidecar))
 	}
+	start := func(anchor TrustAnchor) (panicked any) {
+		pool, _ := r.syncTo(t, 2, WithTrustAnchor(anchor), WithWorkerPool(workerpool.New(1)))
+		require.False(t, pool.anchor.covers(3))
+		defer func() { panicked = recover() }()
+		require.NoError(t, pool.Start(ctx))
+		pool.Stop()
+		pool.Wait()
+		return nil
+	}
 	for height := int64(1); height <= 2; height++ {
-		for _, mismatch := range []bool{false, true} {
-			anchor := r.anchor(height)
-			if mismatch {
-				anchor = r.wrongAnchor(height)
-			}
-			var logs bytes.Buffer
-			logger, err := log.NewLogger(log.LogLevelError, &logs)
-			require.NoError(t, err)
-			pool, _ := r.syncTo(t, 2, WithLogger(logger), WithTrustAnchor(anchor), WithWorkerPool(workerpool.New(1)))
-
-			require.NoError(t, pool.Start(ctx))
-			pool.Stop()
-			pool.Wait()
-
-			require.Equal(t, mismatch,
-				strings.Contains(logs.String(), "witness trust anchor differs from the block this node holds"),
-				"height %d", height)
-			require.False(t, pool.anchor.covers(3))
+		wrong := r.wrongAnchor(height)
+		for run := range 2 {
+			message := fmt.Sprint(start(wrong))
+			require.Contains(t, message, fmt.Sprintf("witness trust anchor mismatch at height %d", height), "run %d", run)
+			require.Contains(t, message, fmt.Sprintf("configured hash %X", wrong.Hash))
+			require.Contains(t, message, fmt.Sprintf("held hash %X", []byte(r.blocks[height-1].block.Header.Hash())))
+			require.Regexp(t, "check the height and hash .* against a trusted source.* correct or remove the anchor", message)
+			require.NotContains(t, message, "wipe")
+			r.restart(t)
 		}
+		require.Nil(t, start(r.anchor(height)), "the node starts again once the anchor is corrected")
 	}
 }
 
@@ -500,7 +501,7 @@ func TestHeldAnchorMismatch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			err := heldAnchorMismatch(tc.state, tc.store, tc.anchor)
 			if tc.mismatch {
-				require.ErrorContains(t, err, "witness trust anchor at height")
+				require.ErrorContains(t, err, "witness trust anchor mismatch at height")
 			} else {
 				require.NoError(t, err)
 			}

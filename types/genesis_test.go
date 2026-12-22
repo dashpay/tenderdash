@@ -5,7 +5,10 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -310,8 +313,8 @@ func TestBasicGenesisDoc(t *testing.T) {
 
 // A genesis whose only timeout entries are consensus parameters that no longer
 // exist must load on the default timeouts instead of being rejected for the
-// timeouts it does not set. The removed keys are dropped during decoding, which
-// leaves the timeout block empty and lets ConsensusParams.Complete fill it in.
+// timeouts it does not set. The removed keys are dropped during decoding, so
+// every timeout keeps the default it was decoded onto.
 func TestGenesisDocFromJSON_OnlyRemovedTimeoutKeys(t *testing.T) {
 	genDocBytes := []byte(`{
 		"chain_id": "test-chain-removed-timeouts",
@@ -586,10 +589,11 @@ func TestGenesisDocWitnessLimitsRequiredFromVersion3(t *testing.T) {
 // A complete genesis at consensus version 3 loads with an explicit
 // validator.threshold (0 quorum default or positive override), commits its
 // params by the full hash, and InitChain carries every group, duration and the
-// threshold. A synchrony group left out is filled with defaults when the
-// genesis loads; omitting validator.threshold is rejected, and a full v3
-// InitChain snapshot without an explicit threshold is rejected by
-// ValidateActivation.
+// threshold. A synchrony group left out or stated empty is filled with
+// defaults when the genesis loads, a stated message_delay alone keeps the
+// default precision, and a stated zero precision fails validation; omitting
+// validator.threshold is rejected, and a full v3 InitChain snapshot without an
+// explicit threshold is rejected by ValidateActivation.
 func TestGenesisDocCompleteVersion3(t *testing.T) {
 	genesis := func(synchrony, threshold string) []byte {
 		return []byte(`{
@@ -605,17 +609,24 @@ func TestGenesisDocCompleteVersion3(t *testing.T) {
 			}
 		}`)
 	}
+	stated := SynchronyParams{Precision: 1, MessageDelay: 10}
+	delayOnly := SynchronyParams{Precision: DefaultSynchronyParams().Precision, MessageDelay: 3 * time.Second}
 	for _, tc := range []struct {
 		name          string
 		synchrony     string
 		threshold     string
 		wantThreshold uint64
+		wantSynchrony SynchronyParams
 		wantErr       string
 	}{
-		{"every group, zero threshold", `"synchrony": {"precision": "1", "message_delay": "10"},`, `, "threshold": 0`, 0, ""},
-		{"every group, positive threshold", `"synchrony": {"precision": "1", "message_delay": "10"},`, `, "threshold": 7`, 7, ""},
-		{"synchrony left out, zero threshold", "", `, "threshold": 0`, 0, ""},
-		{"every group, omitted threshold", `"synchrony": {"precision": "1", "message_delay": "10"},`, "", 0, "validator.threshold"},
+		{"every group, zero threshold", `"synchrony": {"precision": "1", "message_delay": "10"},`, `, "threshold": 0`, 0, stated, ""},
+		{"every group, positive threshold", `"synchrony": {"precision": "1", "message_delay": "10"},`, `, "threshold": 7`, 7, stated, ""},
+		{"synchrony left out, zero threshold", "", `, "threshold": 0`, 0, DefaultSynchronyParams(), ""},
+		{"synchrony stated empty, zero threshold", `"synchrony": {},`, `, "threshold": 0`, 0, DefaultSynchronyParams(), ""},
+		{"synchrony message_delay only", `"synchrony": {"message_delay": "3000000000"},`, `, "threshold": 0`, 0, delayOnly, ""},
+		{"synchrony stated zero precision", `"synchrony": {"precision": "0", "message_delay": "10"},`, `, "threshold": 0`, 0,
+			SynchronyParams{}, "synchrony.Precision must be greater than 0"},
+		{"every group, omitted threshold", `"synchrony": {"precision": "1", "message_delay": "10"},`, "", 0, SynchronyParams{}, "validator.threshold"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			genDoc, err := GenesisDocFromJSON(genesis(tc.synchrony, tc.threshold))
@@ -628,6 +639,7 @@ func TestGenesisDocCompleteVersion3(t *testing.T) {
 			require.EqualValues(t, 3, params.Version.ConsensusVersion)
 			require.NotNil(t, params.Validator.VotingPowerThreshold)
 			assert.Equal(t, tc.wantThreshold, *params.Validator.VotingPowerThreshold)
+			assert.Equal(t, tc.wantSynchrony, params.Synchrony)
 
 			hash, err := params.Hash()
 			require.NoError(t, err)
@@ -642,6 +654,215 @@ func TestGenesisDocCompleteVersion3(t *testing.T) {
 			request.Validator.XVotingPowerThreshold = nil
 			assert.ErrorContains(t, ConsensusParams{}.ValidateActivation(&request),
 				"missing: validator.voting_power_threshold")
+		})
+	}
+}
+
+// genesisWithParams returns a genesis whose consensus_params holds the given
+// members, each a raw JSON value keyed by its group name. A value may continue
+// with further `, "key": value` members to repeat a group.
+func genesisWithParams(groups map[string]string) []byte {
+	members := make([]string, 0, len(groups))
+	for _, name := range slices.Sorted(maps.Keys(groups)) {
+		members = append(members, fmt.Sprintf("%q: %s", name, groups[name]))
+	}
+	return []byte(`{"chain_id": "test-chain-group-presence", "validator_quorum_type": 100,
+		"consensus_params": {` + strings.Join(members, ", ") + `}}`)
+}
+
+// Genesis decoding applies the rule of presence of the consensus parameter
+// commitment DIP: an omitted or null group takes its default, and a stated
+// group replaces it, so a block, evidence, ABCI or validator member it omits
+// is zero. Only the synchrony and timeout durations and the voting power
+// threshold keep their default when omitted; a stated zero is validated and
+// the error names the field. Repeated and differently cased groups merge as
+// encoding/json merges them, and a later null group is a no-op.
+func TestGenesisDocGroupPresence(t *testing.T) {
+	threshold := func(v uint64) *uint64 { return &v }
+	for _, tc := range []struct {
+		name   string
+		groups map[string]string
+		// want adjusts the defaults to the expected decoded parameters.
+		want func(cp *ConsensusParams)
+		err  string
+	}{
+		{name: "every group omitted"},
+		{name: "every group null", groups: map[string]string{"block": "null", "evidence": "null",
+			"validator": "null", "version": "null", "synchrony": "null", "timeout": "null", "abci": "null"}},
+		{name: "synchrony partial", groups: map[string]string{"synchrony": `{"precision": "7"}`},
+			want: func(cp *ConsensusParams) { cp.Synchrony.Precision = 7 }},
+		{name: "timeout heartbeat only", groups: map[string]string{"timeout": `{"proposer_heartbeat": "2000000000"}`},
+			want: func(cp *ConsensusParams) { cp.Timeout.ProposerHeartbeat = 2 * time.Second }},
+		{name: "synchrony zero precision", groups: map[string]string{"synchrony": `{"precision": "0"}`},
+			err: "synchrony.Precision must be greater than 0"},
+		{name: "timeout zero propose", groups: map[string]string{"timeout": `{"propose": "0"}`},
+			err: "timeout.Propose must be greater than 0"},
+		{name: "block max_bytes only", groups: map[string]string{"block": `{"max_bytes": "22020096"}`},
+			want: func(cp *ConsensusParams) { cp.Block = BlockParams{MaxBytes: 22020096} }},
+		{name: "block empty", groups: map[string]string{"block": "{}"},
+			err: "block.MaxBytes must be greater than 0"},
+		{name: "evidence without max_bytes",
+			groups: map[string]string{"evidence": `{"max_age_num_blocks": "100", "max_age_duration": "10"}`},
+			want:   func(cp *ConsensusParams) { cp.Evidence = EvidenceParams{MaxAgeNumBlocks: 100, MaxAgeDuration: 10} }},
+		{name: "evidence without max_age_duration", groups: map[string]string{"evidence": `{"max_age_num_blocks": "100"}`},
+			err: "evidence.MaxAgeDuration must be greater than 0"},
+		{name: "validator threshold only", groups: map[string]string{"validator": `{"threshold": 0}`},
+			err: "len(Validator.PubKeyTypes) must be greater than 0"},
+		{name: "abci empty", groups: map[string]string{"abci": "{}"},
+			want: func(cp *ConsensusParams) { cp.ABCI.RecheckTx = false }},
+		{name: "abci explicit false", groups: map[string]string{"abci": `{"recheck_tx": false}`},
+			want: func(cp *ConsensusParams) { cp.ABCI.RecheckTx = false }},
+		{name: "block repeated with different case merges",
+			groups: map[string]string{"block": `{"max_gas": "5"}, "BLOCK": {"max_bytes": "22020096"}`},
+			want:   func(cp *ConsensusParams) { cp.Block = BlockParams{MaxBytes: 22020096, MaxGas: 5} }},
+		{name: "abci then null", groups: map[string]string{"abci": `{}, "ABCI": null`},
+			want: func(cp *ConsensusParams) { cp.ABCI.RecheckTx = false }},
+		{name: "validator repeated keeps threshold",
+			groups: map[string]string{"validator": `{"pub_key_types": ["ed25519", "bls12381"], "threshold": 5},
+				"Validator": {"pub_key_types": ["bls12381"]}`},
+			want: func(cp *ConsensusParams) {
+				cp.Validator = ValidatorParams{PubKeyTypes: []string{"bls12381"}, VotingPowerThreshold: threshold(5)}
+			}},
+		// A repeated key list is decoded afresh, so a null key does not keep
+		// the key type stated before it.
+		{name: "validator key list repeated with null key",
+			groups: map[string]string{"validator": `{"pub_key_types": ["bls12381"]}, "validator": {"pub_key_types": [null]}`},
+			err:    "params.Validator.PubKeyTypes[0], , is an unknown pubkey type"},
+		{name: "validator key list of wrong type", groups: map[string]string{"validator": `{"pub_key_types": "bls12381"}`},
+			err: "validator.pub_key_types"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			genDoc, err := GenesisDocFromJSON(genesisWithParams(tc.groups))
+			if tc.err != "" {
+				assert.ErrorContains(t, err, tc.err)
+				return
+			}
+			require.NoError(t, err)
+			want := DefaultConsensusParams()
+			if tc.want != nil {
+				tc.want(want)
+			}
+			assert.Equal(t, want, genDoc.ConsensusParams)
+		})
+	}
+}
+
+// A null consensus_params discards everything decoded before it, while a
+// repeated object merges into the earlier one.
+func TestGenesisDocConsensusParamsRepeated(t *testing.T) {
+	const v3 = `{
+		"version": {"consensus": "3"},
+		"timeout": {"proposer_heartbeat": "1000000000", "proposer_silence": "5000000000"},
+		"validator": {"pub_key_types": ["bls12381"], "threshold": 0},
+		"block": {"max_bytes": "22020096", "max_witness_bytes": "1048576", "witness_retention": "100"}
+	}`
+	for _, tc := range []struct {
+		name, earlier string
+		wantPrecision time.Duration
+		wantRecheckTx bool
+	}{
+		{"null resets", `{"synchrony": {"precision": "0"}, "abci": {}}, "consensus_params": null`,
+			DefaultSynchronyParams().Precision, true},
+		{"object merges", `{"synchrony": {"precision": "7"}, "abci": {}}`, 7, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			genDoc, err := GenesisDocFromJSON([]byte(`{"chain_id": "test-chain-repeated-params",
+				"validator_quorum_type": 100,
+				"consensus_params": ` + tc.earlier + `, "Consensus_Params": ` + v3 + `}`))
+			require.NoError(t, err)
+			cp := genDoc.ConsensusParams
+			assert.Equal(t, tc.wantPrecision, cp.Synchrony.Precision)
+			assert.Equal(t, tc.wantRecheckTx, cp.ABCI.RecheckTx)
+			// Evidence is omitted, so it keeps its default at version 3 too.
+			assert.Equal(t, DefaultEvidenceParams(), cp.Evidence)
+		})
+	}
+}
+
+// A genesis document encodes its consensus params as ConsensusParams does and
+// decodes them back unchanged, zero, false and nil members included.
+func TestGenesisDocConsensusParamsRoundTrip(t *testing.T) {
+	v3 := DefaultConsensusParams()
+	v3.Version.ConsensusVersion = 3
+	v3.Validator.VotingPowerThreshold = new(uint64)
+	v3.Timeout.ProposerHeartbeat, v3.Timeout.ProposerSilence = time.Second, 5*time.Second
+	v3.Block.MaxWitnessBytes, v3.Block.WitnessRetention = 1048576, 100
+	v3.ABCI.RecheckTx = false
+	v3.Evidence.MaxBytes = 0
+
+	for name, params := range map[string]*ConsensusParams{"v3": v3, "zero": {}} {
+		t.Run(name, func(t *testing.T) {
+			bz, err := json.Marshal(GenesisDoc{ChainID: "test-chain-round-trip", ConsensusParams: params})
+			require.NoError(t, err)
+
+			var encoded struct {
+				ConsensusParams json.RawMessage `json:"consensus_params"`
+			}
+			require.NoError(t, json.Unmarshal(bz, &encoded))
+			want, err := json.Marshal(params)
+			require.NoError(t, err)
+			assert.JSONEq(t, string(want), string(encoded.ConsensusParams))
+
+			var decoded GenesisDoc
+			require.NoError(t, json.Unmarshal(bz, &decoded))
+			assert.Equal(t, params, decoded.ConsensusParams)
+		})
+	}
+}
+
+// The genesis files dashmate renders for a new node must keep resolving to
+// these parameters: a node that resolves others does not agree with its network.
+// The documents are the merged defaults of dashpay/platform
+// packages/dashmate/configs/defaults, with the keys Tenderdash ignores.
+func TestGenesisDocDashmateConsensusParams(t *testing.T) {
+	const common = `
+		"block": {"max_bytes": "2097152", "max_gas": "57631392000", "time_iota_ms": "5000"},
+		"validator": {"pub_key_types": ["bls12381"]},
+		"abci": {"recheck_tx": true},`
+	const base = common + `
+		"evidence": {"max_age": "100000", "max_age_num_blocks": "100000", "max_age_duration": "172800000000000"},
+		"timeout": {"propose": "50000000000", "propose_delta": "5000000000", "vote": "10000000000", "vote_delta": "1000000000"},
+		"synchrony": {"message_delay": "70000000000", "precision": "1000000000"}`
+	const testnet = common + `
+		"evidence": {"max_age": "100000", "max_age_num_blocks": "100000", "max_age_duration": "172800000000000", "max_bytes": "512000"},
+		"timeout": {"propose": "30000000000", "propose_delta": "1000000000", "vote": "2000000000", "vote_delta": "500000000",
+			"commit": "0", "bypass_commit_timeout": false},
+		"synchrony": {"message_delay": "32000000000", "precision": "500000000"},
+		"version": {"app_version": "1", "consensus": "0"}`
+
+	// Every value is written out, so a changed default cannot move both sides.
+	wantBase := ConsensusParams{
+		Block:     BlockParams{MaxBytes: 2097152, MaxGas: 57631392000},
+		Evidence:  EvidenceParams{MaxAgeNumBlocks: 100000, MaxAgeDuration: 48 * time.Hour, MaxBytes: 0},
+		Validator: ValidatorParams{PubKeyTypes: []string{"bls12381"}},
+		Synchrony: SynchronyParams{Precision: time.Second, MessageDelay: 70 * time.Second},
+		Timeout:   TimeoutParams{Propose: 50 * time.Second, ProposeDelta: 5 * time.Second, Vote: 10 * time.Second, VoteDelta: time.Second},
+		ABCI:      ABCIParams{RecheckTx: true},
+	}
+	wantTestnet := wantBase
+	wantTestnet.Evidence.MaxBytes = 512000
+	wantTestnet.Synchrony = SynchronyParams{Precision: 500 * time.Millisecond, MessageDelay: 32 * time.Second}
+	wantTestnet.Timeout = TimeoutParams{Propose: 30 * time.Second, ProposeDelta: time.Second, Vote: 2 * time.Second, VoteDelta: 500 * time.Millisecond}
+
+	for _, tc := range []struct {
+		chainID    string
+		quorumType btcjson.LLMQType
+		params     string
+		want       ConsensusParams
+	}{
+		{"evo1", btcjson.LLMQType_100_67, base + `, "version": {"app_version": "1"}`, wantBase},
+		{"dash-testnet-51", btcjson.LLMQType_25_67, testnet, wantTestnet},
+		{"dashmate_local_1", btcjson.LLMQType_TEST_PLATFORM, base, wantBase},
+	} {
+		t.Run(tc.chainID, func(t *testing.T) {
+			genDoc, err := GenesisDocFromJSON(fmt.Appendf(nil,
+				`{"chain_id": %q, "validator_quorum_type": %d, "consensus_params": {%s}}`, tc.chainID, tc.quorumType, tc.params))
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, *genDoc.ConsensusParams)
+			// At consensus version 0 the hash covers only the block limits, which
+			// are the same on every network.
+			assert.Equal(t, "B4D0A9E84951CADD77E296448003737176B25948ADF668AC6EC06926C81FAC86",
+				genDoc.ConsensusParams.HashConsensusParams().String())
 		})
 	}
 }

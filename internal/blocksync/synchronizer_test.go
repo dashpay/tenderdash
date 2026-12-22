@@ -3126,10 +3126,9 @@ func (suite *SynchronizerTestSuite) TestConsumeJobResultKeepsPeerOnTransientFail
 	suite.Require().Empty(pool.peerStore.All(), "peer must be dropped once it exceeds the threshold")
 }
 
-// expectApply sets up the pair of application calls the block applier makes for
-// every block it applies - it runs the two halves of ApplyBlock separately so
-// that the block store is advanced between them - and leaves the state
-// unchanged. expect applies the same cardinality to both.
+// expectApply sets up ProcessProposal and FinalizeBlock with the same call
+// count and leaves the state unchanged. Block sync advances the block store
+// between these calls.
 func expectApply(exec *mocks.Executor, expect func(*mock.Call)) {
 	expect(exec.
 		On("ProcessProposal", mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything, mock.Anything).

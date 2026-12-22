@@ -426,6 +426,17 @@ func (s *StateData) proposalIsTimely() error {
 	}
 }
 
+// preferredWitness uses a complete, verified witness for blockID from the
+// valid slot, then the locked slot, falling back to the caller's default.
+// When updateValidBlock installs a new block, it has already put the proposal's
+// own witness in the valid slot, so only the locked slot can supply another copy.
+func (s *StateData) preferredWitness(blockID types.BlockID, fallback *cstypes.BlockWitness) *cstypes.BlockWitness {
+	if reused := reusableBlockWitnessForID(&s.RoundState, blockID); reused != nil {
+		return reused
+	}
+	return fallback
+}
+
 // Updates ValidBlock to current proposal.
 // Returns true if the block was updated.
 func (s *StateData) updateValidBlock() bool {
@@ -446,9 +457,7 @@ func (s *StateData) updateValidBlock() bool {
 		s.ValidBlockParts = s.ProposalBlockParts
 		s.ValidWitness = s.ProposalWitness
 		if witnessRulesAt(s, s.Height) && s.ValidBlockParts != nil {
-			if reused := reusableBlockWitnessForID(&s.RoundState, blockID); reused != nil {
-				s.ValidWitness = reused
-			}
+			s.ValidWitness = s.preferredWitness(blockID, s.ValidWitness)
 		}
 
 		return true
@@ -457,9 +466,7 @@ func (s *StateData) updateValidBlock() bool {
 	if witnessRulesAt(s, s.Height) {
 		s.ValidWitness = refreshSlotWitness(s.ValidBlock, s.ValidWitness, s.ProposalWitness)
 		if s.ValidBlockParts != nil {
-			if reused := reusableBlockWitnessForID(&s.RoundState, blockID); reused != nil {
-				s.ValidWitness = reused
-			}
+			s.ValidWitness = s.preferredWitness(blockID, s.ValidWitness)
 		}
 	}
 
@@ -481,9 +488,7 @@ func (s *StateData) updateLockedBlock() {
 	s.LockedBlockParts = s.ProposalBlockParts
 	s.LockedWitness = s.ProposalWitness
 	if witnessRulesAt(s, s.Height) && s.LockedBlock != nil && s.LockedBlockParts != nil {
-		if reused := reusableBlockWitnessForID(&s.RoundState, s.LockedBlock.BlockID(s.LockedBlockParts)); reused != nil {
-			s.LockedWitness = reused
-		}
+		s.LockedWitness = s.preferredWitness(s.LockedBlock.BlockID(s.LockedBlockParts), s.LockedWitness)
 	}
 }
 
@@ -570,7 +575,7 @@ func (s *StateData) readyToApplyCommit(
 	// A Proposal attests which block the round is collecting, not that it has
 	// arrived, so first check whether the block is held. The caller then checks
 	// every BlockID field against that block before processing it.
-	if s.holdsProposalBlock(commit.BlockID) && sidecarReady(&s.RoundState) {
+	if s.holdsReadyProposalBlock(commit.BlockID) {
 		return true, nil
 	}
 
@@ -654,7 +659,7 @@ func (s *StateData) retargetTo(blockID types.BlockID, reason retargetReason) {
 		s.ProposalBlock = nil
 		s.ProposalWitness = nil
 		if witnessRulesAt(s, s.Height) {
-			s.ProposalWitness = reusableBlockWitnessForID(&s.RoundState, blockID)
+			s.ProposalWitness = s.preferredWitness(blockID, nil)
 		}
 		s.metrics.MarkBlockGossipStarted()
 		s.ProposalBlockParts = types.NewPartSetFromHeader(blockID.PartSetHeader)
@@ -663,9 +668,7 @@ func (s *StateData) retargetTo(blockID types.BlockID, reason retargetReason) {
 		// from these parts has the same witness part set header.
 		s.ProposalBlock = nil
 		if witnessRulesAt(s, s.Height) && (s.ProposalWitness == nil || s.ProposalWitness.Verdict == cstypes.WitnessCollecting) {
-			if reused := reusableBlockWitnessForID(&s.RoundState, blockID); reused != nil {
-				s.ProposalWitness = reused
-			}
+			s.ProposalWitness = s.preferredWitness(blockID, s.ProposalWitness)
 		}
 	}
 }
@@ -693,6 +696,11 @@ func (s *StateData) holdsProposalBlock(blockID types.BlockID) bool {
 	return s.ProposalBlockParts != nil && s.ProposalBlockHasID(blockID)
 }
 
+// holdsReadyProposalBlock also requires any committed sidecar to be validated.
+func (s *StateData) holdsReadyProposalBlock(blockID types.BlockID) bool {
+	return s.holdsProposalBlock(blockID) && sidecarReady(&s.RoundState)
+}
+
 // replaceProposalBlockOnLockedBlock repoints the round state at blockID using the
 // locked block, when that is the block blockID names. It is the one writer of the
 // proposal block slots that does not go through retargetTo: the locked block and
@@ -712,7 +720,7 @@ func (s *StateData) replaceProposalBlockOnLockedBlock(blockID types.BlockID) {
 		if w := verifiedValidWitness(s.LockedBlock, s.ProposalWitness); w != nil && s.ProposalBlockParts != nil && s.ProposalBlockHasID(blockID) {
 			witness = w
 			s.LockedWitness = w
-		} else if w := reusableBlockWitnessForID(&s.RoundState, blockID); w != nil {
+		} else if w := s.preferredWitness(blockID, nil); w != nil {
 			witness = w
 			s.LockedWitness = w
 		}

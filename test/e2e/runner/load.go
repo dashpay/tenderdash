@@ -224,7 +224,7 @@ func loadProcess(ctx context.Context, testnet *e2e.Testnet, chTx <-chan types.Tx
 func broadcastWitnessTx(ctx context.Context, rpc *jsonrpcclient.Client, tx types.Tx) error {
 	witness := tx.Hash()
 	var res coretypes.ResultBroadcastTx
-	req := &coretypes.RequestBroadcastTx{Tx: e2e.WitnessEnvelope(witness, tx), Witness: witness}
+	req := &coretypes.RequestBroadcastTx{Tx: types.NewWitnessEnvelope(witness, tx), Witness: witness}
 	if err := rpc.Call(ctx, "broadcast_tx_sync", req, &res); err != nil {
 		return err
 	}

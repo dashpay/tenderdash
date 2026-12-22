@@ -3,7 +3,6 @@ package mempool
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -139,9 +138,7 @@ func fixedParams(params types.ConsensusParams) func() (types.ConsensusParams, er
 
 // envelope returns a version-1 envelope that commits to witness.
 func envelope(witness []byte, body string) types.Tx {
-	hash := sha256.Sum256(witness)
-	tx := append([]byte{types.EnvelopeMarker, types.EnvelopeVersion1}, hash[:]...)
-	return append(tx, body...)
+	return types.NewWitnessEnvelope(witness, []byte(body))
 }
 
 func submitPair(ctx context.Context, txmp *TxMempool, tx types.Tx, witness []byte) (*abci.ResponseCheckTx, error) {

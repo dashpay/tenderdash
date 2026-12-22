@@ -129,7 +129,8 @@ func (app *Application) CheckTx(ctx context.Context, req *abci.RequestCheckTx) (
 
 // ProcessProposal rejects blocks with a witness sidecar when witness_mode is
 // "reject". It decides on the witness header, which is present whether the
-// witnesses are supplied or omitted, so both answers match (ADR-D002 D9).
+// witnesses are supplied or omitted, so both answers match.
+// See "Application requirements" in https://github.com/dashpay/tenderdash/pull/1673.
 func (app *Application) ProcessProposal(ctx context.Context, req *abci.RequestProcessProposal) (*abci.ResponseProcessProposal, error) {
 	if app.cfg != nil && app.cfg.WitnessMode == "reject" && req.WitnessPartSetHeader != nil {
 		return &abci.ResponseProcessProposal{

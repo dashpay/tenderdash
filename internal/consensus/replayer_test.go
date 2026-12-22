@@ -1120,6 +1120,23 @@ func TestBlockReplayerReplayAcrossVersion3Activation(t *testing.T) {
 		assert.Equal(t, final.LastAppHash, restarted.LastAppHash)
 	})
 
+	seedRecoveryStores := func(t *testing.T, k int64) (sm.Store, *store.BlockStore) {
+		t.Helper()
+		stateStore := sm.NewStore(dbm.NewMemDB())
+		require.NoError(t, stateStore.Save(genesis))
+		for _, s := range states[:k] {
+			require.NoError(t, stateStore.Save(s))
+		}
+		blockStore := store.NewBlockStore(dbm.NewMemDB())
+		for h := int64(1); h <= k+1; h++ {
+			block := validator.blockStore.LoadBlock(h)
+			parts, err := block.MakePartSet(tmtypes.BlockPartSizeBytes)
+			require.NoError(t, err)
+			blockStore.SaveBlock(block, parts, validator.blockStore.LoadSeenCommitAt(h))
+		}
+		return stateStore, blockStore
+	}
+
 	// A node stopped with its state at height k and block k+1 already stored
 	// applies block k+1 on restart, verifying its hashes against the params of
 	// k+1: the activating block H-1, block H and the block after it.
@@ -1127,18 +1144,7 @@ func TestBlockReplayerReplayAcrossVersion3Activation(t *testing.T) {
 		for _, appHeight := range []int64{0, k} {
 			name := fmt.Sprintf("restart with state at %d, block %d stored, application at %d", k, k+1, appHeight)
 			t.Run(name, func(t *testing.T) {
-				stateStore := sm.NewStore(dbm.NewMemDB())
-				require.NoError(t, stateStore.Save(genesis))
-				for _, s := range states[:k] {
-					require.NoError(t, stateStore.Save(s))
-				}
-				blockStore := store.NewBlockStore(dbm.NewMemDB())
-				for h := int64(1); h <= k+1; h++ {
-					block := validator.blockStore.LoadBlock(h)
-					parts, err := block.MakePartSet(tmtypes.BlockPartSizeBytes)
-					require.NoError(t, err)
-					blockStore.SaveBlock(block, parts, validator.blockStore.LoadSeenCommitAt(h))
-				}
+				stateStore, blockStore := seedRecoveryStores(t, k)
 
 				opts := []kvstore.OptFunc{withUpdates}
 				appHash := make([]byte, crypto.DefaultAppHashSize)
@@ -1176,4 +1182,48 @@ func TestBlockReplayerReplayAcrossVersion3Activation(t *testing.T) {
 			})
 		}
 	}
+
+	// A node stopped after finalizing the activating block H-1 in the
+	// application, with state at H-2 and block H-1 plus its ABCI responses
+	// stored, recovers state H-1 from the persisted response without calling
+	// the real application.
+	t.Run("restart with state at H-2, block and application at H-1", func(t *testing.T) {
+		const k = activation - 2
+		stateStore, blockStore := seedRecoveryStores(t, k)
+		abciResponses, err := validator.stateStore.LoadABCIResponses(activation - 1)
+		require.NoError(t, err)
+		require.NoError(t, stateStore.SaveABCIResponses(activation-1, *abciResponses))
+
+		// No expectations on app: Replay must take the mock-app path and never
+		// call the real application.
+		app := mocks.NewApplication(t)
+		proxyApp := proxy.New(abciclient.NewLocalClient(log.NewNopLogger(), app), log.NewNopLogger(), proxy.NopMetrics())
+		eventBus := eventbus.NewDefault(log.NewNopLogger())
+		require.NoError(t, eventBus.Start(ctx))
+		replayer := newBlockReplayer(stateStore, blockStore, genDoc, eventBus, proxyApp,
+			genesis.Validators.GetByIndex(0).ProTxHash)
+
+		want := states[k]
+		got, err := replayer.Replay(ctx, states[k-1], want.LastAppHash, activation-1)
+		require.NoError(t, err)
+		assert.Equal(t, want.LastAppHash, tmbytes.HexBytes(got))
+		assert.Equal(t, 1, replayer.nBlocks)
+
+		restarted, err := stateStore.Load()
+		require.NoError(t, err)
+		assert.Equal(t, int64(activation-1), restarted.LastBlockHeight)
+		assert.Equal(t, want.ConsensusParams, restarted.ConsensusParams)
+		assert.Equal(t, want.LastBlockID, restarted.LastBlockID)
+		assert.Equal(t, want.LastAppHash, restarted.LastAppHash)
+		gotHash, err := restarted.ConsensusParams.Hash()
+		require.NoError(t, err)
+		assert.Equal(t, blockBeforeH.NextConsensusHash, gotHash)
+
+		next, err := stateStore.LoadConsensusParams(activation)
+		require.NoError(t, err)
+		assert.Equal(t, want.ConsensusParams, next)
+		nextHash, err := next.Hash()
+		require.NoError(t, err)
+		assert.Equal(t, blockBeforeH.NextConsensusHash, nextHash)
+	})
 }

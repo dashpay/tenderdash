@@ -1,6 +1,8 @@
 package blocksync
 
 import (
+	"slices"
+
 	"github.com/jonboulle/clockwork"
 	"golang.org/x/exp/constraints"
 
@@ -136,20 +138,22 @@ func (p *InMemPeerStore) FindPeer(height int64) (PeerData, bool) {
 	return p.findPeer(heightBetweenPeerHeightRange(height), nil)
 }
 
-// findPeer is FindPeer for the peers that match holds. Among peers of the same
-// service priority, one that prefer accepts goes first; prefer may be nil.
+// Choose the source class before checking capacity. A busy or cooling
+// ordinary holder still covers the sidecar, so wait for it to recover.
 func (p *InMemPeerStore) findPeer(
 	holds store.QueryFunc[types.NodeID, PeerData],
 	prefer func(PeerData) bool,
 ) (PeerData, bool) {
-	peers := p.Query(store.AndX(peerNumPendingCond(maxPendingRequestsPerPeer, "<"), holds), 0)
+	peers := p.Query(holds, 0)
+	preferred := prefer != nil && slices.ContainsFunc(peers, prefer)
 	var selected PeerData
-	priority, preferred := 0, false
+	priority := 0
 	for _, peer := range peers {
-		next := peer.service.priority(peer.numPending, false)
-		nextPreferred := next > 0 && prefer != nil && prefer(peer)
-		if next > priority || (next == priority && nextPreferred && !preferred) {
-			selected, priority, preferred = peer, next, nextPreferred
+		if peer.numPending >= maxPendingRequestsPerPeer || (preferred && !prefer(peer)) {
+			continue
+		}
+		if next := peer.service.priority(peer.numPending, false); next > priority {
+			selected, priority = peer, next
 		}
 	}
 	return selected, priority > 0
@@ -170,8 +174,9 @@ func (p *InMemPeerStore) reserve(peer PeerData, height int64) (PeerData, bool) {
 	return p.reserveIf(peer, heightBetweenPeerHeightRange(height))
 }
 
-// reserveWitnessPeer is reservePeer for a peer that reports holding the sidecar
-// of the block at height, preferring one that prefer accepts.
+// reserveWitnessPeer reserves a peer that reports holding the sidecar at height.
+// If prefer accepts any holder, only those holders are eligible, even if all
+// are busy or cooling down.
 func (p *InMemPeerStore) reserveWitnessPeer(height int64, prefer func(PeerData) bool) (PeerData, bool) {
 	peer, found := p.findPeer(witnessHeldBy(height), prefer)
 	if !found {
@@ -201,12 +206,6 @@ func (p *InMemPeerStore) reserveIf(peer PeerData, holds store.QueryFunc[types.No
 // so it must still count when deciding whether block sync can make progress.
 func (p *InMemPeerStore) HasPeerForHeight(height int64) bool {
 	return len(p.Query(heightBetweenPeerHeightRange(height), 1)) > 0
-}
-
-// HasWitnessPeer reports whether a peer reports holding the sidecar of the
-// block at height, busy or not.
-func (p *InMemPeerStore) HasWitnessPeer(height int64) bool {
-	return len(p.Query(witnessHeldBy(height), 1)) > 0
 }
 
 // RecordMissingWitness completes a witness request the peer answered with
@@ -255,19 +254,6 @@ func (p *InMemPeerStore) Len() int {
 // IsZero returns true if the store doesn't have a peer yet otherwise false
 func (p *InMemPeerStore) IsZero() bool {
 	return p.store.IsZero()
-}
-
-// TODO with fixed worker pool size this condition is not needed anymore
-func peerNumPendingCond(val int32, op string) store.QueryFunc[types.NodeID, PeerData] {
-	return func(peerID types.NodeID, peer PeerData) bool {
-		switch op {
-		case "<":
-			return peer.numPending < val
-		case ">":
-			return peer.numPending > val
-		}
-		panic("unsupported operation")
-	}
 }
 
 func heightBetweenPeerHeightRange(height int64) store.QueryFunc[types.NodeID, PeerData] {

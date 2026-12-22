@@ -3,7 +3,6 @@ package core
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"sync"
 	"testing"
 	"time"
@@ -65,8 +64,7 @@ func witnessTestEnvironment(t *testing.T, version tmproto.VersionParams_Consensu
 }
 
 func witnessEnvelope(witness []byte) types.Tx {
-	hash := sha256.Sum256(witness)
-	return append(append(types.Tx{types.EnvelopeMarker, types.EnvelopeVersion1}, hash[:]...), "body"...)
+	return types.NewWitnessEnvelope(witness, []byte("body"))
 }
 
 var witnessRoutes = map[string]func(context.Context, *Environment, types.Tx, []byte) error{
