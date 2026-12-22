@@ -88,8 +88,7 @@ go test -race -count=1 -run 'TestName' ./internal/p2p/
   another checkout that already built the same BLS revision.
 - macOS: append `-L$(brew --prefix gmp)/lib` to `CGO_LDFLAGS` and
   `-I$(brew --prefix gmp)/include` to `CGO_CXXFLAGS`, as the Makefile does.
-- CI (`.github/workflows/tests.yml`) builds BLS into the job's temp directory,
-  exports the cgo flags for it (`.github/actions/bls`) and runs
+- CI (`.github/workflows/tests.yml`) installs BLS into `/usr/local` and runs
   `go test -race -timeout=5m` over package groups (`make test-group-N
   NUM_SPLIT=6`).
 - `cmd/abcidump` needs `libpcap-dev`.
