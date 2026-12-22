@@ -408,6 +408,9 @@ func makeNode(
 		blocksync.WithSynchronizerOptions(
 			blocksync.WithPeerRotator(peerManager),
 			blocksync.WithArchivePeers(archivePeers),
+			blocksync.WithResponseSizeSetter(func(bytes int) {
+				node.router.SetRecvResponseSize(p2p.BlockSyncChannel, bytes)
+			}),
 		),
 		blocksync.WithSynchronizerOptions(anchorOpts...),
 	)

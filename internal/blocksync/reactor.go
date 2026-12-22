@@ -204,6 +204,7 @@ func (r *Reactor) OnStart(ctx context.Context) error {
 
 	syncOpts := append([]OptionFunc{WithLogger(r.logger)}, r.synchronizerOpts...)
 	r.synchronizer = NewSynchronizer(startHeight, r.p2pClient, r.executor, syncOpts...)
+	r.synchronizer.reportResponseSize(state.ConsensusParams) // also when block sync does not run
 	if r.blockSyncFlag.Load() {
 		if err := r.synchronizer.Start(ctx); err != nil {
 			return err

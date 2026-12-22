@@ -80,15 +80,16 @@ const (
 	// sidecar in force, so they never take it past maxPendingApplyBytes. The
 	// last term is the sidecar of the block to apply, which is always requested.
 	//
-	// The last term is not the chain's configured maximum. The block sync
-	// channel accepts a message up to types.MaxBlockSizeBytes, 100 MiB,
-	// whatever the chain's own parameters say, and a block is not rejected for
-	// exceeding those parameters until it is applied - which is precisely what
-	// does not happen while a lower height is missing. The ceiling is therefore
-	// unconditional, about 6.98 GB, and configuring a chain for smaller blocks
-	// does not lower it.
+	// The last term is not the chain's configured maximum. The router drops
+	// responses over a peer's share of the block sync channel, which is sized
+	// from the chain's parameters but fits larger blocks: up to about 11 MB when
+	// the parameters allow 2 MiB. With recv-budget-bytes = 0 the channel accepts
+	// a message up to types.MaxBlockSizeBytes, 100 MiB, whatever the parameters
+	// say. A block is not rejected for exceeding them until it is applied - which
+	// is precisely what does not happen while a lower height is missing. The
+	// ceiling without the share is therefore about 6.98 GB.
 	//
-	// Lowering maxOutstandingHeights does, in proportion, and it is the only
+	// Lowering maxOutstandingHeights lowers it in proportion, and is the only
 	// lever on it here. 64 is the balance struck: holding that term to the
 	// budget itself would mean a window of two, and even a 1 GiB allowance for
 	// it gives ten, either of which throttles every chain whose peers never
@@ -109,6 +110,10 @@ const (
 	// requests one at a time, so a single failure says very little about the
 	// peer. Dropping one costs the rest of its in-flight requests too.
 	maxConsecutiveFailures int32 = 5
+
+	// maxCommitBytes is what a block response may hold besides the block: a commit
+	// that also fits in one consensus message.
+	maxCommitBytes = 1 << 20
 )
 
 // errDuplicateBlock reports a block response for a height that is already pending
@@ -182,6 +187,9 @@ type (
 		nextWitnessReqID uint64
 		segwit           bool
 		maxWitnessBytes  int64
+		// setResponseSize receives the size of the largest regular response at
+		// height; may be nil.
+		setResponseSize func(bytes int)
 		// witnessWake wakes the witness request loop.
 		witnessWake chan struct{}
 		// lastUnavailableReport is when a missing sidecar was last reported. Used
@@ -228,6 +236,16 @@ func WithMonitorInterval(blocks int64) OptionFunc {
 		if blocks > 0 {
 			v.monitorInterval = blocks
 		}
+	}
+}
+
+// WithResponseSizeSetter has set called with the size of the largest regular
+// block or witness response, at start and after each applied block. The size
+// follows the consensus parameters in force at the next height to apply: the
+// parameters of later heights are not known before that.
+func WithResponseSizeSetter(set func(bytes int)) OptionFunc {
+	return func(v *Synchronizer) {
+		v.setResponseSize = set
 	}
 }
 
@@ -300,7 +318,7 @@ func (s *Synchronizer) OnStart(ctx context.Context) error {
 		s.lastBlockTime = state.LastBlockTime
 		s.precision = state.ConsensusParams.Synchrony.SynchronyParamsOrDefaults().Precision
 		s.initialHeight.Store(state.InitialHeight)
-		s.setWitnessParams(state.ConsensusParams)
+		s.setConsensusParams(state.ConsensusParams)
 		s.startAnchor(state)
 	}
 	s.ctx = ctx
@@ -949,7 +967,7 @@ func (s *Synchronizer) applyBlock(ctx context.Context) (BlockResponse, error) {
 		}
 		state := s.applier.State()
 		s.advance(state.LastBlockTime, state.ConsensusParams.Synchrony.SynchronyParamsOrDefaults().Precision)
-		s.setWitnessParams(state.ConsensusParams)
+		s.setConsensusParams(state.ConsensusParams)
 		s.updateMonitor()
 	}
 }

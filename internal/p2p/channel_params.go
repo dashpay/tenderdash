@@ -80,8 +80,9 @@ func ChannelDescriptors(cfg *config.Config) map[ChannelID]*ChannelDescriptor {
 			SendQueueCapacity:   4,
 			RecvBufferCapacity:  1024,
 			RecvMessageCapacity: blockSyncMsgSize,
-			// Room for one maximum-size response, which is one peer's share, and for
-			// messages of other peers; a dropped response is requested again.
+			// Used until block sync sets the size of the largest regular response (see
+			// Router.SetRecvResponseSize): room for one response of the maximum size,
+			// which is one peer's share, and for messages of other peers.
 			RecvQueueBytes: recvChargeBytes(blockSyncMsgSize, blockSyncMsgSize) + decodeMargin + minRecvQueueBytes,
 			Name:           "blockSync",
 		},

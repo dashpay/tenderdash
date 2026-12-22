@@ -380,7 +380,7 @@ func requireRecvQueueBytesFit(t *testing.T, name string, desc ChannelDescriptor,
 	require.GreaterOrEqual(t, limit, int64(n)*charge, name)
 	require.GreaterOrEqual(t, share, int64(perPeer)*charge, name)
 	if desc.ID == BlockSyncChannel {
-		charge = minRecvQueueBytes // not a second response of the maximum size
+		charge = minRecvQueueBytes // see TestBlockSyncRecvLimitsFitTwoResponses for sized limits
 	}
 	require.GreaterOrEqual(t, limit-share, charge, name)
 }
@@ -470,7 +470,7 @@ func TestReceivePeerDoesNotDecode(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			f := newPunishFixture(ctx, t, 10)
-			b := newChannelRecvBudget(4<<20, 4<<20, discard.NewGauge())
+			b := newChannelRecvBudget(4<<20, 4<<20, 0, discard.NewGauge())
 			f.router.chDescs[1] = &ChannelDescriptor{ID: 1, Name: "test"}
 			f.router.channelQueues[1] = newFIFOQueue(1)
 			f.router.channelRecvBudgets = map[ChannelID]*channelRecvBudget{1: b}

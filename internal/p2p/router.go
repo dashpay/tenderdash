@@ -186,6 +186,8 @@ type Router struct {
 	channelQueues map[ChannelID]queue // inbound messages from all peers to a single channel
 	// inbound bytes held per channel; no entry when the caps are disabled
 	channelRecvBudgets map[ChannelID]*channelRecvBudget
+	// recvResponseSizes holds the sizes set by SetRecvResponseSize.
+	recvResponseSizes map[ChannelID]int
 }
 
 type deliverySet struct {
@@ -235,6 +237,7 @@ func NewRouter(
 		peerChannels:  make(map[types.NodeID]ChannelIDSet),
 
 		channelRecvBudgets: map[ChannelID]*channelRecvBudget{},
+		recvResponseSizes:  map[ChannelID]int{},
 	}
 
 	router.BaseService = service.NewBaseService(logger, "router", router)
@@ -311,11 +314,17 @@ func (r *Router) OpenChannel(ctx context.Context, chDesc *ChannelDescriptor) (Ch
 		return nil, err
 	}
 	peerShare := recvPeerShare(recvBytes, *chDesc)
+	if size, ok := r.recvResponseSizes[id]; ok {
+		recvBytes, peerShare = responseRecvLimits(size, chDesc.FillDefaults().RecvMessageCapacity)
+	}
+	peerMessages := recvPeerMessages(r.options.QueueType, *chDesc)
 	r.logger.Debug("opening channel", "channel", chDesc.Name, "ch_id", id,
-		"recv_queue_bytes", recvBytes, "recv_peer_bytes", peerShare, "recv_queue_bytes_disabled", r.options.RecvQueueBytesDisabled)
+		"recv_queue_bytes", recvBytes, "recv_peer_bytes", peerShare, "recv_peer_messages", peerMessages,
+		"recv_queue_bytes_disabled", r.options.RecvQueueBytesDisabled)
 	var recvBudget *channelRecvBudget
 	if !r.options.RecvQueueBytesDisabled {
-		recvBudget = newChannelRecvBudget(recvBytes, peerShare, r.metrics.RouterChannelRecvBytes.With("ch_id", strconv.Itoa(int(id))))
+		recvBudget = newChannelRecvBudget(recvBytes, peerShare, peerMessages,
+			r.metrics.RouterChannelRecvBytes.With("ch_id", strconv.Itoa(int(id))))
 		r.channelRecvBudgets[id] = recvBudget
 	}
 	r.chDescs[id] = chDesc
@@ -361,6 +370,26 @@ func (r *Router) OpenChannel(ctx context.Context, chDesc *ChannelDescriptor) (Ch
 	}
 
 	return channel, nil
+}
+
+// SetRecvResponseSize sizes the inbound byte cap of a channel for its largest
+// regular message, instead of ChannelDescriptor.RecvQueueBytes. The channel may be
+// open or not. A lower cap applies to new messages; queued ones are kept.
+func (r *Router) SetRecvResponseSize(chID ChannelID, size int) {
+	r.channelMtx.Lock()
+	defer r.channelMtx.Unlock()
+	if old, ok := r.recvResponseSizes[chID]; ok && old == size {
+		return
+	}
+	r.recvResponseSizes[chID] = size
+	budget, desc := r.channelRecvBudgets[chID], r.chDescs[chID]
+	if budget == nil || desc == nil {
+		return
+	}
+	limit, peerShare := responseRecvLimits(size, desc.FillDefaults().RecvMessageCapacity)
+	budget.resize(limit, peerShare)
+	r.logger.Debug("resized channel receive limits", "channel", desc.Name, "ch_id", chID,
+		"recv_queue_bytes", limit, "recv_peer_bytes", peerShare)
 }
 
 // routeChannel receives outbound channel messages and routes them to the

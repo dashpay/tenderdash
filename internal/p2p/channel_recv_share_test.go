@@ -21,7 +21,7 @@ import (
 func (b *channelRecvBudget) usedBy(peer types.NodeID) int64 {
 	b.peerMtx.Lock()
 	defer b.peerMtx.Unlock()
-	return b.peers[peer]
+	return b.peers[peer].bytes
 }
 
 func (b *channelRecvBudget) peerCount() int {
@@ -47,7 +47,7 @@ func TestRecvPeerShare(t *testing.T) {
 }
 
 func TestChannelRecvBudgetPeerShare(t *testing.T) {
-	b := newChannelRecvBudget(100, 60, discard.NewGauge())
+	b := newChannelRecvBudget(100, 60, 0, discard.NewGauge())
 	first, ok := b.charge("a", 40)
 	require.True(t, ok)
 	second, ok := b.charge("a", 20)
@@ -75,7 +75,7 @@ func TestChannelRecvBudgetPeerShare(t *testing.T) {
 // goroutines per peer, as when a peer reconnects while its messages are queued.
 func TestChannelRecvBudgetPeerShareConcurrent(t *testing.T) {
 	const share = 60
-	b := newChannelRecvBudget(100, share, discard.NewGauge())
+	b := newChannelRecvBudget(100, share, 0, discard.NewGauge())
 	var wg sync.WaitGroup
 	for i := 0; i < 12; i++ {
 		wg.Add(1)
@@ -109,9 +109,8 @@ func receiveFrom(ctx context.Context, t *testing.T, r *Router, m recvBudgetMetri
 
 // TestStockChannelsKeepRoomForOtherPeers has one peer send on each channel,
 // while no reactor takes messages, until the router drops one. Messages of
-// another peer are still queued. Channels with small messages only are left out:
-// their queue is full by message count, and receiving waits, before a peer
-// reaches its share.
+// another peer are still queued. TestStockChannelsKeepQueueRoomForOtherPeers does
+// the same with small messages, on all channels of ChannelDescriptors.
 func TestStockChannelsKeepRoomForOtherPeers(t *testing.T) {
 	messages := representativeMessages()
 	for id, name := range map[ChannelID]string{

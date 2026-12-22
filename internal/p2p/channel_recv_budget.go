@@ -7,7 +7,6 @@ import (
 	"github.com/go-kit/kit/metrics"
 	sync "github.com/sasha-s/go-deadlock"
 
-	"github.com/dashpay/tenderdash/internal/p2p/conn"
 	"github.com/dashpay/tenderdash/types"
 )
 
@@ -17,6 +16,10 @@ const (
 	recvChargeOverhead = 1024
 	// minRecvQueueBytes is the smallest default inbound byte cap of a channel.
 	minRecvQueueBytes = 16 << 20
+	// minRecvResponseShare is the least share of one peer on a channel sized by
+	// its largest regular message. It holds two seconds of receiving large
+	// messages at the default recv-rate.
+	minRecvResponseShare = 32 << 20
 )
 
 // twoMessagesPerPeerRecvBytes is a byte cap that lets one peer hold two decoded
@@ -59,18 +62,44 @@ func recvPeerShare(limit int64, chDesc ChannelDescriptor) int64 {
 	return min(limit, max(limit-limit/3, recvChargeBytes(capacity, capacity)+decodeMargin))
 }
 
+// recvPeerMessages returns how many messages of a channel one peer may have
+// queued: two thirds of what the channel's queue holds. It returns 0, no limit,
+// for a FIFO queue: that holds only the receive buffer, and a share of it could
+// refuse a regular burst of small messages. The queue's byte limit,
+// defaultCapacity, is not divided between peers.
+func recvPeerMessages(queueType string, chDesc ChannelDescriptor) int64 {
+	if queueType != queueTypePriority {
+		return 0
+	}
+	// Besides its own limit, a priority queue has buffers of one receive buffer.
+	return int64(chDesc.RecvBufferCapacity) * (priorityQueueCapacityMultiplier + 1) * 2 / 3
+}
+
+// responseRecvLimits returns the inbound byte cap of a channel whose largest
+// regular message has the given size, and one peer's share of it. The share has
+// room for one such message, in an assembly buffer of up to twice its size, and
+// the cap for two. Neither is below that of a minRecvResponseShare share.
+func responseRecvLimits(size, capacity int) (limit, peerShare int64) {
+	size = min(size, capacity)
+	peerShare = max(recvChargeBytes(min(2*size, capacity), size)+decodeMargin, minRecvResponseShare)
+	return 2 * peerShare, peerShare
+}
+
 // channelRecvBudget bounds the bytes of inbound messages a channel holds from
 // the moment the router receives them until a reactor takes them or they are
 // dropped, in total and for each peer. A nil budget admits every message.
 type channelRecvBudget struct {
-	budget    *conn.RecvBudget
+	// peerMessages is how many messages one peer may have accounted; 0 disables
+	// the limit.
+	peerMessages int64
+
+	// peerMtx guards limit, peerShare, peers and changes of total. A peer has an
+	// entry only while it has bytes accounted, whether or not it is still connected.
+	peerMtx   sync.Mutex
 	limit     int64
 	peerShare int64
-
-	// peerMtx guards peers, the accounted bytes by peer. A peer has an entry only
-	// while it has bytes accounted, whether or not it is still connected.
-	peerMtx sync.Mutex
-	peers   map[types.NodeID]int64
+	peers     map[types.NodeID]peerRecvUsage
+	total     atomic.Int64 // the accounted bytes of all peers
 
 	// gaugeMtx orders gauge updates so the last one reports the latest total.
 	// It is never held while taking another lock.
@@ -79,19 +108,33 @@ type channelRecvBudget struct {
 	retired  bool // the channel is closed; its gauge belongs to any reopened instance
 }
 
-func newChannelRecvBudget(limit, peerShare int64, gauge metrics.Gauge) *channelRecvBudget {
-	return &channelRecvBudget{budget: conn.NewRecvBudget(limit), limit: limit, peerShare: peerShare,
-		peers: make(map[types.NodeID]int64), gauge: gauge}
+// peerRecvUsage is what one peer has accounted on a channel.
+type peerRecvUsage struct {
+	bytes    int64
+	messages int64
 }
 
-// charge accounts n bytes to peer and returns the charge to release later. It
-// returns false, without accounting, when the charge would exceed the cap or
-// the peer's share of it.
+func newChannelRecvBudget(limit, peerShare, peerMessages int64, gauge metrics.Gauge) *channelRecvBudget {
+	return &channelRecvBudget{limit: limit, peerShare: peerShare, peerMessages: peerMessages,
+		peers: make(map[types.NodeID]peerRecvUsage), gauge: gauge}
+}
+
+// resize changes the cap and the peers' share of it. Accounted messages stay
+// accounted, also above a lower cap; new ones are then refused until they fit.
+func (b *channelRecvBudget) resize(limit, peerShare int64) {
+	b.peerMtx.Lock()
+	defer b.peerMtx.Unlock()
+	b.limit, b.peerShare = limit, peerShare
+}
+
+// charge accounts a message of n bytes to peer and returns the charge to release
+// later. It returns false, without accounting, when the message would exceed the
+// cap or the peer's share of it, in bytes or messages.
 func (b *channelRecvBudget) charge(peer types.NodeID, n int64) (*recvCharge, bool) {
 	if b == nil {
 		return nil, true
 	}
-	if !b.reserve(peer, n) {
+	if !b.reserve(peer, n, 1) {
 		return nil, false
 	}
 	c := &recvCharge{budget: b, peer: peer}
@@ -99,14 +142,17 @@ func (b *channelRecvBudget) charge(peer types.NodeID, n int64) (*recvCharge, boo
 	return c, true
 }
 
-func (b *channelRecvBudget) reserve(peer types.NodeID, n int64) bool {
+func (b *channelRecvBudget) reserve(peer types.NodeID, n, messages int64) bool {
 	if n <= 0 {
 		return true
 	}
 	b.peerMtx.Lock()
-	ok := n <= b.peerShare-b.peers[peer] && b.budget.Reserve(n)
+	usage := b.peers[peer]
+	ok := n <= b.peerShare-usage.bytes && n <= b.limit-b.total.Load() &&
+		(b.peerMessages == 0 || usage.messages+messages <= b.peerMessages)
 	if ok {
-		b.peers[peer] += n
+		b.peers[peer] = peerRecvUsage{bytes: usage.bytes + n, messages: usage.messages + messages}
+		b.total.Add(n)
 	}
 	b.peerMtx.Unlock()
 	if ok {
@@ -115,24 +161,30 @@ func (b *channelRecvBudget) reserve(peer types.NodeID, n int64) bool {
 	return ok
 }
 
+// release returns the n bytes of one message of peer.
 func (b *channelRecvBudget) release(peer types.NodeID, n int64) {
 	b.peerMtx.Lock()
-	b.budget.Release(n)
-	if b.peers[peer] -= n; b.peers[peer] <= 0 {
+	b.total.Add(-n)
+	usage := b.peers[peer]
+	usage.bytes -= n
+	usage.messages--
+	if usage.bytes > 0 {
+		b.peers[peer] = usage
+	} else {
 		delete(b.peers, peer)
 	}
 	b.peerMtx.Unlock()
 	b.publish()
 }
 
-func (b *channelRecvBudget) used() int64 { return b.budget.Used() }
+func (b *channelRecvBudget) used() int64 { return b.total.Load() }
 
 // publish sets the gauge to the accounted bytes.
 func (b *channelRecvBudget) publish() {
 	b.gaugeMtx.Lock()
 	defer b.gaugeMtx.Unlock()
 	if !b.retired {
-		b.gauge.Set(float64(b.budget.Used()))
+		b.gauge.Set(float64(b.total.Load()))
 	}
 }
 
@@ -167,7 +219,7 @@ func (c *recvCharge) chargeDecoded(bz []byte) (bool, error) {
 		return false, errMalformedEnvelope
 	}
 	extra := max(0, cost-recvChargeBytes(0, len(bz)))
-	if !c.budget.reserve(c.peer, extra) {
+	if !c.budget.reserve(c.peer, extra, 0) {
 		if n := countAttributes(bz); n > maxEnvelopeAttributes {
 			return false, fmt.Errorf("%w: %d attributes, max %d", ErrTooManyEnvelopeAttributes, n, maxEnvelopeAttributes)
 		}

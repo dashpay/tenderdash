@@ -90,6 +90,20 @@ func (s *Synchronizer) checkArchivePeer(peer PeerData) {
 		"setting", "witness-archive-peers")
 }
 
+// setConsensusParams takes the parameters in force at height from params.
+func (s *Synchronizer) setConsensusParams(params types.ConsensusParams) {
+	s.setWitnessParams(params)
+	s.reportResponseSize(params)
+}
+
+// reportResponseSize passes the size of the largest regular response on. A
+// witness sidecar is a response of its own.
+func (s *Synchronizer) reportResponseSize(params types.ConsensusParams) {
+	if s.setResponseSize != nil {
+		s.setResponseSize(int(max(params.Block.MaxBytes+maxCommitBytes, params.Block.MaxWitnessBytes)))
+	}
+}
+
 // setWitnessParams takes the witness parameters in force at height from params.
 func (s *Synchronizer) setWitnessParams(params types.ConsensusParams) {
 	s.mtx.Lock()

@@ -150,7 +150,7 @@ func requireNoMore(t *testing.T, iter ChannelIterator) {
 }
 
 func TestRecvChargeReleasesOnceAcrossCopies(t *testing.T) {
-	b := newChannelRecvBudget(100, 100, discard.NewGauge())
+	b := newChannelRecvBudget(100, 100, 0, discard.NewGauge())
 	charge, ok := b.charge("peer", 40)
 	require.True(t, ok)
 	_, ok = b.charge("peer", 61)
@@ -204,7 +204,7 @@ func TestChannelIteratorTakeReleasesRecvCharge(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			b := newChannelRecvBudget(1000, 1000, discard.NewGauge())
+			b := newChannelRecvBudget(1000, 1000, 0, discard.NewGauge())
 			charge, ok := b.charge("peer", 100)
 			require.True(t, ok)
 			in := make(chan Envelope, 1)
@@ -472,7 +472,7 @@ func TestReceivePeerReleasesRecvChargeOnDrop(t *testing.T) {
 			if tc.closed {
 				q.close()
 			}
-			b := newChannelRecvBudget(1<<20, 1<<20, discard.NewGauge())
+			b := newChannelRecvBudget(1<<20, 1<<20, 0, discard.NewGauge())
 			f.router.chDescs[1] = &ChannelDescriptor{ID: 1, Name: "test", EnqueueTimeout: tc.timeout}
 			f.router.channelQueues[1] = q
 			f.router.channelRecvBudgets = map[ChannelID]*channelRecvBudget{1: b}
@@ -499,7 +499,7 @@ func chargedEnvelope(t *testing.T, b *channelRecvBudget, n int64) Envelope {
 }
 
 func TestPQSchedulerDropsReleaseRecvCharge(t *testing.T) {
-	b := newChannelRecvBudget(1000, 1000, discard.NewGauge())
+	b := newChannelRecvBudget(1000, 1000, 0, discard.NewGauge())
 	s := newPQScheduler(NopMetrics(), newMetricsLabelCache(), testPQPriority, 1, 1, 5, 1, overflowWait)
 	oversize := chargedEnvelope(t, b, 10)
 	oversize.Message = &testMessage{Value: "too large"}

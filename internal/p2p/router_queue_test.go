@@ -2,6 +2,7 @@ package p2p
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"strconv"
@@ -233,10 +234,10 @@ func TestRouterPriorityChannelQueueAppliesEnqueueTimeout(t *testing.T) {
 	// The queued envelopes, both buffers and the one waiting for room.
 	held := q.maxLen + cap(q.enqueueCh) + cap(q.dequeueCh) + 1
 	const timedOut = 2
-	conn := &fakeConn{payloads: roundStepPayloads(t, held+timedOut)}
+	payloads := roundStepPayloads(t, held+timedOut)
 
 	start := time.Now()
-	require.ErrorIs(t, r.receivePeer(ctx, ctx, "peer", conn, 1), io.EOF)
+	require.ErrorIs(t, receiveFromTwoPeers(ctx, r, payloads), io.EOF)
 	require.GreaterOrEqual(t, time.Since(start), timedOut*timeout, "receivePeer did not wait for room")
 	requireQueueDrops(t, drops, map[string]float64{"1": 0})
 	for i := range held {
@@ -254,10 +255,10 @@ func TestRouterPriorityChannelQueueWaitsWithoutEnqueueTimeout(t *testing.T) {
 	defer cancel()
 	r, q, drops := openPriorityChannelQueue(t, ctx, 0)
 	offered := q.maxLen + cap(q.enqueueCh) + cap(q.dequeueCh) + 4
-	conn := &fakeConn{payloads: roundStepPayloads(t, offered)}
+	payloads := roundStepPayloads(t, offered)
 
 	done := make(chan error, 1)
-	go func() { done <- r.receivePeer(ctx, ctx, "peer", conn, 1) }()
+	go func() { done <- receiveFromTwoPeers(ctx, r, payloads) }()
 	select {
 	case err := <-done:
 		t.Fatalf("receivePeer returned before the channel queue had room: %v", err)
@@ -302,6 +303,16 @@ func TestRouterPriorityPeerQueueDropsLowestPriorityFirst(t *testing.T) {
 		got = append(got, receivePQ(t, q).Message.(*testMessage).Value)
 	}
 	require.Equal(t, want, got)
+}
+
+// receiveFromTwoPeers receives payloads in order, one half from each of two
+// peers: one peer may not fill a channel's queue.
+func receiveFromTwoPeers(ctx context.Context, r *Router, payloads [][]byte) error {
+	half := len(payloads) / 2
+	if err := r.receivePeer(ctx, ctx, "peer-a", &fakeConn{payloads: payloads[:half]}, 1); !errors.Is(err, io.EOF) {
+		return err
+	}
+	return r.receivePeer(ctx, ctx, "peer-b", &fakeConn{payloads: payloads[half:]}, 2)
 }
 
 // openPriorityChannelQueue opens channel 1 on a running router that uses the
