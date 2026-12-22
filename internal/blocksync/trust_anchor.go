@@ -15,8 +15,8 @@ const anchorReportInterval = statusUpdateIntervalSeconds * time.Second
 
 // TrustAnchor is the witness trust anchor an operator configured: a height and
 // the header hash at that height. Block sync omits the witnesses of the blocks
-// up to and including it, and stops the node unless the block committed at that
-// height has that hash. A nil TrustAnchor is no anchor.
+// up to and including it, and stops the node if the block committed at that
+// height, or already held, has another hash. A nil TrustAnchor is no anchor.
 type TrustAnchor struct {
 	Height int64
 	Hash   []byte
@@ -64,8 +64,10 @@ func heldAnchorMismatch(state sm.State, blockStore sm.BlockStore, anchor TrustAn
 	if held.IsNil() || bytes.Equal(held.Hash, anchor.Hash) {
 		return nil
 	}
-	return fmt.Errorf("witness trust anchor at height %d is %X, this node holds %X",
-		anchor.Height, anchor.Hash, []byte(held.Hash))
+	return fmt.Errorf("witness trust anchor mismatch at height %d: configured hash %X, held hash %X; "+
+		"this node is already at or past that height: check the height and hash configured in [witness-trust-anchor] "+
+		"against a trusted source, and correct or remove the anchor if it is wrong; "+
+		"if it is right, this node holds another chain", anchor.Height, anchor.Hash, []byte(held.Hash))
 }
 
 // reportHeldHandover reports that the anchor holds the handover to consensus: as
@@ -89,7 +91,8 @@ func (s *Synchronizer) reportHeldHandover(st stallState) {
 }
 
 // startAnchor reports what the anchor does from state on: omit witnesses, or,
-// at or below the last applied height, only disagree with the block held there.
+// at or below the last applied height, stop the node if it holds another block
+// there. Omission must not apply to a chain the operator did not pin.
 func (s *Synchronizer) startAnchor(state sm.State) {
 	if s.anchor == nil {
 		return
@@ -102,8 +105,6 @@ func (s *Synchronizer) startAnchor(state sm.State) {
 		return
 	}
 	if err := heldAnchorMismatch(state, s.applier.store, *s.anchor); err != nil {
-		s.logger.Error("witness trust anchor differs from the block this node holds at its height",
-			"error", err,
-			"setting", "witness-trust-anchor")
+		panic(err)
 	}
 }

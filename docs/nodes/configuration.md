@@ -538,8 +538,8 @@ namespace = "tendermint"
 
 # Optional height and 32-byte header hash (hex) of a trusted block.
 # Block sync omits the witnesses of the blocks up to and including this height.
-# The node stops, and has to be wiped and resynced, if the block committed at
-# this height has another header hash.
+# The node stops if the block committed at this height, or already held, has
+# another header hash; the error tells what to do.
 # Leave both fields unset (the default) to validate every witness.
 # Releases ship no anchor. Until the anchor block is applied, block sync does not
 # hand over to consensus. Working name: the section and keys may change before
@@ -587,8 +587,9 @@ The environment variables `TM_WITNESS_TRUST_ANCHOR_HEIGHT` and
 leading zeros.
 
 Take both values from a source you trust, such as a node you operate, and check
-them before you start: the node compares the hash only once it reaches the
-anchor's height.
+them before you start: a syncing node compares the hash only once it reaches the
+anchor's height, and a mistyped anchor also stops a healthy node that is already
+past it.
 
 The anchor height must be at least the chain's initial height. If it is lower,
 the node reports both heights and stops before block sync. Correct the anchor
@@ -618,16 +619,23 @@ report: `no peer has reached the witness trust anchor height`, with both heights
 Such an anchor keeps the node in block sync, with witnesses omitted, until the
 network reaches it.
 
-If the hashes differ, the node stops with `witness trust anchor mismatch`,
+If the hashes differ there, the node stops with `witness trust anchor mismatch`,
 naming both, before it applies the block. After every restart it stops again
 once it has fetched that block. The witnesses of the blocks below may not have
 been validated. First check the configured height and hash against a trusted
 source, and correct them if they are wrong. Then wipe the node's data, the
 application's included, and resync.
 
-A node already at or above the anchor's height omits nothing. It logs an error,
-and keeps running, if `hash` differs from the header hash it holds at that
-height. See `spec/core/segregated-witness.md` ("Block sync", added by #1673).
+A node already at or above the anchor's height omits nothing more. It compares
+`hash` with the header hash it holds at that height when block sync starts, and
+if they differ it stops with `witness trust anchor mismatch` on every start.
+Check the configured height and hash against a trusted source, correct the anchor
+or remove it if it is wrong, and restart the node. A node stopped right after
+state sync, before it applied a block, may still fail to start, for example if it
+stored no header, and then has to be wiped. If the anchor is right, the
+node holds another chain. A node that no longer holds that header, for example
+after pruning, ignores the anchor. See `spec/core/segregated-witness.md`
+("Block sync", added by #1673).
 
 ## P2P settings
 

@@ -703,8 +703,8 @@ namespace = "{{ .Instrumentation.Namespace }}"
 
 # Optional height and 32-byte header hash (hex) of a trusted block.
 # Block sync omits the witnesses of the blocks up to and including this height.
-# The node stops, and has to be wiped and resynced, if the block committed at
-# this height has another header hash.
+# The node stops if the block committed at this height, or already held, has
+# another header hash; the error tells what to do.
 # Leave both fields unset (the default) to validate every witness.
 # Releases ship no anchor. Until the anchor block is applied, block sync does not
 # hand over to consensus. Working name: the section and keys may change before
