@@ -19,12 +19,24 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  select-runner:
+    uses: ./.github/workflows/select-runner.yml
+    permissions: {}
+
   govulncheck:
     name: govulncheck
-    runs-on: ubuntu-26.04
+    needs: select-runner
+    if: ${{ !cancelled() }}
+    # The dash-x64-build pool or GitHub-hosted; see select-runner.yml.
+    runs-on: ${{ fromJSON(needs.select-runner.outputs.runner || '"ubuntu-26.04"') }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/runner-prepare
+        name: Prepare runner and libpcap
+        with:
+          libpcap: true
 
       # Runs after checkout so the Go cache key files exist; listing this
       # workflow file keeps its cache separate from other workflows.
@@ -37,9 +49,6 @@ jobs:
 
       - name: Install BLS library
         uses: ./.github/actions/bls
-
-      - name: Install libpcap
-        run: sudo apt-get update && sudo apt-get install --yes libpcap-dev
 
       - name: Check the allowlist gate
         run: python3 -B -m unittest discover -s scripts/tests -p test_govulncheck_gate.py

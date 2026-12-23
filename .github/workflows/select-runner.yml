@@ -1,0 +1,70 @@
+---
+name: Select runner
+# Picks where a workflow's Go jobs run: the organisation's dash-x64-build pool
+# (a fresh virtual machine for every job, discarded after it) or a
+# GitHub-hosted runner.
+#
+# The pool is considered only while the repository variable RUNNER_SELFHOSTED is
+# dash-x64-build, and only for pushes and for pull requests whose branch is in
+# this repository, unless a bot opened or updated them. The job names the pool's
+# runner group as well as its label, so a persistent runner given the same label
+# is never picked.
+#
+# GitHub has no fallback between runner labels, so this reads the pool's state
+# first. If the pool is backed up, has no runner online or can't be read, the
+# output is empty and the caller uses its GitHub-hosted runner. Callers must run
+# with `if: !cancelled()`, or a skip here would skip a required check.
+#
+# A fork pull request runs the fork's copy of these files, so nothing here binds
+# it. The approval setting for fork pull request workflows does.
+on:
+  workflow_call:
+    outputs:
+      runner:
+        description: JSON for runs-on, or empty for the caller's GitHub-hosted runner
+        value: ${{ jobs.select.outputs.runner }}
+
+permissions: {}
+
+jobs:
+  select:
+    name: Select runner
+    if: >-
+      vars.RUNNER_SELFHOSTED == 'dash-x64-build'
+      && (github.event_name != 'pull_request'
+      || (github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.user.type != 'Bot'
+      && github.event.sender.type != 'Bot'))
+    runs-on: ${{ vars.DASH_LIGHT_RUNNER || 'ubuntu-slim' }}
+    timeout-minutes: 3
+    outputs:
+      runner: ${{ steps.select.outputs.runner }}
+    steps:
+      - id: select
+        env:
+          STATUS_URL: https://status.testnet.networks.dash.org/api/ci
+          POOL: dash-x64-build
+          # Jobs allowed to wait for each online runner before new ones go to
+          # GitHub-hosted runners.
+          QUEUED_PER_RUNNER: 2
+        run: |
+          set -uo pipefail
+          get() { curl -fsS --max-time 10 --retry 2 "$1"; }
+          online=$(get "$STATUS_URL" | jq -er --arg pool "$POOL" '
+            if now - (.at | sub("\\.[0-9]+Z$"; "Z") | fromdate) > 600 then error("stale") else . end
+            | [.pools[] | select((.labels | index($pool)) and (.stale | not) and (.draining | not)) | .online]
+            | add // 0') || online=
+          queued=$(get "$STATUS_URL/queue" | jq -er --arg pool "$POOL" '
+            if now - (.at | sub("\\.[0-9]+Z$"; "Z") | fromdate) > 600 then error("stale") else . end
+            | [.labels[] | select(.labels | index($pool)) | .waiting] | add // 0') || queued=
+
+          if [[ ! $online =~ ^[0-9]+$ || ! $queued =~ ^[0-9]+$ ]]; then
+            decision="GitHub-hosted: could not read the pool's state"
+          elif (( queued >= online * QUEUED_PER_RUNNER )); then
+            decision="GitHub-hosted: $queued jobs queued for $online pool runners"
+          else
+            decision="$POOL: $queued jobs queued for $online pool runners"
+            echo "runner={\"group\":\"$POOL\",\"labels\":[\"$POOL\"]}" >> "$GITHUB_OUTPUT"
+          fi
+          echo "$decision" | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
