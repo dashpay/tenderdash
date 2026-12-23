@@ -14,12 +14,14 @@ on:
       - dev
       - v[0-9]+.[0-9]+-dev
 
-# Branch creation/rename events can refer to the deleted old branch.
+# Pushes check the whole tree; get-diff-action narrows pull requests only.
 env:
-  GIT_DIFF: ${{ github.event_name == 'push' && github.event.created && 'all' || '' }}
+  GIT_DIFF: ${{ github.event_name == 'push' && 'all' || '' }}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  # A branch keeps one push run going and one waiting: a newer push replaces the
+  # waiting one, so push runs check the whole tree and not only their own diff.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -37,7 +39,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: technote-space/get-diff-action@v6
-        if: github.event_name != 'push' || !github.event.created
+        if: github.event_name != 'push'
         with:
           PATTERNS: |
             .github/workflows/build.yml
@@ -76,7 +78,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: technote-space/get-diff-action@v6
-        if: github.event_name != 'push' || !github.event.created
+        if: github.event_name != 'push'
         with:
           PATTERNS: |
             .github/workflows/build.yml
@@ -109,7 +111,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: technote-space/get-diff-action@v6
-        if: github.event_name != 'push' || !github.event.created
+        if: github.event_name != 'push'
         with:
           PATTERNS: |
             .github/workflows/build.yml

@@ -14,20 +14,23 @@ on:
       - dev
       - v[0-9]+.[0-9]+-dev
 
-# get-diff-action does not support edited events. Run all tests on retargets
-# and branch creation/renames, which may refer to a deleted branch.
+# get-diff-action does not support edited events, so retargets run all tests.
+# Pushes do too: a push run can stand in for the pushes before it.
 env:
-  GIT_DIFF: ${{ (github.event.action == 'edited' || (github.event_name == 'push' && github.event.created)) && 'all' || '' }}
+  GIT_DIFF: ${{ (github.event.action == 'edited' || github.event_name == 'push') && 'all' || '' }}
 
 concurrency:
-  # Title and body edits must not cancel an active test run.
+  # Title and body edits must not cancel an active test run. A branch keeps one
+  # push run going and one waiting: a newer push replaces the waiting one, so
+  # push runs test the whole tree and not only their own diff.
   group: >-
     ${{ github.workflow }}-${{ github.event_name }}-${{
       github.event.action == 'ready_for_review' &&
       (github.base_ref == 'dev' || github.base_ref == 'master' ||
        (startsWith(github.base_ref, 'v') && endsWith(github.base_ref, '-dev'))) &&
       format('ready-{0}', github.event.pull_request.number) ||
-      (github.event.action != 'edited' || github.event.changes.base.ref) && github.event.pull_request.number || github.run_id }}
+      (github.event.action != 'edited' || github.event.changes.base.ref) && github.event.pull_request.number ||
+      github.event_name == 'push' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
