@@ -903,7 +903,7 @@ directory. For more, see "Protobuf," below.
 fields.
 
 * Merkle hashes of empty trees previously returned nothing, but now return the hash of an empty input,
-  to conform with [RFC-6962](https://tools.ietf.org/html/rfc6962).
+  to conform with [RFC-6962](https://datatracker.ietf.org/doc/html/rfc6962).
   This mainly affects `Header#DataHash`, `Header#LastResultsHash`, and
   `Header#EvidenceHash`, which are often empty. Non-empty hashes can also be affected, e.g. if their
   inputs depend on other (empty) Merkle hashes, giving different results.
@@ -946,6 +946,7 @@ However, Tendermint users and contributors may note the following changes:
 * ABCI Changes: As noted in the "ABCI Changes" section above, the `PublicKey` type now uses
   a `oneof` type.
 
+<!-- markdown-link-check-disable-next-line -->
 For more on the Protobuf changes, please see our [blog post on this migration](https://medium.com/tendermint/tendermint-0-34-protocol-buffers-and-you-8c40558939ae).
 
 ### Consensus Parameters
@@ -980,7 +981,7 @@ Tendermint 0.34 includes new and updated consensus parameters.
   As noted above, this affects the ABCI type `ResponseQuery`:
   The field that was named Proof is now named `ProofOps`.
 * `HashFromByteSlices` and `ProofsFromByteSlices` now return a hash for empty inputs, to conform with
-  [RFC-6962](https://tools.ietf.org/html/rfc6962).
+  [RFC-6962](https://datatracker.ietf.org/doc/html/rfc6962).
 
 ### `libs` Package
 
@@ -993,7 +994,7 @@ The `tendermint lite` command has been renamed to `tendermint light` and has a s
 
 ### Light Client
 
-We have a new, rewritten light client! You can
+We have a new, rewritten light client! You can <!-- markdown-link-check-disable-next-line -->
 [read more](https://medium.com/tendermint/everything-you-need-to-know-about-the-tendermint-light-client-f80d03856f98)
 about the justifications and details behind this change.
 
