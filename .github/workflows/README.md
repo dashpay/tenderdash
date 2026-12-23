@@ -6,7 +6,7 @@
 | Generated Protobuf code | Protobuf or `go.mod` changes | always | |
 | Unit tests with the race detector | Go changes; unaffected packages come from the cache | always, from the cache | all, without the cache |
 | End-to-end `dashcore` | changes to the node or the networks | | yes |
-| End-to-end `rotate` | validator-set, network or CI changes | always | yes |
+| End-to-end `rotate` | changes to CI or to that network | always | yes |
 | End-to-end `blocksync-slow-apply`, `consensus-v3-*` | | | yes |
 | `abci-cli` and kvstore app scripts | | always | |
 | `govulncheck` | dependency changes | | yes |

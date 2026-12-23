@@ -46,7 +46,7 @@ class PlanTest(unittest.TestCase):
             (["README.md", "types/vote.go"], NODE),
             (["types/vote_test.go"], GO),
             (["scripts/wal2json/main.go"], GO),
-            (["types/validator_set.go"], ROTATE),
+            (["types/validator_set.go"], NODE),
             (["types/validator_set_test.go"], GO),
             (["test/e2e/networks/rotate.toml"], ROTATE),
             (["test/e2e/README.md"], FULL),

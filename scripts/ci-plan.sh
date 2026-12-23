@@ -54,8 +54,8 @@ node=$(grep -vE '^scripts/|_test\.go$' <<<"$relevant" || true)
 if matches "$ci"'|^test/e2e/' ||
 	grep -qE '\.go$|^(go\.mod|go\.sum|Makefile|\.gitmodules|third_party/.*)$' <<<"$node"; then
 	networks=dashcore
-	# rotate covers validator-set changes. For other changes it runs after the merge.
-	if matches "$ci"'|^test/e2e/|^types/validator|^internal/state/validator|^internal/consensus/versioned/|^dash/quorum/'; then
+	# rotate takes twice as long and otherwise runs after the merge.
+	if matches "$ci"'|^test/e2e/networks/rotate\.toml$'; then
 		networks+=' rotate'
 	fi
 	echo "networks=$networks"
