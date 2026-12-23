@@ -10,7 +10,11 @@ VERSION := unreleased-$(shell git symbolic-ref -q --short HEAD)-$(shell git rev-
 else
 VERSION := $(patsubst v%,%,$(shell git describe --tags 2>/dev/null))
 endif
-LD_FLAGS = -linkmode 'external' -extldflags '-static'
+LD_FLAGS = -linkmode 'external'
+# Apple's linker cannot make static executables: macOS links libSystem dynamically.
+ifneq (darwin,$(shell go env GOOS))
+LD_FLAGS += -extldflags '-static'
+endif
 # An empty -X value overrides version.TMVersionDefault with an empty string, so
 # only stamp the version when git actually produced one.
 ifneq ($(strip $(VERSION)),)
