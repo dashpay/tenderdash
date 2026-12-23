@@ -9,6 +9,17 @@ Tenderdash Core can be configured via a TOML file in
 command-line flags. For most users, the options in the `##### main base configuration options #####` are intended to be modified while config options
 further below are intended for advance power users.
 
+## Private validator migration
+
+Tenderdash validators support the file PV and the Dash Core signer. Configure
+`[priv-validator] core-rpc-host` for Dash Core; validators leave it empty to use
+the file PV. Full nodes still require `core-rpc-host` for light-client verification.
+The socket and gRPC remote signer and `--priv-validator-laddr` flag are removed.
+A non-empty `[priv-validator] laddr` stops startup with a migration error, even
+when `core-rpc-host` is set. Remove it after selecting a supported signer.
+An empty `laddr` and the obsolete `client-certificate-file`, `client-key-file`,
+and `root-ca-file` keys are ignored and can be deleted.
+
 ## Options
 
 The default configuration file create by `tenderdash init` has all
@@ -102,21 +113,10 @@ key-file = "config/priv_validator_key.json"
 # Path to the JSON file containing the last sign state of a validator
 state-file = "data/priv_validator_state.json"
 
-# TCP or UNIX socket address for Tenderdash to listen on for
-# connections from an external PrivValidator process
-# when the listenAddr is prefixed with grpc instead of tcp it will use the gRPC Client
-laddr = ""
-
-# Path to the client certificate generated while creating needed files for secure connection.
-# If a remote validator address is provided but no certificate, the connection will be insecure
-client-certificate-file = ""
-
-# Client key generated while creating certificates for secure connection
-client-key-file = ""
-
-# Path to the Root Certificate Authority used to sign both client and server certificates
-root-ca-file = ""
-
+# Dash Core RPC endpoint; validators can leave empty to use the file PV
+core-rpc-host = ""
+core-rpc-username = "rpcuser"
+core-rpc-password = "rpcpassword"
 
 #######################################################################
 ###                 Advanced Configuration Options                  ###
@@ -229,8 +229,10 @@ pprof-laddr = ""
 #######################################################
 [p2p]
 
-# Select the p2p internal queue
-queue-type = "priority"
+# Select the p2p internal queue.
+# Options are: "fifo" and "simple-priority", and "priority",
+# with the default being "simple-priority".
+queue-type = "simple-priority"
 
 # Address to listen for incoming connections
 laddr = "tcp://0.0.0.0:26656"
@@ -296,6 +298,18 @@ send-rate = 5120000
 # TODO: Remove once MConnConnection is removed.
 recv-rate = 5120000
 
+# Shared memory limit in bytes for assembling incoming messages.
+# From the first request for shared memory, a message has one pong timeout plus time
+# to receive the channel maximum at recv-rate (only the timeout at recv-rate = 0).
+# A failed reservation drops that message. Missing the deadline closes the
+# connection even for a dropped message. 0 disables the shared limit, the
+# deadline and each channel's inbound queue byte cap. These caps are fixed
+# per channel and do not scale with this value.
+# Each connection also has 2 MiB for channels with a message limit of 1 MiB or less.
+# During growth both buffers count. Allow twice the channel's maximum message
+# size per concurrent sync response to cover peak capacity during copying.
+recv-budget-bytes = 536870912
+
 
 #######################################################
 ###          Mempool Configuration Option          ###
@@ -315,6 +329,12 @@ max-txs-bytes = 1073741824
 
 # Size of the cache (used to filter transactions we saw earlier) in transactions
 cache-size = 10000
+
+# Size of the cache of committed transactions, in transactions. Resubmitting a
+# transaction in this cache over RPC returns the error TxAlreadyCommitted
+# (code -32006) with the commit height; peers' copies are dropped.
+# 0 disables the cache.
+committed-cache-size = 10000
 
 # Do not remove invalid transactions from the cache (default: false)
 # Set to true if it's not possible for any invalid transaction to become valid
@@ -534,9 +554,9 @@ We will cover the new and deprecated parameters below.
 
 ### New Parameters
 
-There are three new parameters, which are enabled if use-legacy is set to false.
+There are three new parameters.
 
-- `queue-type` = sets a type of queue to use in the p2p layer. There are three options available `fifo`, `priority` and `wdrr`. The default is priority
+- `queue-type` = sets the type of queue the p2p layer uses: `fifo`, `priority` or `simple-priority`. The default is `simple-priority`.
 - `bootstrap-peers` = is a list of comma seperated peers which will be used to bootstrap the address book.
 - `max-connections` = is the max amount of allowed inbound and outbound connections.
 

@@ -524,60 +524,62 @@ func TestReactor_SnapshotsRequest(t *testing.T) {
 }
 
 func TestReactor_LightBlockResponse(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	for _, tc := range []struct {
+		name  string
+		ready bool
+	}{
+		{name: "ready", ready: true},
+		{name: "unready with retained shares"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			rts := setup(ctx, t, nil, nil, nil, 2)
 
-	rts := setup(ctx, t, nil, nil, nil, 2)
+			const height = 10
+			vals, pvs := types.RandValidatorSet(3)
+			nextVals, _, lb := mockLB(ctx, t, height, time.Now().UTC(), factory.MakeBlockID(), vals, pvs)
+			if !tc.ready {
+				vals.HasPublicKeys = false
+				vals.Validators[0].PubKey = nextVals.Proposer().PubKey
+				require.True(t, vals.HasCompletePublicKeys())
+				require.ErrorContains(t, vals.ValidatePublicKeys(), "incorrect recovered threshold public key")
+			}
+			original, err := lb.ToProto()
+			require.NoError(t, err)
+			require.NoError(t, rts.blockStore.SaveSignedHeader(lb.SignedHeader, lb.Commit.BlockID))
+			rts.stateStore.On("LoadValidators", int64(height), mock.Anything).Return(vals, nil)
 
-	var height int64 = 10
-	// generates a random header
-	h := factory.MakeHeader(t, &types.Header{})
-	h.Height = height
-	blockID := factory.MakeBlockIDWithHash(h.Hash())
+			rts.blockInCh <- p2p.Envelope{
+				From:      types.NodeID("aa"),
+				ChannelID: LightBlockChannel,
+				Message:   &ssproto.LightBlockRequest{Height: height},
+			}
+			require.Empty(t, rts.blockPeerErrCh)
 
-	vals, pv := types.RandValidatorSet(1)
-	vote, err := factory.MakeVote(ctx, pv[0], vals, h.ChainID, 0, h.Height, 0, 2,
-		blockID)
-	require.NoError(t, err)
-
-	sh := &types.SignedHeader{
-		Header: h,
-		Commit: &types.Commit{
-			Height:                  h.Height,
-			BlockID:                 blockID,
-			QuorumHash:              crypto.RandQuorumHash(),
-			ThresholdBlockSignature: vote.BlockSignature,
-		},
-	}
-
-	lb := &types.LightBlock{
-		SignedHeader: sh,
-		ValidatorSet: vals,
-	}
-
-	require.NoError(t, rts.blockStore.SaveSignedHeader(sh, blockID))
-
-	rts.stateStore.On("LoadValidators", height, mock.Anything).Return(vals, nil)
-
-	rts.blockInCh <- p2p.Envelope{
-		From:      types.NodeID("aa"),
-		ChannelID: LightBlockChannel,
-		Message: &ssproto.LightBlockRequest{
-			Height: 10,
-		},
-	}
-	require.Empty(t, rts.blockPeerErrCh)
-
-	select {
-	case response := <-rts.blockOutCh:
-		require.Equal(t, types.NodeID("aa"), response.To)
-		res, ok := response.Message.(*ssproto.LightBlockResponse)
-		require.True(t, ok)
-		receivedLB, err := types.LightBlockFromProto(res.LightBlock)
-		require.NoError(t, err)
-		require.Equal(t, lb, receivedLB)
-	case <-time.After(1 * time.Second):
-		t.Fatal("expected light block response")
+			select {
+			case response := <-rts.blockOutCh:
+				require.Equal(t, types.NodeID("aa"), response.To)
+				res, ok := response.Message.(*ssproto.LightBlockResponse)
+				require.True(t, ok)
+				receivedLB, err := types.LightBlockFromProto(res.LightBlock)
+				require.NoError(t, err)
+				require.NoError(t, receivedLB.ValidateBasic(lb.ChainID))
+				require.Equal(t, lb.ValidatorsHash, receivedLB.ValidatorSet.Hash())
+				require.Equal(t, tc.ready, receivedLB.ValidatorSet.HasPublicKeys)
+				if tc.ready {
+					require.Equal(t, original, res.LightBlock)
+				} else {
+					require.False(t, receivedLB.ValidatorSet.HasAnyPublicKeys())
+					require.Nil(t, res.LightBlock.ValidatorSet.Proposer.PubKey)
+				}
+				stored, err := lb.ToProto()
+				require.NoError(t, err)
+				require.Equal(t, original, stored)
+			case <-time.After(time.Second):
+				t.Fatal("expected light block response")
+			}
+		})
 	}
 }
 

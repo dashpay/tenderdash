@@ -170,7 +170,7 @@ func (suite *AddVoteTestSuite) TestAddVoteToVoteSet() {
 		eventFired = true
 		return nil
 	})
-	fn := addVoteToVoteSetFunc(suite.metrics, suite.publisher)
+	fn := addVoteToVoteSetFunc(suite.metrics, suite.publisher, nilWAL{}, log.NewNopLogger())
 	stateData := &StateData{
 		state: sm.State{
 			Validators: suite.valSet,
@@ -240,7 +240,7 @@ func (suite *AddVoteTestSuite) TestRejectedCatchupPrevotesPreserveAllowance() {
 	}
 	action := &AddVoteAction{
 		metrics: suite.metrics,
-		prevote: addVoteValidateVoteMw()(addVoteToVoteSetFunc(suite.metrics, suite.publisher)),
+		prevote: addVoteValidateVoteMw()(addVoteToVoteSetFunc(suite.metrics, suite.publisher, nilWAL{}, log.NewNopLogger())),
 	}
 	for round := int32(10); round < 13; round++ {
 		vote := &types.Vote{
@@ -301,7 +301,7 @@ func (suite *AddVoteTestSuite) TestAddVoteUpdateValidBlockMw() {
 	mockFn := func(_ctx context.Context, _stateData *StateData, _vote *types.Vote) (bool, error) {
 		return returnAdded, returnError
 	}
-	fn := addVoteUpdateValidBlockMw(suite.publisher)(mockFn)
+	fn := addVoteUpdateValidBlockMw(suite.publisher, &blockExecutor{logger: log.NewNopLogger()})(mockFn)
 	testCases := []struct {
 		presetVotes      []types.Vote
 		vote             types.Vote

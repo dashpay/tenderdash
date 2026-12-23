@@ -103,6 +103,37 @@ class ReleaseTests(unittest.TestCase):
         self.git("update-ref", "refs/remotes/origin/v9.0-dev", "origin/master")
         self.assertIn("origin/dev", self.plan(success=False))
 
+    def test_explicit_release_branch_preserves_frozen_candidate(self):
+        self.commit("release fix", "fix: release")
+        candidate = self.git("rev-parse", "HEAD").strip()
+        self.commit("later work", "fix: later")
+        self.git("update-ref", "refs/remotes/origin/v2.1-dev", "HEAD")
+        args = ("--release-branch", "v2.1-dev", "--source", candidate)
+        plan = self.plan(*args)
+        self.assertEqual(plan["integration"], "origin/v2.1-dev")
+        self.assertEqual(plan["integration_sha"], self.git("rev-parse", "HEAD").strip())
+        self.assertEqual(plan["preparation_base"], "v2.1-dev")
+        self.assertEqual(plan["source_sha"], candidate)
+        self.assertIn("release fix", plan["diff"])
+        self.assertNotIn("later", plan["commits"])
+        self.assertIn("lineage", self.plan("--source", candidate, success=False))
+
+    def test_release_branch_must_exist_and_contain_the_candidate(self):
+        args = ("--release-branch", "v2.1-dev")
+        self.assertIn("origin/v2.1-dev", self.plan(*args, success=False))
+        self.git("update-ref", "refs/remotes/origin/v2.1-dev", "origin/master")
+        self.assertIn("lineage", self.plan(*args, success=False))
+
+    def test_release_branch_is_restricted_to_versioned_next_releases(self):
+        for branch in ("master", "v2.1.0", "v2x1-dev", "v2.1-dev~1"):
+            with self.subTest(branch=branch):
+                error = self.plan("--release-branch", branch, success=False)
+                self.assertIn("vX.Y-dev", error)
+        error = self.plan(
+            "--release-branch", "v2.1-dev", "--mode", "hotfix", success=False
+        )
+        self.assertIn("--mode next", error)
+
     def test_backport_evidence_identifies_patch_already_on_stable(self):
         self.git("checkout", "-q", "-b", "stable", "origin/master")
         self.git("cherry-pick", "-x", self.dev)

@@ -58,6 +58,10 @@ func (env *Environment) BroadcastTxSync(ctx context.Context, req *coretypes.Requ
 // DeliverTx result.
 // More: https://docs.tendermint.com/master/rpc/#/Tx/broadcast_tx_sync
 func (env *Environment) BroadcastTx(ctx context.Context, req *coretypes.RequestBroadcastTx) (*coretypes.ResultBroadcastTx, error) {
+	if height, ok := env.indexedTxHeight(req.Tx); ok {
+		return nil, types.ErrTxAlreadyCommitted{Height: height}
+	}
+
 	var cancel context.CancelFunc
 
 	if env.Config.TimeoutBroadcastTx > 0 {
@@ -100,6 +104,10 @@ func (env *Environment) BroadcastTx(ctx context.Context, req *coretypes.RequestB
 // BroadcastTxCommit returns with the responses from CheckTx and DeliverTx.
 // More: https://docs.tendermint.com/master/rpc/#/Tx/broadcast_tx_commit
 func (env *Environment) BroadcastTxCommit(ctx context.Context, req *coretypes.RequestBroadcastTx) (*coretypes.ResultBroadcastTxCommit, error) {
+	if height, ok := env.indexedTxHeight(req.Tx); ok {
+		return nil, types.ErrTxAlreadyCommitted{Height: height}
+	}
+
 	resCh := make(chan *abci.ResponseCheckTx, 1)
 	err := env.Mempool.CheckTx(
 		ctx,
@@ -173,6 +181,28 @@ func (env *Environment) BroadcastTxCommit(ctx context.Context, req *coretypes.Re
 			}
 		}
 	}
+}
+
+// indexedTxHeight returns the height at which the transaction index recorded
+// tx as committed. It reports false if the index is disabled, does not hold
+// tx, or cannot be read.
+func (env *Environment) indexedTxHeight(tx types.Tx) (int64, bool) {
+	for _, sink := range env.EventSinks {
+		if sink.Type() != indexer.KV {
+			continue
+		}
+		r, err := sink.GetTxByHash(tx.Hash())
+		if err != nil {
+			env.Logger.Error("cannot look up a broadcast transaction in the transaction index; checking it as new",
+				"tx", tx.Hash(), "err", err)
+			return 0, false
+		}
+		if r == nil {
+			return 0, false
+		}
+		return r.Height, true
+	}
+	return 0, false
 }
 
 // UnconfirmedTxs gets unconfirmed transactions from the mempool in order of priority.

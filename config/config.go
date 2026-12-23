@@ -148,6 +148,9 @@ func (cfg *Config) ValidateBasic() error {
 		}
 	}
 
+	if err := cfg.PrivValidator.ValidateBasic(); err != nil {
+		errs = multierror.Append(errs, fmt.Errorf("error in [priv-validator] section: %w", err))
+	}
 	if err := cfg.RPC.ValidateBasic(); err != nil {
 		errs = multierror.Append(errs, fmt.Errorf("error in [rpc] section: %w", err))
 	}
@@ -384,19 +387,8 @@ type PrivValidatorConfig struct {
 	// Path to the JSON file containing the last sign state of a validator
 	State string `mapstructure:"state-file"`
 
-	// TCP or UNIX socket address for Tendermint to listen on for
-	// connections from an external PrivValidator process
-	ListenAddr string `mapstructure:"laddr"`
-
-	// Client certificate generated while creating needed files for secure connection.
-	// If a remote validator address is provided but no certificate, the connection will be insecure
-	ClientCertificate string `mapstructure:"client-certificate-file"`
-
-	// Client key generated while creating certificates for secure connection
-	ClientKey string `mapstructure:"client-key-file"`
-
-	// Path Root Certificate Authority used to sign both client and server certificates
-	RootCA string `mapstructure:"root-ca-file"`
+	// DeprecatedListenAddr is decoded only to reject configs selecting the removed signer.
+	DeprecatedListenAddr string `mapstructure:"laddr"`
 
 	// RPC port for Tendermint to query for
 	// an external PrivValidator process
@@ -422,21 +414,6 @@ func DefaultPrivValidatorConfig() *PrivValidatorConfig {
 	}
 }
 
-// ClientKeyFile returns the full path to the priv_validator_key.json file
-func (cfg *PrivValidatorConfig) ClientKeyFile() string {
-	return rootify(cfg.ClientKey, cfg.RootDir)
-}
-
-// ClientCertificateFile returns the full path to the priv_validator_key.json file
-func (cfg *PrivValidatorConfig) ClientCertificateFile() string {
-	return rootify(cfg.ClientCertificate, cfg.RootDir)
-}
-
-// CertificateAuthorityFile returns the full path to the priv_validator_key.json file
-func (cfg *PrivValidatorConfig) RootCAFile() string {
-	return rootify(cfg.RootCA, cfg.RootDir)
-}
-
 // KeyFile returns the full path to the priv_validator_key.json file
 func (cfg *PrivValidatorConfig) KeyFile() string {
 	return rootify(cfg.Key, cfg.RootDir)
@@ -447,17 +424,12 @@ func (cfg *PrivValidatorConfig) StateFile() string {
 	return rootify(cfg.State, cfg.RootDir)
 }
 
-func (cfg *PrivValidatorConfig) AreSecurityOptionsPresent() bool {
-	switch {
-	case cfg.RootCA == "":
-		return false
-	case cfg.ClientKey == "":
-		return false
-	case cfg.ClientCertificate == "":
-		return false
-	default:
-		return true
+// ValidateBasic rejects configuration selecting an unsupported signer.
+func (cfg *PrivValidatorConfig) ValidateBasic() error {
+	if cfg != nil && cfg.DeprecatedListenAddr != "" {
+		return errors.New("priv-validator.laddr: the socket and gRPC remote signer has been removed; use core-rpc-host or the file PV")
 	}
+	return nil
 }
 
 //-----------------------------------------------------------------------------
@@ -808,6 +780,16 @@ type P2PConfig struct { //nolint: maligned
 	// Rate at which packets can be received, in bytes/second
 	RecvRate int64 `mapstructure:"recv-rate"`
 
+	// RecvBudgetBytes bounds the memory shared by receive-path message assembly
+	// buffers across all connections, on top of a 2 MiB allowance per
+	// connection for channels whose messages are at most 1 MiB. A failed
+	// reservation drops the message. The first shared reservation attempt
+	// starts a deadline of one pong timeout plus time to receive the channel
+	// maximum at RecvRate (only the timeout if zero).
+	// A zero budget disables the shared limit, the deadline and the per-channel
+	// inbound queue byte caps.
+	RecvBudgetBytes int64 `mapstructure:"recv-budget-bytes"`
+
 	// Peer connection configuration.
 	HandshakeTimeout time.Duration `mapstructure:"handshake-timeout"`
 	DialTimeout      time.Duration `mapstructure:"dial-timeout"`
@@ -836,8 +818,9 @@ func DefaultP2PConfig() *P2PConfig {
 		// Ethernet is 1500 - 20 -20 = 1460
 		// Source: https://stackoverflow.com/a/3074427/820520
 		MaxPacketMsgPayloadSize: 1400,
-		SendRate:                5120000, // 5 mB/s
-		RecvRate:                5120000, // 5 mB/s
+		SendRate:                5120000,   // 5 mB/s
+		RecvRate:                5120000,   // 5 mB/s
+		RecvBudgetBytes:         536870912, // 512 MiB
 		HandshakeTimeout:        20 * time.Second,
 		DialTimeout:             3 * time.Second,
 		QueueType:               "simple-priority",
@@ -871,6 +854,9 @@ func (cfg *P2PConfig) ValidateBasic() error {
 	}
 	if cfg.RecvRate < 0 {
 		return fmt.Errorf("recv-rate must be >= 0 bytes/second, got %d", cfg.RecvRate)
+	}
+	if cfg.RecvBudgetBytes < 0 {
+		return fmt.Errorf("recv-budget-bytes must be >= 0 bytes (0 disables it), got %d", cfg.RecvBudgetBytes)
 	}
 	maxConnections := cfg.EffectiveMaxConnections()
 	if cfg.MaxOutgoingConnections > maxConnections {
@@ -921,6 +907,12 @@ type MempoolConfig struct {
 	// Size of the cache (used to filter transactions we saw earlier) in transactions
 	// Should be much bigger than mempool size.
 	CacheSize int `mapstructure:"cache-size"`
+
+	// Size of the cache of committed transactions, in transactions.
+	// Resubmitting a transaction in this cache over RPC returns the error
+	// TxAlreadyCommitted with the commit height; peers' copies are dropped.
+	// 0 disables the cache.
+	CommittedCacheSize int `mapstructure:"committed-cache-size"`
 
 	// Do not remove invalid transactions from the cache (default: false)
 	// Set to true if it's not possible for any invalid transaction to become
@@ -983,13 +975,14 @@ func DefaultMempoolConfig() *MempoolConfig {
 		Broadcast: true,
 		// Each signature verification takes .5ms, Size reduced until we implement
 		// ABCI Recheck
-		Size:           5000,
-		MaxTxsBytes:    1024 * 1024 * 1024, // 1GB
-		CacheSize:      10000,
-		MaxTxBytes:     1024 * 1024, // 1MB
-		TTLDuration:    0 * time.Second,
-		TTLNumBlocks:   0,
-		TimeoutCheckTx: 0,
+		Size:               5000,
+		MaxTxsBytes:        1024 * 1024 * 1024, // 1GB
+		CacheSize:          10000,
+		CommittedCacheSize: 10000,
+		MaxTxBytes:         1024 * 1024, // 1MB
+		TTLDuration:        0 * time.Second,
+		TTLNumBlocks:       0,
+		TimeoutCheckTx:     0,
 	}
 }
 
@@ -1011,6 +1004,9 @@ func (cfg *MempoolConfig) ValidateBasic() error {
 	}
 	if cfg.CacheSize < 0 {
 		return errors.New("cache-size can't be negative")
+	}
+	if cfg.CommittedCacheSize < 0 {
+		return errors.New("committed-cache-size can't be negative")
 	}
 	if cfg.MaxTxBytes < 0 {
 		return errors.New("max-tx-bytes can't be negative")

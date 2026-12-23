@@ -99,16 +99,21 @@ func (c *EnterPrecommitAction) Execute(ctx context.Context, stateEvent StateEven
 	}
 	// At this point, +2/3 prevoted for a particular block.
 
-	// If we never received a proposal for this block, we must precommit nil
+	// Without a proposal or its block, precommit nil. Process a held polka block
+	// so that peer precommits for it verify.
 	if stateData.Proposal == nil || stateData.ProposalBlock == nil {
 		logger.Debug("precommit step; did not receive proposal, precommitting nil")
+		c.blockExec.processPolkaBlock(ctx, &stateData.RoundState)
 		c.voteSigner.signAddVote(ctx, stateData, tmproto.PrecommitType, types.BlockID{})
 		return nil
 	}
 
-	// If the proposal time does not match the block time, precommit nil.
+	// If the proposal time does not match the block time, precommit nil. The
+	// polka block is still processed, before our precommit can move the round
+	// on, so that precommits for it verify.
 	if !stateData.Proposal.Timestamp.Equal(stateData.ProposalBlock.Header.Time) {
 		logger.Error("precommit step: proposal timestamp not equal; precommitting nil")
+		c.blockExec.processPolkaBlock(ctx, &stateData.RoundState)
 		c.voteSigner.signAddVote(ctx, stateData, tmproto.PrecommitType, types.BlockID{})
 		return nil
 	}
@@ -129,8 +134,8 @@ func (c *EnterPrecommitAction) Execute(ctx context.Context, stateEvent StateEven
 	// Precommitting nil is always safe and the lock is kept as it is. Honest
 	// validators that received the proposal for the block precommit it, and a
 	// later proposer re-proposes its valid block with this round as its POL round.
-	lockedMatches := stateData.LockedBlock.BlockID(stateData.LockedBlockParts).Equals(blockID)
-	proposalMatches := stateData.ProposalBlock.BlockID(stateData.ProposalBlockParts).Equals(blockID)
+	lockedMatches := stateData.LockedBlockHasID(blockID)
+	proposalMatches := stateData.ProposalBlockHasID(blockID)
 	if !proposalMatches && lockedMatches {
 		logger.Error("precommit step: +2/3 prevoted locked block, but this round's proposal is for another block; precommitting nil",
 			"locked_block", blockID.Hash,

@@ -13,6 +13,7 @@ import (
 	dbm "github.com/dashpay/tenderdash/libs/db"
 
 	"github.com/dashpay/tenderdash/crypto"
+	"github.com/dashpay/tenderdash/crypto/bls12381"
 	tmrand "github.com/dashpay/tenderdash/libs/rand"
 	"github.com/dashpay/tenderdash/types"
 	"github.com/dashpay/tenderdash/version"
@@ -98,6 +99,36 @@ func Test_LightBlockBefore(t *testing.T) {
 
 	_, err = dbStore.LightBlockBefore(2)
 	require.Error(t, err)
+}
+
+func TestLightStoreReloadKeepsInconsistentLegacyPublicKeys(t *testing.T) {
+	legacy := randLightBlock(context.Background(), t, 2)
+	legacy.ValidatorSet.HasPublicKeys = false
+	legacy.ValidatorSet.Validators[0].PubKey = bls12381.GenPrivKey().PubKey()
+	require.NoError(t, legacy.ValidatorSet.ValidateBasic())
+	wire, err := legacy.ToProto()
+	require.NoError(t, err)
+	_, err = types.LightBlockFromProto(wire)
+	require.ErrorContains(t, err, "incorrect recovered threshold public key")
+
+	database := dbm.NewMemDB()
+	require.NoError(t, New(database).SaveLightBlock(legacy))
+	reopened := New(database)
+	for _, tc := range []struct {
+		name   string
+		read   func(int64) (*types.LightBlock, error)
+		height int64
+	}{
+		{"LightBlock", reopened.LightBlock, legacy.Height},
+		{"LightBlockBefore", reopened.LightBlockBefore, legacy.Height + 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := tc.read(tc.height)
+			require.NoError(t, err)
+			require.Equal(t, legacy.Height, got.Height)
+			require.Equal(t, legacy.ValidatorSet, got.ValidatorSet)
+		})
+	}
 }
 
 func Test_Prune(t *testing.T) {

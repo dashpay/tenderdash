@@ -225,8 +225,9 @@ POL round's prevotes already have a majority) → `EnterPrevote(h, Round)`.
 Step `Prevote` is set on return. A failure in step 1, or `ErrBlockRejected`
 (application `REJECT`) or `ErrInvalidBlock` (`ValidateBlock` before the call,
 `ValidateBlockWithRoundState` after it) in step 2, yields a **nil prevote**
-instead. Any other step-2 error — transport failure, `UNKNOWN` status or a
-malformed response — **panics** the node (`prevoter.handleError`). **⇢** [Prevote rule](./consensus-transitions.md#prevote-decision-prevoterdo).
+instead. Any other step-2 error — a transport failure, or a malformed response
+(`sm.ErrMalformedResponse`, including an `UNKNOWN` status or any other status
+value than `ACCEPT` and `REJECT`) — **panics** the node (`prevoter.handleError`). **⇢** [Prevote rule](./consensus-transitions.md#prevote-decision-prevoterdo).
 
 ### 6. Collecting prevotes
 

@@ -27,15 +27,17 @@ var (
 
 // StateDataStore is a state-data store
 type StateDataStore struct {
-	mtx            sync.Mutex
-	roundState     cstypes.RoundState
-	committedState sm.State
-	metrics        *Metrics
-	logger         log.Logger
-	config         *config.ConsensusConfig
-	emitter        *eventemitter.EventEmitter
-	replayMode     bool
-	version        int64
+	mtx               sync.Mutex
+	roundState        cstypes.RoundState
+	committedState    sm.State
+	metrics           *Metrics
+	logger            log.Logger
+	config            *config.ConsensusConfig
+	emitter           *eventemitter.EventEmitter
+	replayMode        bool
+	version           int64
+	localProTxHash    types.ProTxHash
+	missingKeysQuorum string
 }
 
 // NewStateDataStore creates and returns a new state-data store
@@ -102,21 +104,58 @@ func (s *StateDataStore) update(candidate StateData) error {
 	if candidate.version != s.version {
 		return fmt.Errorf("mismatch state-data versions actual %d want %d", candidate.version, s.version)
 	}
+	readinessChanged := candidate.Height != s.roundState.Height || candidate.Validators != s.roundState.Validators
 	s.roundState = candidate.RoundState
 	if s.committedState.LastBlockHeight == 0 || s.committedState.LastBlockHeight < candidate.state.LastBlockHeight {
 		// fires the event to update committed-state in those components that have a reference with this data
 		s.emitter.Emit(committedStateUpdateEventName, candidate.state)
 	}
 	s.committedState = candidate.state
+	if readinessChanged {
+		s.reportQuorumKeyReadiness()
+	}
 	s.version++
 	return nil
 }
 
 func (s *StateDataStore) Subscribe(evsw *eventemitter.EventEmitter) {
+	evsw.AddListener(setPrivValidatorEventName, func(obj eventemitter.EventData) error {
+		s.mtx.Lock()
+		defer s.mtx.Unlock()
+		s.localProTxHash = obj.(privValidator).ProTxHash.Copy()
+		s.reportQuorumKeyReadiness()
+		return nil
+	})
 	evsw.AddListener(setReplayModeEventName, func(obj eventemitter.EventData) error {
 		s.UpdateReplayMode(obj.(bool))
 		return nil
 	})
+}
+
+// Called with s.mtx held, after installing active state or the local identity.
+func (s *StateDataStore) reportQuorumKeyReadiness() {
+	if s.metrics == nil || s.logger == nil {
+		return
+	}
+	vals := s.roundState.Validators
+	if vals.IsNilOrEmpty() || len(s.localProTxHash) == 0 ||
+		!vals.HasProTxHash(s.localProTxHash) || vals.HasPublicKeys {
+		s.metrics.ValidatorMissingQuorumKeys.Set(0)
+		if s.missingKeysQuorum != "" && vals != nil && vals.HasPublicKeys &&
+			vals.QuorumHash.String() == s.missingKeysQuorum {
+			s.logger.Info("quorum member public keys restored",
+				"quorum_hash", s.missingKeysQuorum, "height", s.roundState.Height)
+		}
+		s.missingKeysQuorum = ""
+		return
+	}
+	s.metrics.ValidatorMissingQuorumKeys.Set(1)
+	quorum := vals.QuorumHash.String()
+	if s.missingKeysQuorum != quorum {
+		s.logger.Error("active validator is missing quorum member public keys; waiting for an application validator-set update",
+			"quorum_hash", quorum, "height", s.roundState.Height)
+		s.missingKeysQuorum = quorum
+	}
 }
 
 // StateData is a copy of the current RoundState and state.State stored in the store
@@ -390,7 +429,7 @@ func (s *StateData) updateValidBlock() bool {
 	s.ValidRound = s.Round
 	// we only update valid block if it's not set already; otherwise we might overwrite the recv time
 	blockID := s.ProposalBlock.BlockID(s.ProposalBlockParts)
-	if !s.ValidBlock.BlockID(s.ValidBlockParts).Equals(blockID) {
+	if !s.ValidBlockHasID(blockID) {
 		s.ValidBlock = s.ProposalBlock
 		// Only a proposal for this block dates it; one for another block measures
 		// the arrival of something else and is dropped as stale moments later. With
@@ -487,12 +526,13 @@ func (s *StateData) readyToApplyCommit(
 		return false, fmt.Errorf("error verifying commit: %w", err)
 	}
 
-	// Matching complete parts already determine the block; a conflicting hash
+	// Matching complete parts already determine the block; a conflicting BlockID
 	// cannot be resolved by parking the commit and waiting for more parts.
 	if s.ProposalBlock != nil && s.ProposalBlockParts.IsComplete() &&
 		s.ProposalBlockParts.HasHeader(commit.BlockID.PartSetHeader) &&
-		!s.ProposalBlock.HashesTo(commit.BlockID.Hash) {
-		return false, errors.New("cannot accept commit; retained block does not hash to commit hash")
+		!s.ProposalBlockHasID(commit.BlockID) {
+		return false, fmt.Errorf("cannot accept commit; retained block %s does not match the commit BlockID",
+			mismatchedBlockIDField(s.ProposalBlock, commit.BlockID))
 	}
 
 	if ignoreProposalBlock {
@@ -589,7 +629,7 @@ func (s *StateData) retargetTo(blockID types.BlockID, reason retargetReason) {
 		s.ProposalBlock = nil
 		s.metrics.MarkBlockGossipStarted()
 		s.ProposalBlockParts = types.NewPartSetFromHeader(blockID.PartSetHeader)
-	} else if !s.ProposalBlock.HashesTo(blockID.Hash) {
+	} else if !s.ProposalBlockHasID(blockID) {
 		s.ProposalBlock = nil
 	}
 }
@@ -611,13 +651,10 @@ func (s *StateData) dropStaleProposal(blockID types.BlockID, reason retargetReas
 }
 
 // holdsProposalBlock reports whether the round state already carries the block blockID
-// names, as an assembled block under a part set built from the same header.
+// names, as an assembled block under a part set built from the same header. A missing
+// part set is excluded: IsIdentifiedBy would rebuild one from the block.
 func (s *StateData) holdsProposalBlock(blockID types.BlockID) bool {
-	return s.ProposalBlock.HashesTo(blockID.Hash) && s.ProposalBlockParts.HasHeader(blockID.PartSetHeader)
-}
-
-func (s *StateData) isLockedBlockEqual(blockID types.BlockID) bool {
-	return s.LockedBlock.HashesTo(blockID.Hash)
+	return s.ProposalBlockParts != nil && s.ProposalBlockHasID(blockID)
 }
 
 // replaceProposalBlockOnLockedBlock repoints the round state at blockID using the
@@ -628,9 +665,9 @@ func (s *StateData) isLockedBlockEqual(blockID types.BlockID) bool {
 // with the block, which is dropping a Proposal describing something else.
 func (s *StateData) replaceProposalBlockOnLockedBlock(blockID types.BlockID) {
 	// The Locked* fields no longer matter.
-	// Move them over to ProposalBlock if they match the commit hash,
+	// Move them over to ProposalBlock if they are the committed block,
 	// otherwise they'll be cleared in updateToState.
-	if !s.isLockedBlockEqual(blockID) {
+	if !s.LockedBlockHasID(blockID) {
 		return
 	}
 	s.dropStaleProposal(blockID, retargetOnLockedBlock)
@@ -729,8 +766,9 @@ func (s *StateData) isValidForPrevote() error {
 		return errPrevoteTimestampNotEqual
 	}
 
-	// if this block was not validated yet, we check if it's timely
-	if !s.ProposalBlock.HashesTo(s.ValidBlock.Hash()) {
+	// if this block was not validated yet, we check if it's timely; only the
+	// complete BlockID tells the valid block apart from one sharing its hash
+	if s.ValidBlock == nil || !s.ValidBlockHasID(s.ProposalBlock.BlockID(s.ProposalBlockParts)) {
 		if err := s.proposalIsTimely(); err != nil {
 			return err
 		}

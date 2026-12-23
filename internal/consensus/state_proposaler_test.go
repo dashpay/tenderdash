@@ -452,6 +452,7 @@ func (suite *ProposalerTestSuite) TestVerifyProposal() {
 		{
 			proposal: &proposalH100R0wrongSig,
 			rs: cstypes.RoundState{
+				Commit:           &types.Commit{Height: proposalH100R0.Height, Round: proposalH100R0.Round, BlockID: blockID},
 				Validators:       suite.mockValSet,
 				ProposerSelector: suite.proposerSelector,
 				Height:           proposalH100R0wrongSig.Height,

@@ -16,6 +16,7 @@ import (
 	tmbytes "github.com/dashpay/tenderdash/libs/bytes"
 	tmtime "github.com/dashpay/tenderdash/libs/time"
 	tmstate "github.com/dashpay/tenderdash/proto/tendermint/state"
+	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	tmversion "github.com/dashpay/tenderdash/proto/tendermint/version"
 	"github.com/dashpay/tenderdash/types"
 	"github.com/dashpay/tenderdash/version"
@@ -223,6 +224,10 @@ func (state *State) ToProto() (*tmstate.State, error) {
 
 // FromProto takes a state proto message & returns the local state type
 func FromProto(pb *tmstate.State) (*State, error) { //nolint:golint
+	return stateFromProto(pb, types.ValidatorSetFromProto)
+}
+
+func stateFromProto(pb *tmstate.State, decodeValidatorSet func(*tmproto.ValidatorSet) (*types.ValidatorSet, error)) (*State, error) {
 	if pb == nil {
 		return nil, errors.New("nil State")
 	}
@@ -244,14 +249,14 @@ func FromProto(pb *tmstate.State) (*State, error) { //nolint:golint
 
 	state.LastCoreChainLockedBlockHeight = pb.LastCoreChainLockedBlockHeight
 
-	state.Validators, err = types.ValidatorSetFromProto(pb.Validators)
+	state.Validators, err = decodeValidatorSet(pb.Validators)
 	if err != nil && (!state.IsInitialHeight() || !errors.Is(err, types.ErrValidatorSetNilOrEmpty)) {
 		return nil, err
 	}
 
 	state.LastValidators = types.NewEmptyValidatorSet()
 	if !state.IsInitialHeight() { // At Block initial-height LastValidators is nil
-		state.LastValidators, err = types.ValidatorSetFromProto(pb.LastValidators)
+		state.LastValidators, err = decodeValidatorSet(pb.LastValidators)
 		if err != nil {
 			return nil, err
 		}
@@ -391,15 +396,11 @@ func MakeGenesisState(genDoc *types.GenesisDoc) (State, error) {
 		validatorSet = types.NewValidatorSet(nil, nil, genDoc.QuorumType, nil, false, valParams)
 	} else {
 		validators := make([]*types.Validator, len(genDoc.Validators))
-		hasAllPublicKeys := true
 		for i, val := range genDoc.Validators {
 			validators[i] = types.NewValidatorDefaultVotingPower(val.PubKey, val.ProTxHash)
-			if val.PubKey == nil {
-				hasAllPublicKeys = false
-			}
 		}
-		validatorSet = types.NewValidatorSet(
-			validators, genDoc.ThresholdPublicKey, genDoc.QuorumType, genDoc.QuorumHash, hasAllPublicKeys, valParams,
+		validatorSet = types.NewValidatorSetCheckPublicKeys(
+			validators, genDoc.ThresholdPublicKey, genDoc.QuorumType, genDoc.QuorumHash, valParams,
 		)
 	}
 

@@ -2,6 +2,7 @@ package state
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 
 	"github.com/rs/zerolog"
@@ -197,13 +198,25 @@ func (candidate *CurrentRoundState) populateValsetUpdates() error {
 
 	candidate.NextValidators = newValSet
 
-	if updateSource != InitChainSource && update != nil && len(update.ValidatorUpdates) > 0 {
+	if updateSource != InitChainSource && validatorSetChanged(update, base.Validators, newValSet) {
 		candidate.LastHeightValidatorsChanged = candidate.GetHeight() + 1
 	} else {
 		candidate.LastHeightValidatorsChanged = base.LastHeightValidatorsChanged
 	}
 
 	return nil
+}
+
+func validatorSetChanged(update *abci.ValidatorSetUpdate, prev, next *types.ValidatorSet) bool {
+	if prev.VotingPowerThreshold != next.VotingPowerThreshold {
+		return true
+	}
+	if update == nil {
+		return false
+	}
+	return len(update.ValidatorUpdates) > 0 ||
+		!bytes.Equal(prev.QuorumHash, next.QuorumHash) ||
+		!next.ThresholdPublicKey.Equals(prev.ThresholdPublicKey)
 }
 
 // RoundParams contains parameters received from ABCI which are necessary for reaching a consensus
@@ -329,11 +342,10 @@ func valsetUpdate(
 			if params.VotingPowerThreshold != nil {
 				nValSet.VotingPowerThreshold = *params.VotingPowerThreshold
 			}
-		} else {
-			// if we don't have proTxHash, NewValidatorSetWithLocalNodeProTxHash behaves like NewValidatorSet
-			nValSet = types.NewValidatorSetCheckPublicKeys(validatorUpdates, thresholdPubKey,
-				currentVals.QuorumType, quorumHash, &params)
+			return nValSet, validateSameQuorumUpdate(nValSet, currentVals.HasPublicKeys, validatorUpdates)
 		}
+		nValSet = types.NewValidatorSetCheckPublicKeys(validatorUpdates, thresholdPubKey,
+			currentVals.QuorumType, quorumHash, &params)
 	} else {
 		// validators not changed, but we might have a new quorum hash or threshold public key
 		if !quorumHash.IsZero() {
@@ -350,4 +362,30 @@ func valsetUpdate(
 	}
 
 	return nValSet, nValSet.ValidateBasic()
+}
+
+func validateSameQuorumUpdate(vals *types.ValidatorSet, hadPublicKeys bool, updates []*types.Validator) error {
+	if hadPublicKeys && !vals.HasPublicKeys {
+		return errors.New("same-quorum update leaves a ready validator set without complete public key shares")
+	}
+	if hadPublicKeys || !vals.HasPublicKeys {
+		return vals.ValidateBasic()
+	}
+	newShares := 0
+	for _, update := range updates {
+		if update.VotingPower > 0 && update.PubKey != nil {
+			newShares++
+		}
+	}
+	if newShares == vals.Size() {
+		return vals.ValidateBasic()
+	}
+
+	// Unchanged shares may come from a legacy snapshot with unverified keys.
+	vals.HasPublicKeys = false
+	if err := vals.ValidateBasic(); err != nil {
+		return err
+	}
+	vals.HasPublicKeys = vals.ValidatePublicKeys() == nil
+	return nil
 }

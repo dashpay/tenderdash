@@ -411,7 +411,8 @@ that does not validate against Tenderdash's committed state (for example a wrong
 height, chain ID or last block ID) is never sent to the application and produces
 a nil prevote, as do a well-formed application rejection and a block/header
 mismatch with the application's answer;
-unknown status, malformed results and transport errors are fatal on this path.
+a status other than `ACCEPT` and `REJECT` (including `UNKNOWN`), malformed results
+and transport errors are fatal on this path.
 See the exact [prevote decision](../consensus/consensus-transitions.md#prevote-decision-prevoterdo).
 
 Processing also occurs for commit application and can repeat after another round
@@ -755,10 +756,15 @@ enum ProposalStatus {
 
 * **Usage**:
 * Used within the [ProcessProposal](#processproposal) response.
-    * If `Status` is `UNKNOWN`, a problem happened in the Application. Tenderdash will assume the application is faulty and crash.
+    * If `Status` is `UNKNOWN`, or a value not listed in the enum, a problem happened in the Application.
+      On the prevote path, and where Tenderdash must process the block to commit it, Tenderdash assumes
+      the application is faulty and crashes. See [ProcessProposal](#processproposal) for each call path.
     * If `Status` is `ACCEPT`, the application finds the proposal valid. Tenderdash still validates
-      the returned execution results, which can reject the block. On the prevote path, the lock and
-      POL rules then decide between a prevote for the block and a nil prevote.
+      the returned execution results. On the prevote path, results that disagree with the block give a
+      nil prevote, and malformed results (wrong app hash size, transaction results not matching the
+      transactions, an invalid consensus-parameter or validator-set update) are fatal, as for
+      `UNKNOWN`; otherwise the lock and POL rules decide between a prevote for the block and a nil
+      prevote. See [ProcessProposal](#processproposal) for the other call paths.
     * If `Status` is `REJECT`, the application finds the proposal invalid. On the prevote path,
       Tenderdash prevotes nil; during commit processing or replay, the call fails and the block
       is not applied. See [ProcessProposal](#processproposal) for each call path.

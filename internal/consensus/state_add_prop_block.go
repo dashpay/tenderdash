@@ -314,7 +314,8 @@ func (e *ProposalCompletedEvent) GetType() EventType {
 }
 
 type ProposalCompletedAction struct {
-	logger log.Logger
+	logger    log.Logger
+	blockExec *blockExecutor
 }
 
 func (c *ProposalCompletedAction) Execute(ctx context.Context, stateEvent StateEvent) error {
@@ -327,7 +328,7 @@ func (c *ProposalCompletedAction) Execute(ctx context.Context, stateEvent StateE
 	prevotes := stateData.Votes.Prevotes(stateData.Round)
 	blockID, hasTwoThirds := prevotes.TwoThirdsMajority()
 	if hasTwoThirds && !blockID.IsNil() && (stateData.ValidRound < stateData.Round) {
-		if stateData.ProposalBlock.BlockID(stateData.ProposalBlockParts).Equals(blockID) {
+		if stateData.ProposalBlockHasID(blockID) {
 			c.logger.Debug("updating valid block to new proposal block",
 				"valid_round", stateData.Round,
 				"valid_block_hash", tmstrings.LazyBlockHash(stateData.ProposalBlock))
@@ -384,5 +385,6 @@ func (c *ProposalCompletedAction) Execute(ctx context.Context, stateEvent StateE
 		// Transit to EnterPrecommit
 		return stateEvent.Ctrl.Dispatch(ctx, &TryFinalizeCommitEvent{Height: height}, stateData)
 	}
+	c.blockExec.processPolkaBlock(ctx, &stateData.RoundState)
 	return nil
 }

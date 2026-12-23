@@ -480,3 +480,23 @@ func (s *testSub) mustFail(ctx context.Context, want error) {
 	}
 	require.ErrorIs(s.t, err, want)
 }
+
+// An unsubscribe naming a subscription ID along with the query removes only
+// that subscription, never a later one registered under the same query.
+func TestUnsubscribeByIDKeepsReplacement(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s := newTestServer(ctx, t, log.NewNopLogger())
+	q := query.MustCompile(`tm.events.type='NewBlock'`)
+	args := pubsub.SubscribeArgs{ClientID: clientID, Query: q}
+
+	old, err := s.SubscribeWithArgs(ctx, args)
+	require.NoError(t, err)
+	require.NoError(t, s.Unsubscribe(ctx, pubsub.UnsubscribeArgs{Subscriber: clientID, Query: q}))
+	_, err = s.SubscribeWithArgs(ctx, args)
+	require.NoError(t, err)
+
+	err = s.Unsubscribe(ctx, pubsub.UnsubscribeArgs{Subscriber: clientID, Query: q, ID: old.ID()})
+	require.ErrorIs(t, err, pubsub.ErrSubscriptionNotFound)
+	require.Equal(t, 1, s.NumClientSubscriptions(clientID))
+}

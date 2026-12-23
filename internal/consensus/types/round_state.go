@@ -211,6 +211,23 @@ func (rs *RoundState) BlockID() types.BlockID {
 	return rs.ProposalBlock.BlockID(rs.ProposalBlockParts)
 }
 
+// ProposalBlockHasID reports whether blockID is the complete BlockID of the proposal
+// block under its part set: hash, part set header and state ID. An empty slot matches
+// no BlockID, not even the zero one.
+func (rs *RoundState) ProposalBlockHasID(blockID types.BlockID) bool {
+	return rs.ProposalBlock.IsIdentifiedBy(rs.ProposalBlockParts, blockID)
+}
+
+// LockedBlockHasID is ProposalBlockHasID for the locked block.
+func (rs *RoundState) LockedBlockHasID(blockID types.BlockID) bool {
+	return rs.LockedBlock.IsIdentifiedBy(rs.LockedBlockParts, blockID)
+}
+
+// ValidBlockHasID is ProposalBlockHasID for the valid block.
+func (rs *RoundState) ValidBlockHasID(blockID types.BlockID) bool {
+	return rs.ValidBlock.IsIdentifiedBy(rs.ValidBlockParts, blockID)
+}
+
 // CompleteProposalEvent returns information about a proposed block as an event.
 func (rs *RoundState) CompleteProposalEvent() types.EventDataCompleteProposal {
 	return types.EventDataCompleteProposal{

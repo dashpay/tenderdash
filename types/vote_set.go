@@ -277,13 +277,9 @@ func (voteSet *VoteSet) addVote(
 	}
 
 	// If we already know of this vote, return false.
-	if existing, ok := voteSet.getVote(valIndex, blockKey); ok {
-		if bytes.Equal(existing.BlockSignature, vote.BlockSignature) {
-			return false, nil // duplicate
-		}
-		return false, fmt.Errorf(
-			"existing vote: %v; new vote: %v: %w", existing, vote, ErrVoteNonDeterministicSignature,
-		)
+	existing, known := voteSet.getVote(valIndex, blockKey)
+	if known && bytes.Equal(existing.BlockSignature, vote.BlockSignature) {
+		return false, nil // duplicate
 	}
 
 	// Check signature, unless the caller brings evidence that this exact vote
@@ -325,6 +321,13 @@ func (voteSet *VoteSet) addVote(
 		return false, ErrInvalidVoteSignature(
 			fmt.Errorf("failed to verify vote with ChainID %s and PubKey %s ProTxHash %s: %w",
 				voteSet.chainID, val.PubKey, val.ProTxHash, err))
+	}
+	// BLS signatures are deterministic: a second signature of a known vote is
+	// non-deterministic only if it verifies; otherwise it is an invalid signature.
+	if known {
+		return false, fmt.Errorf(
+			"existing vote: %v; new vote: %v: %w", existing, vote, ErrVoteNonDeterministicSignature,
+		)
 	}
 
 	voteExtensionIdentity := ""

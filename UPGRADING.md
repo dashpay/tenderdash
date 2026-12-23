@@ -2,6 +2,142 @@
 
 This guide provides instructions for upgrading to specific versions of Tenderdash.
 
+## v2.1.0
+
+### RPC: `broadcast_tx*` now returns errors when the mempool drops an accepted transaction
+
+Previously the mempool reported a dropped transaction as accepted:
+`broadcast_tx` and `broadcast_tx_sync` answered `code 0`, and
+`broadcast_tx_commit` waited for a commit that never came, even when the
+mempool discarded the transaction because another transaction from the same
+sender was already pending or because the mempool was full with no
+lower-priority victims to evict. A duplicate-sender drop also left the
+discarded hash in the seen cache.
+
+- `broadcast_tx`, `broadcast_tx_sync`, and `broadcast_tx_commit` now return a
+  JSON-RPC error instead of reporting acceptance when the mempool does not
+  admit the transaction:
+  - `-32010` (`Tx from the same sender already exists in mempool`) when another
+    transaction with the same non-empty sender is already pending. The
+    discarded transaction is removed from the seen cache so resubmission can
+    succeed once the pending transaction leaves the mempool.
+  - `-32002` (`Mempool is full`) when the mempool is full and cannot evict
+    enough lower-priority transactions.
+
+**Mixed-version behavior (`rs-dapi` releases without the `-32010` / `-32002`
+mappings):** Pairing this Tenderdash release with `rs-dapi` releases without
+the `-32010` / `-32002` mappings causes `-32010` to surface as gRPC `Internal`
+and `-32002` to surface as `ResourceExhausted` without a `ratelimit-reset`
+header; both can trigger `rs-dapi-client`'s retry and ban policy (or evict
+the address from rotation when banning is disabled), depending on client
+settings.
+
+### Service lifecycle
+
+`WSRPCConnection` implementations must provide `Go(func(context.Context)) bool`
+so the server owns subscription workers.
+
+`WSClient.Stop` is safe to call repeatedly and concurrently, including after
+reconnect attempts run out. During a reconnect it now blocks until the context
+ends or the attempts run out, instead of returning while a reconnect could still
+start workers. Dials now observe that context and fail after ten seconds, including
+the one in `Start`, so a peer that never answers the handshake cannot block either
+call. Once the context ends, `Stop` waits at most for a write in progress to hit
+its ten-second deadline. It also joins `OnReconnect` callbacks, which must return
+once the context ends, and `Send` fails once the client has shut down. Stopping the
+HTTP RPC client also joins its event listener and resubscriptions.
+
+`rpc/jsonrpc/server.Serve` and `ServeTLS` always close the listener before
+returning, including when TLS setup fails. Cancellation now reaches request
+contexts, rejects new requests with 503, closes active connections instead of a
+one-second graceful shutdown, and returns only after every handler, including
+hijacked WebSocket sessions, has finished. They no longer log a startup line;
+one "RPC server stopped" line is logged on return.
+
+A node that fails after reserving its RPC listeners, or a seed node that fails
+startup, closes its databases and rejects another `Start`; construct a new node.
+In the same process that panics with `duplicate metrics collector registration
+attempted` for a seed, or for a node with Prometheus enabled, unless
+`Instrumentation.Namespace` differs. An RPC listener bind failure stays retryable
+and keeps the stores open, with no `service.Service` call to release them if you
+give up. Do not call a Dash Core `RPCClient` after `Close`: requests can block
+forever. Its `Close` waits at most five seconds for an in-flight request, but that
+does not bound node shutdown: a reactor stuck in a Dash Core call still blocks
+`Wait`, because the client has no HTTP timeout. `--shutdown-timeout` limits the
+node command's wait, not `Start` or embedders.
+
+Node shutdown keeps application connections, the event bus and the indexer on a
+dependency context until reactors have been joined, then releases them and the
+stores. After a node startup failure past RPC listener reservation, construct a
+fresh node graph.
+
+### RPC: resubmitting a committed transaction returns TxAlreadyCommitted
+
+`broadcast_tx`, `broadcast_tx_sync` and `broadcast_tx_commit` answer a
+transaction this node knows as committed with the new JSON-RPC error -32006,
+"Tx already committed", instead of -32000, "Tx already exists in cache", or a
+stored `CheckTx` rejection. The error's `data` is the commit height in decimal,
+for example `"12345"`. This holds whatever result the transaction was
+committed with. `broadcast_tx_async` reports no duplicates, as before.
+
+The node knows a committed transaction from a new cache of committed
+transactions, sized by `mempool.committed-cache-size` (default 10000, 0
+disables it), and, with the `kv` transaction index enabled, from the index,
+which keeps the answer available after the cache evicted the transaction.
+Peers' copies of a cached committed transaction are dropped without `CheckTx`.
+In Go, the mempool returns `types.ErrTxAlreadyCommitted`, which wraps
+`types.ErrTxInCache`.
+
+**Before you upgrade:** clients that treat -32000 as "this transaction is
+already known" must also handle -32006.
+
+### Receive-path memory is now bounded by default
+
+A new `[p2p]` key, `recv-budget-bytes` (default `536870912`, i.e. 512 MiB),
+caps the total memory held in receive-path message assembly buffers across all
+connections. A message stays counted until the router takes it, and a buffer
+that grows counts both its old and new size while it is copied. Each
+connection may also use 2 MiB of its own for channels whose messages are at
+most 1 MiB (such as consensus, evidence and peer exchange), so those messages
+are still accepted while large ones hold the shared budget, as long as the
+connection's own 2 MiB has room for them (including while a buffer grows).
+
+If you lower the shared limit, allow twice the sync channel's maximum message
+size per concurrent response, plus room for other traffic. This covers both
+buffers during growth, even if the response itself is smaller. If the node
+cannot reserve the next buffer, it releases the current buffer and skips
+the rest of that message. Other channels on the connection keep working.
+
+From its first request for shared memory, an unfinished message has one pong
+timeout (90 seconds by default) plus the time to receive the channel's
+largest message at `recv-rate`, rounded up to whole seconds. With
+`recv-rate = 0`, only the pong timeout applies. The node disconnects the
+peer if the final fragment misses this deadline, even when the node is
+skipping the message. Set `recv-budget-bytes = 0` to disable both the shared
+limit and this assembly deadline.
+
+### Inbound channel queues are bounded by bytes
+
+Each p2p channel also bounds the bytes the router accounts for inbound messages
+it holds for that channel, from receipt until the channel's reactor takes them.
+Each message is accounted, before it is decoded, as its receive buffer
+capacity plus its encoded length plus 1 KiB. These are accounted bytes, not a
+heap measurement. When a channel's cap is full, new messages on that channel
+are dropped and counted in `p2p_router_channel_recv_bytes_dropped_msgs`; other
+channels and the sender's connection are unaffected.
+`p2p_router_channel_recv_bytes` reports the bytes accounted for each channel.
+
+The caps are fixed per channel and do not scale with `recv-budget-bytes`: one
+maximum-size response for block sync, 100 MiB for consensus block parts, 72 MiB
+for consensus votes, and room for two maximum-size messages (at least 16 MiB)
+on every other channel. The node logs each channel's cap at debug level when it opens.
+The vote cap is sized for votes carrying `THRESHOLD_RECOVER_RAW` (signature
+request) extensions, which Dash Platform uses. An application whose vote
+extensions are larger, such as `THRESHOLD_RECOVER`, can raise
+`RecvQueueBytes` in the vote channel's descriptor
+(`internal/p2p/channel_params.go`) in its build.
+`recv-budget-bytes = 0` disables the caps as well.
+
 ## v2.0.0
 
 ### BREAKING: the `[p2p]` config section is now validated at startup
@@ -699,6 +835,9 @@ queue-type = wdrr
 ...
 ```
 
+Later releases removed `wdrr` and added `simple-priority`, which is now the
+default. The current options are `fifo`, `priority` and `simple-priority`.
+
 
 ### Support for Custom Reactor and Mempool Implementations
 
@@ -764,7 +903,7 @@ directory. For more, see "Protobuf," below.
 fields.
 
 * Merkle hashes of empty trees previously returned nothing, but now return the hash of an empty input,
-  to conform with [RFC-6962](https://tools.ietf.org/html/rfc6962).
+  to conform with [RFC-6962](https://datatracker.ietf.org/doc/html/rfc6962).
   This mainly affects `Header#DataHash`, `Header#LastResultsHash`, and
   `Header#EvidenceHash`, which are often empty. Non-empty hashes can also be affected, e.g. if their
   inputs depend on other (empty) Merkle hashes, giving different results.
@@ -807,6 +946,7 @@ However, Tendermint users and contributors may note the following changes:
 * ABCI Changes: As noted in the "ABCI Changes" section above, the `PublicKey` type now uses
   a `oneof` type.
 
+<!-- markdown-link-check-disable-next-line -->
 For more on the Protobuf changes, please see our [blog post on this migration](https://medium.com/tendermint/tendermint-0-34-protocol-buffers-and-you-8c40558939ae).
 
 ### Consensus Parameters
@@ -841,7 +981,7 @@ Tendermint 0.34 includes new and updated consensus parameters.
   As noted above, this affects the ABCI type `ResponseQuery`:
   The field that was named Proof is now named `ProofOps`.
 * `HashFromByteSlices` and `ProofsFromByteSlices` now return a hash for empty inputs, to conform with
-  [RFC-6962](https://tools.ietf.org/html/rfc6962).
+  [RFC-6962](https://datatracker.ietf.org/doc/html/rfc6962).
 
 ### `libs` Package
 
@@ -854,7 +994,7 @@ The `tendermint lite` command has been renamed to `tendermint light` and has a s
 
 ### Light Client
 
-We have a new, rewritten light client! You can
+We have a new, rewritten light client! You can <!-- markdown-link-check-disable-next-line -->
 [read more](https://medium.com/tendermint/everything-you-need-to-know-about-the-tendermint-light-client-f80d03856f98)
 about the justifications and details behind this change.
 

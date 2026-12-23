@@ -40,6 +40,9 @@ const (
 	CodeTimeout                          ErrorCode = -32003
 	CodeTooManyRequests                  ErrorCode = -32004
 	CodeBroadcastConfirmationNotReceived ErrorCode = -32005
+	CodeTxAlreadyCommitted               ErrorCode = -32006
+	// Codes -32007 through -32009 are reserved for witness errors on newer protocol lines.
+	CodeTxDuplicateSender ErrorCode = -32010
 )
 
 var errorCodeString = map[ErrorCode]string{
@@ -54,6 +57,8 @@ var errorCodeString = map[ErrorCode]string{
 	CodeTimeout:                          "Timeout",
 	CodeTooManyRequests:                  "Too many requests",
 	CodeBroadcastConfirmationNotReceived: "Broadcast confirmation not received",
+	CodeTxAlreadyCommitted:               "Tx already committed",
+	CodeTxDuplicateSender:                "Tx from the same sender already exists in mempool",
 }
 
 //----------------------------------------
@@ -160,10 +165,16 @@ func (req RPCRequest) MakeError(err error) RPCResponse {
 		return RPCResponse{id: req.id, Error: e}
 	}
 	code := rpcErrorCodeFor(err)
+	data := err.Error()
+	// The data of TxAlreadyCommitted is the commit height in decimal.
+	var committed types.ErrTxAlreadyCommitted
+	if errors.As(err, &committed) {
+		data = strconv.FormatInt(committed.Height, 10)
+	}
 	return RPCResponse{id: req.id, Error: &RPCError{
 		Code:    int(code),
 		Message: code.String(),
-		Data:    err.Error(),
+		Data:    data,
 	}}
 }
 
@@ -176,8 +187,12 @@ func rpcErrorCodeFor(err error) ErrorCode {
 		errors.Is(err, coretypes.ErrPageOutOfRange),
 		errors.Is(err, coretypes.ErrInvalidRequest):
 		return CodeInvalidRequest
+	case errors.As(err, &types.ErrTxAlreadyCommitted{}):
+		return CodeTxAlreadyCommitted
 	case errors.Is(err, types.ErrTxInCache):
 		return CodeTxAlreadyExists
+	case errors.Is(err, types.ErrTxDuplicateSender):
+		return CodeTxDuplicateSender
 	case isErrTxTooLarge(err):
 		return CodeTxTooLarge
 	case isErrMempoolFull(err):
@@ -316,6 +331,8 @@ func (resp RPCResponse) String() string {
 
 // WSRPCConnection represents a websocket connection.
 type WSRPCConnection interface {
+	// Go starts work owned and joined by the websocket session.
+	Go(func(context.Context)) bool
 	// GetRemoteAddr returns a remote address of the connection.
 	GetRemoteAddr() string
 	// WriteRPCResponse writes the response onto connection (BLOCKING).

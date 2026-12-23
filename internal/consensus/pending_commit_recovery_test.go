@@ -129,6 +129,53 @@ func TestPendingCommitAppliesRetainedFutureRoundBlock(t *testing.T) {
 	assert.Equal(t, n.block.Height+1, stateData.Height)
 }
 
+// TestPendingCommitAppliesItsBlockWhileLockedOnAHashTwin covers a node locked on a
+// block that shares the committed block's header hash but not its bytes. The
+// commit arrives before the committed block; once all of its parts are in, the
+// commit must be applied rather than the block traded for the locked one.
+func TestPendingCommitAppliesItsBlockWhileLockedOnAHashTwin(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cfg := configSetup(t)
+	cfg.Consensus.DontAutoPropose = true
+	n := newCommitFixture(ctx, t, cfg, multiPartBlockPartSize, 0)
+
+	locked := &types.Block{
+		Header:        n.block.Header,
+		Data:          n.block.Data,
+		CoreChainLock: n.block.CoreChainLock,
+		Evidence:      n.block.Evidence,
+		LastCommit:    n.block.LastCommit,
+	}
+	locked.CoreChainLockedHeight = n.block.CoreChainLockedHeight + 1
+	lockedParts, err := locked.MakePartSet(multiPartBlockPartSize)
+	require.NoError(t, err)
+	require.Equal(t, n.block.Hash(), locked.Hash())
+	require.False(t, lockedParts.HasHeader(n.commit.BlockID.PartSetHeader))
+
+	stateData := n.node.GetStateData()
+	stateData.LockedRound = 0
+	stateData.LockedBlock = locked
+	stateData.LockedBlockParts = lockedParts
+	stateData.updateRoundStep(0, cstypes.RoundStepPrecommit)
+	ctx = dash.ContextWithProTxHash(ctx, n.node.privValidator.ProTxHash)
+	commitCtx := msgInfoWithCtx(ctx, msgInfo{Msg: &CommitMessage{n.commit}, PeerID: n.peerID})
+	require.NoError(t, n.node.ctrl.Dispatch(commitCtx,
+		&TryAddCommitEvent{Commit: n.commit, PeerID: n.peerID}, &stateData))
+	require.Same(t, n.commit, stateData.Commit)
+
+	for i := 0; i < int(n.parts.Total()); i++ {
+		msg := &BlockPartMessage{Height: n.block.Height, Round: 0, Part: n.parts.GetPart(i)}
+		partCtx := msgInfoWithCtx(ctx, msgInfo{Msg: msg, PeerID: n.peerID})
+		require.NoError(t, n.node.ctrl.Dispatch(partCtx,
+			&AddProposalBlockPartEvent{Msg: msg, PeerID: n.peerID}, &stateData))
+	}
+	require.Equal(t, n.block.Height+1, stateData.Height, "the commit was not applied")
+	stored := n.node.blockStore.LoadBlock(n.block.Height)
+	require.NotNil(t, stored)
+	assert.Equal(t, n.block.CoreChainLockedHeight, stored.CoreChainLockedHeight, "the committed block was stored")
+}
+
 func TestPendingCommitTargetSurvivesRoundStepAnnouncements(t *testing.T) {
 	for _, delayed := range []bool{false, true} {
 		t.Run(fmt.Sprintf("delayed_propose_%t", delayed), func(t *testing.T) {

@@ -47,6 +47,9 @@ However, we only store valid txs in the cache, not invalid ones.
 This is because invalid txs could become good later.
 Txs that are included in a block aren't removed from the cache,
 as they still may be getting received over the p2p network.
+A separate, bounded cache remembers the commit height of committed txs,
+whatever their result, so that a resubmitted committed tx is not
+checked again.
 These txs are stored in the cache by their hash, to mitigate memory concerns.
 
 Applications should implement replay protection, read [Replay

@@ -14,6 +14,7 @@ on:
     branches:
       - master
       - dev
+      - v[0-9]+.[0-9]+-dev
 
 permissions:
   contents: read
@@ -45,7 +46,7 @@ jobs:
       - uses: actions/setup-go@v7.1.0
         if: env.GIT_DIFF
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache-dependency-path: |
             go.sum
             .mockery.yaml
@@ -88,7 +89,7 @@ jobs:
       - uses: actions/setup-go@v7.1.0
         if: env.GIT_DIFF
         with:
-          go-version: "1.27.4"
+          go-version: "1.27.5"
           cache-dependency-path: |
             go.sum
             buf.yaml

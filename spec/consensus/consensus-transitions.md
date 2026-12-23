@@ -272,7 +272,9 @@ See [Commit handling](./consensus-commit.md#applying-a-commit-built-from-local-p
 middleware chain. Order of execution for a **prevote**: validate → add to
 vote set → `addVoteUpdateValidBlockMw` → `addVoteDispatchPrevoteMw`. For a
 **precommit**: validate → `addVoteVerifyVoteExtensionMw` → add to vote set →
-`addVoteDispatchPrecommitMw`. Errors pass through `addVoteErrorMw`
+`addVoteDispatchPrecommitMw`. A peer vote the set takes, or finds conflicting,
+is written to the WAL as soon as the set returns (`recordPeerVote`), before the
+vote event, evidence reporting and any transition. Errors pass through `addVoteErrorMw`
 (evidence reporting).
 
 ### Admission (`addVoteValidateVoteMw`, `HeightVoteSet.addVote`, `VoteSet.addVote`)
@@ -286,12 +288,13 @@ A vote is admitted to the set iff all hold:
    is not admitted.
 3. `vote.ValidatorProTxHash` equals the validator's at that index.
 4. Not a duplicate (same block key and identical block signature →
-   `added = false`, no error); a different signature for the same block key →
-   `ErrVoteNonDeterministicSignature`.
+   `added = false`, no error).
 5. The block signature (and, for non-nil precommits, every extension
    signature) verifies against the validator's share public key for
    `(ChainID, QuorumType, QuorumHash)` — `Vote.Verify`, or evidence from
    `addVoteVerifyVoteExtensionMw` that this was done (`VoteVerification`).
+   Only then is a different signature for a stored block key reported as
+   `ErrVoteNonDeterministicSignature`.
 6. For a non-nil precommit from a peer: ABCI `VerifyVoteExtension` returned
    `ACCEPT` (after `blockExecutor.ensureOwnRound`).
 
@@ -408,11 +411,13 @@ Rules, in evaluation order:
    differ from the application's answer, `LastCommit` invalid —
    `ValidateBlockWithRoundState`) → nil prevote; any other error →
    **panic** (`prevoter.handleError`). A malformed application response is
-   in the panic class, not the nil-prevote class: `UNKNOWN` status, an
-   `AppHash` of the wrong size (`ResponseProcessProposal.Validate`), or
-   `tx_results` not matching the transactions (`validateExecTxResults`) are
-   returned by `BlockExecutor.ProcessProposal` as plain errors before the
-   `ErrInvalidBlock` wrapper is reached. Note that `ProcessProposal` runs
+   in the panic class, not the nil-prevote class: an `UNKNOWN` status or any
+   other status value than `ACCEPT` and `REJECT`, an
+   `AppHash` of the wrong size (`ResponseProcessProposal.Validate`),
+   `tx_results` not matching the transactions (`validateExecTxResults`), or an
+   invalid consensus-parameter or validator-set update (`NewStateChangeset`)
+   are returned by `BlockExecutor.ProcessProposal` wrapping `ErrMalformedResponse`,
+   not `ErrInvalidBlock`. Note that `ProcessProposal` runs
    **before** the lock rules, so a locked validator still processes a
    different proposal and then prevotes nil.
 7. **P-Lock-NoPOL** (paper line 22–24). `POLRound == -1`: prevote the block
