@@ -24,7 +24,8 @@ concurrency:
   # Title and body edits, and a draft that already ran everything becoming
   # ready, must not cancel an active run. A branch keeps one push run going and
   # one waiting: a newer push replaces the waiting one, so push runs check the
-  # whole tree and not only their own diff.
+  # whole tree and not only their own diff. A re-run has its own group: it may
+  # be of an older push.
   group: >-
     ${{ github.workflow }}-${{ github.event_name }}-${{
       github.event.action == 'ready_for_review' &&
@@ -32,7 +33,7 @@ concurrency:
        (startsWith(github.base_ref, 'v') && endsWith(github.base_ref, '-dev'))) &&
       format('ready-{0}', github.event.pull_request.number) ||
       (github.event.action != 'edited' || github.event.changes.base.ref) && github.event.pull_request.number ||
-      github.event_name == 'push' && github.ref || github.run_id }}
+      github.event_name == 'push' && github.run_attempt == 1 && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -91,6 +92,19 @@ jobs:
       # and unchanged lines.
       - run: make vet
       - run: make build-binary
+      # A push run can stand in for the pushes before it, so it also lints the
+      # last day's changes.
+      - id: lint-base
+        if: "!cancelled()"
+        env:
+          BASE: >-
+            ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) ||
+            github.event.created && 'HEAD' || github.event.before }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = push ]; then
+            BASE=$(git rev-list -1 --first-parent --before='1 day ago' "$BASE")
+          fi
+          echo "rev=$BASE" >> "$GITHUB_OUTPUT"
       - uses: golangci/golangci-lint-action@v9.3.0
         if: "!cancelled()"
         with:
@@ -98,10 +112,7 @@ jobs:
           # Makefile and the golangci-lint requirement in go.mod, otherwise CI
           # and `make lint` can disagree on formatting.
           version: v2.15.0
-          args: >-
-            --timeout 10m --new-from-rev=${{
-            github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) ||
-            github.event.created && 'HEAD' || github.event.before }}
+          args: --timeout 10m --new-from-rev=${{ steps.lint-base.outputs.rev }}
           skip-cache: true # go-env restores it
       - name: Check generated mocks
         if: "!cancelled()"
