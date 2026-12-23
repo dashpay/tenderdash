@@ -415,6 +415,9 @@ func TestRegularMessagesFitRecvQueueBytes(t *testing.T) {
 // allocations, and stays within the channel's inbound byte cap.
 func TestReceivePeerChargesDecodedSize(t *testing.T) {
 	extension := appendField(nil, 6, 2, nil)
+	// Large enough that the block sync channel admits one message but not three.
+	// Estimating a full 100 MiB takes over a minute with -race and coverage.
+	const maxWireSize = 2 << 20
 	for _, id := range []ChannelID{BlockSyncChannel, ConsensusDataChannel, ConsensusVoteChannel} {
 		desc := ChannelDescriptors(config.DefaultConfig())[id]
 		t.Run(desc.Name, func(t *testing.T) {
@@ -424,7 +427,8 @@ func TestReceivePeerChargesDecodedSize(t *testing.T) {
 			r := recvBudgetTestRouter(t, ctx, queueTypeFifo, m.Metrics, false)
 			_, err := r.OpenChannel(ctx, desc)
 			require.NoError(t, err)
-			commit := bytes.Repeat(extension, (desc.RecvMessageCapacity-20)/len(extension))
+			b := recvBudgetOf(r, id)
+			commit := bytes.Repeat(extension, (min(desc.RecvMessageCapacity, maxWireSize)-20)/len(extension))
 			bz := appendField(nil, 29, 2, appendField(nil, 1, 2, commit))
 			require.LessOrEqual(t, len(bz), desc.RecvMessageCapacity)
 
@@ -435,7 +439,6 @@ func TestReceivePeerChargesDecodedSize(t *testing.T) {
 			runtime.ReadMemStats(&after)
 			require.ErrorIs(t, err, io.EOF)
 
-			b := recvBudgetOf(r, id)
 			allocated := int64(after.TotalAlloc - before.TotalAlloc)
 			t.Logf("wire %d, allocated %d, charged %d, cap %d", len(bz), allocated, b.used(), b.limit)
 			require.LessOrEqual(t, allocated, max(b.used(), 1<<20), "allocations must be charged")
