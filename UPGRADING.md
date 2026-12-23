@@ -32,6 +32,22 @@ header; both can trigger `rs-dapi-client`'s retry and ban policy (or evict
 the address from rotation when banning is disabled), depending on client
 settings.
 
+### BREAKING: ABCI version is 2.0.0
+
+`version.ABCISemVer`, sent as `RequestInfo.abci_version`, is `2.0.0` (`1.5.0` in
+v2.0.0), because the application version leaves the consensus parameters and
+`RequestPrepareProposal.version.app` changes meaning (see the next section).
+
+- Applications that check the version with a SemVer caret rule, such as
+  `check_version` in `rs-tenderdash-abci`, refuse this release at the `Info`
+  handshake when built against ABCI 1.x. Rebuild them against ABCI 2.0; they then
+  refuse older Tenderdash releases, so upgrade both together.
+- Dash Platform (Drive) needs dashpay/platform#7087 and, in addition, its
+  `rs-tenderdash-abci` dependency moved to a release built against ABCI 2.0; the
+  revision pinned in that pull request is built against ABCI 1.5.0.
+- Tenderdash does not compare ABCI versions. Applications that do not check
+  `abci_version` still connect, but must handle the changes below.
+
 ### BREAKING: consensus parameters no longer carry an application version
 
 `ConsensusParams.version.app_version` (protobuf field 1 of `VersionParams`) is
@@ -46,6 +62,10 @@ removed and reserved; `types.VersionParams.AppVersion` is gone.
   `Header.Version.App` (`0` when there is no previous block). `Header.Version.App`
   for the proposed block comes only from `ResponsePrepareProposal.app_version`,
   which must be nonzero.
+- Exception after an upgrade from 2.x: until the node applies its first block,
+  `RequestPrepareProposal.version.app` can hold the version that 2.x stored,
+  which can differ from the last block's version, for example after state sync or
+  a version change. Do not derive `ResponsePrepareProposal.app_version` from it.
 - `NodeInfo.protocol_version.app` (`/status` `node_info`) is the
   `ResponseInfo.app_version` returned at the startup handshake, also after a
   restart, which for Dash Platform is the version it wants to run, not the one
@@ -53,7 +73,8 @@ removed and reserved; `types.VersionParams.AppVersion` is gone.
   in `/status`, the header version of the latest block. Seed nodes report 0.
 - `RequestInitChain` carries no application version. The application must
   determine its initial protocol version itself, for example per network or
-  from the genesis `app_state`. Dash Platform must do so before upgrading.
+  from the genesis `app_state`. The Drive version deployed together with this
+  release must do so.
 - Genesis files containing `consensus_params.version.app_version` still load;
   the value is ignored.
 - `/consensus_params`, `/genesis` and `/block_results` no longer report it.
@@ -73,6 +94,25 @@ This release supports `CONSENSUS_VERSION_3` (`types.MaxConsensusVersion = 3`).
 - **After activation.** Partial block updates may omit the voting threshold.
   Setting `block.max_witness_bytes` to 0 disables witnesses. Later full
   snapshots may set both witness limits to 0.
+
+### BREAKING: genesis parameters are merged over the defaults
+
+When a genesis file states only some of `consensus_params`, the rest is filled
+in by these rules, at every consensus version:
+
+- A parameter group that is omitted or `null` takes its default. A file without
+  the `abci` group now enables `recheck_tx`; to keep the previous behavior, set
+  `consensus_params.abci.recheck_tx` to `false`.
+- A stated `block`, `evidence`, `version` or `abci` group replaces its default:
+  a field that it omits is zero. The same applies to `validator.pub_key_types`.
+- An omitted `synchrony` or `timeout` duration keeps its default, also inside a
+  stated group. A `synchrony` or `timeout` group whose values are all zero is
+  refused instead of being replaced by the defaults.
+
+The merged values apply when a chain starts and when a node syncs from genesis; a
+node that already has blocks keeps its stored parameters. The genesis file is
+still validated at every start, so check it before upgrading: a node whose file
+is refused does not start. In Go, `ConsensusParams.Complete` is removed.
 
 ### BREAKING: consensus parameter updates cannot lower the consensus version
 
@@ -126,19 +166,22 @@ witness fields unset. Those fields also stay unset on replay of pre-v3 blocks.
 
 Activating version 3 enables full parameter commitment (`HashedParamsV2`)
 and prunable signatures. Applications can identify this release by
-`RequestInfo.abci_version` (`version.ABCISemVer` is `1.6.0`). `BlockProtocol`
+`RequestInfo.abci_version` (`version.ABCISemVer` is `2.0.0`). `BlockProtocol`
 stays 14. `P2PProtocol` is 12 for the changes to block part delivery, receive
 limits and socket deadlines. Peers do not compare `P2PProtocol`,
 and older releases drop the new messages.
 
 Complete these steps before the application submits the activating update.
 
-1. **Upgrade every validator and full node.** Starting with this release,
-   nodes stop on unsupported versions. Older releases, including v2.0.0,
-   accept version 3 but compute a different `ConsensusHash`, losing sync
-   or halting the chain at activation with enough voting power.
-2. **Set ABCI transport limits** in Tenderdash and the application to fit
-   `max_bytes + max_witness_bytes` and the proposer's `ResponsePrepareProposal`.
+1. **Upgrade every validator and full node.** Older releases fail at the block
+   that carries the activating update, because its `NextConsensusHash` already
+   uses the version 3 rules: v2.0.0 accepts the update but computes a different
+   hash, and v2.1.0-dev.1 refuses the update. Such nodes lose sync, or the chain
+   halts if they hold enough voting power.
+2. **Check the application's ABCI message limits.** They must fit
+   `max_bytes + max_witness_bytes` and the proposer's whole
+   `ResponsePrepareProposal`. Tenderdash's own limit is fixed at 100 MiB per
+   message and cannot be configured.
 3. **Provide archive nodes** with sufficient inbound capacity for new and
    late joiners fetching sidecars beyond peers' retention windows. An archive
    is an ordinary node that syncs from the initial height with block pruning
