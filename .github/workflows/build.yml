@@ -1,7 +1,7 @@
 name: Build
 # Tests runs different tests (test_abci_apps, test_abci_cli, test_apps)
 # This workflow runs on every push to master or release branch and  every pull requests
-# All jobs will pass without running if no *{.go, .mod, .sum} files have been modified
+# On a pull request, all jobs will pass without running if no *{.go, .mod, .sum} files have been modified
 #
 # actions/setup-go runs after checkout: its Go module/build cache is keyed on
 # cache-dependency-path files, which must exist when it runs. Listing this
@@ -14,12 +14,15 @@ on:
       - dev
       - v[0-9]+.[0-9]+-dev
 
-# Branch creation/rename events can refer to the deleted old branch.
+# Pushes check the whole tree; get-diff-action narrows pull requests only.
 env:
-  GIT_DIFF: ${{ github.event_name == 'push' && github.event.created && 'all' || '' }}
+  GIT_DIFF: ${{ github.event_name == 'push' && 'all' || '' }}
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  # A branch keeps one push run going and one waiting: a newer push replaces the
+  # waiting one, so push runs check the whole tree and not only their own diff.
+  # A re-run has its own group: it may be of an older push.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_attempt > 1 && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -37,7 +40,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: technote-space/get-diff-action@v6
-        if: github.event_name != 'push' || !github.event.created
+        if: github.event_name != 'push'
         with:
           PATTERNS: |
             .github/workflows/build.yml
@@ -76,7 +79,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: technote-space/get-diff-action@v6
-        if: github.event_name != 'push' || !github.event.created
+        if: github.event_name != 'push'
         with:
           PATTERNS: |
             .github/workflows/build.yml
@@ -109,7 +112,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: technote-space/get-diff-action@v6
-        if: github.event_name != 'push' || !github.event.created
+        if: github.event_name != 'push'
         with:
           PATTERNS: |
             .github/workflows/build.yml
