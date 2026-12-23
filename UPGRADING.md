@@ -2,7 +2,7 @@
 
 This guide provides instructions for upgrading to specific versions of Tenderdash.
 
-## Unreleased
+## v2.1.0
 
 ### RPC: `broadcast_tx*` now returns errors when the mempool drops an accepted transaction
 

@@ -1,3 +1,49 @@
+## [2.1.0] - 2026-12-23
+
+First stable release of the 2.1 line, promoting the unchanged `v2.1.0-dev.1` source (`881b58a1c`). This section covers every change since 2.0.0; the `2.1.0-dev.1` section below lists the same changes from the prerelease. Breaking Changes and Migration Notes are the complete list; [UPGRADING.md](UPGRADING.md) has detailed steps for selected changes.
+
+The release owner approved a one-time exception to the [versioning policy](RELEASES.md#versioning-policy) for the 2.1 line. The broadcast RPC changes in #1691 and #1749 normally require a major version. Clients must handle the new errors before deploying 2.1.0.
+
+### Breaking Changes
+
+- `broadcast_tx`, `broadcast_tx_sync` and `broadcast_tx_commit` return JSON-RPC error `-32006` for transactions the node knows are committed, regardless of the execution result. Read the commit height from the decimal string in `data`. Clients that handle `-32000` for cached duplicates must also handle `-32006` (#1691).
+- The same methods now report a mempool rejection even when `CheckTx` succeeds. Error `-32010` means another transaction from the same non-empty sender is pending. Error `-32002` means the mempool cannot free enough space. Retry when the pending transaction leaves or space becomes available. `broadcast_tx_async` remains unchanged (#1749).
+- Tenderdash removed the socket and gRPC remote signers and the `--priv-validator-laddr` flag. A non-empty `priv-validator.laddr` prevents startup. Remove it and use Dash Core through `priv-validator.core-rpc-host` or the file signer. Dashmate's standard Dash Core RPC setup remains supported (#1647).
+
+### Migration Notes
+
+- Building from source now requires Go 1.27.5 or later. The build uses `golang.org/x/net` v0.64.0 (#1717).
+- Coordinate the rollout with DAPI. Before upgrading Tenderdash, verify that DAPI recognizes committed transactions (`-32006`) and handles admission failures (`-32010` and `-32002`, shipped in Dash Platform `v5.1.2`). Older mappings can trigger retries and address bans. See [UPGRADING.md](UPGRADING.md) for client and service lifecycle changes.
+- `mempool.committed-cache-size` defaults to 10,000 transactions. Setting it to zero disables the cache. Nodes with the `kv` transaction index can still identify committed transactions from the index (#1691).
+- `p2p.recv-budget-bytes` defaults to 512 MiB shared across connections for message assembly, with a separate 2 MiB allowance per connection for small messages. Exhausting the budget or a channel's inbound byte cap drops messages while keeping the peer connected. Missing the assembly deadline disconnects the peer. Zero disables the shared limit, deadline and channel byte caps (#1671, #1672, #1747).
+- Go applications implementing `WSRPCConnection` must add `Go(func(context.Context)) bool`. Shutdown now waits for workers and reconnect callbacks, so return promptly on cancellation (#1515). Replace `Block.HashesTo` with `Block.IsIdentifiedBy` and supply the part set and full block ID (#1702).
+
+### Dash Platform Integration
+
+- Drive: ABCI stays 1.5.0, so Drive built on `rs-tenderdash-abci` `^1.5` (including Dash Platform `v5.1.2` and `rs-tenderdash-abci v2.1.0`) accepts Tenderdash `v2.1.0` without a protocol upgrade or manual storage migration.
+- DAPI: Dash Platform `v5.1.2` includes the `-32010` and `-32002` admission-refusal mappings (`dashpay/platform#7084`). Upgrade DAPI to `v5.1.2` or later before migrating nodes to `dashpay/tenderdash:2.1`.
+- Dashmate: existing nodes pinned to `dashpay/tenderdash:2.0` do not pull `2.1.0` automatically; a follow-up Platform PR on `v5.1-dev` bumps dashmate to `dashpay/tenderdash:2.1` and `rs-tenderdash-abci` / `tenderdash-proto` to `v2.1.0` together.
+
+### Protocol Versions
+
+- P2P protocol 12 (was 11) reflects changes to block part delivery, receive limits and socket deadlines (#1600, #1671, #1672, #1701, #1747). Message formats and channel IDs are unchanged. Peer compatibility checks allow different P2P versions.
+- ABCI remains 1.5.0. Applications using the 2.0 release's ABCI handshake still accept this version. Block protocol remains 14 because block encoding, hashes and signing rules are unchanged.
+
+### Features
+
+- `/status` reports the latest stored block header's application version in `sync_info.latest_app_version`, or `"0"` before the first block (#1683).
+
+### Bug Fixes
+
+- Validators can recover and process a missing block after a two-thirds prevote majority, even when peers have moved to a later round (#1600).
+- During recovery of a block with a two-thirds prevote majority, a malformed `ProcessProposal` response stops retries. Transient call failures remain retryable (#1662).
+- Consensus and the light RPC client check the complete block ID. Consensus rejects unsupported consensus versions and selects the sole remaining validator as proposer after a quorum rotation (#1702, #1684, #1654).
+- The write-ahead log records verified peer votes, including conflicting votes, and skips duplicates and votes dropped before verification. Replay preserves early votes (#1703).
+- State storage preserves quorum and threshold key changes even when validator membership stays the same. Validators can recover public keys after an update omitted them (#1719, #1656).
+- The mempool keeps a single copy of a pending transaction after its entry leaves the seen cache (#1682).
+- P2P queues respect channel priorities under load, and the pong timeout bounds socket writes. State sync handles failed requests and surplus light block responses without blocking (#1627, #1678, #1701, #1664, #1578).
+- WebSocket clients release obsolete subscriptions and keep processing events during resubscription (#1639, #1641, #1642).
+
 ## [2.1.0-dev.1] - 2026-12-17
 
 The release owner approved a one-time exception to the [versioning policy](RELEASES.md#versioning-policy) for this prerelease. The broadcast RPC changes in #1691 and #1749 normally require a major version. Clients must handle the new errors before deploying this 2.1 build.
