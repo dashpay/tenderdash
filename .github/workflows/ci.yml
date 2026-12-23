@@ -99,9 +99,11 @@ jobs:
         env:
           BASE: >-
             ${{ github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) ||
-            github.event.created && 'HEAD' || github.event.before }}
+            github.event.before }}
         run: |
           if [ "$GITHUB_EVENT_NAME" = push ]; then
+            # A new or force-pushed branch has no previous commit here.
+            git cat-file -e "$BASE^{commit}" || BASE=HEAD
             BASE=$(git rev-list -1 --first-parent --before='1 day ago' "$BASE")
           fi
           echo "rev=$BASE" >> "$GITHUB_OUTPUT"

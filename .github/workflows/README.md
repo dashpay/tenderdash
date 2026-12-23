@@ -3,7 +3,7 @@
 | Check | Pull request | Push to `dev`, `master`, `vX.Y-dev` | Daily, on `dev` |
 | --- | --- | --- | --- |
 | Build, `go vet`, mocks | Go changes | always | |
-| Lint, for new findings | Go changes | the last push's changes | |
+| Lint, for new findings | Go changes | the last day's changes | |
 | Generated Protobuf code | Protobuf or `go.mod` changes | always | |
 | Unit tests with the race detector | Go changes; unaffected packages come from the cache | always, from the cache | all, without the cache |
 | End-to-end `dashcore` | changes to the node or the networks | | yes |
