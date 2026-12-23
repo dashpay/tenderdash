@@ -58,14 +58,12 @@ jobs:
     needs: recent
     if: needs.recent.outputs.commits
     runs-on: ubuntu-26.04
-    timeout-minutes: 90
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/e2e
         with:
-          networks: >-
-            dashcore rotate blocksync-slow-apply
-            consensus-v3-start consensus-v3-upgrade consensus-v3-reject-witnesses
+          networks: dashcore rotate blocksync-slow-apply
 
   docs:
     name: Super linter

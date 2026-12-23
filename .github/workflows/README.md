@@ -8,7 +8,7 @@
 | Unit tests with the race detector | Go changes; unaffected packages come from the cache | always, from the cache | all, without the cache |
 | End-to-end `dashcore` | changes to the node or the networks | | yes |
 | End-to-end `rotate` | changes to CI or to that network | always | yes |
-| End-to-end `blocksync-slow-apply`, `consensus-v3-*` | changes to that network | | yes |
+| End-to-end `blocksync-slow-apply` | changes to that network | | yes |
 | `abci-cli` and kvstore app scripts | | | yes |
 | `govulncheck` | dependency changes | | yes |
 | Markdown links | relative links in changed files | | every link |

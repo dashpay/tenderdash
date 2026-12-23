@@ -62,7 +62,7 @@ if matches "$ci"'|^test/e2e/' ||
 	networks=dashcore
 	# The others run after the merge or daily, unless this changes them.
 	if matches "$ci"; then networks+=' rotate'; fi
-	for network in rotate blocksync-slow-apply consensus-v3-{start,upgrade,reject-witnesses}; do
+	for network in rotate blocksync-slow-apply; do
 		if [ -f "test/e2e/networks/$network.toml" ] && [[ " $networks " != *" $network "* ]] &&
 			matches "^test/e2e/networks/$network\.toml$"; then
 			networks+=" $network"

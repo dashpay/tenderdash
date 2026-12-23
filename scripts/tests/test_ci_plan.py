@@ -50,7 +50,7 @@ class PlanTest(unittest.TestCase):
             (["types/validator_set.go"], NODE),
             (["types/validator_set_test.go"], GO),
             (["test/e2e/networks/rotate.toml"], ROTATE),
-            (["test/e2e/networks/consensus-v3-start.toml"], {**GO, "networks": "dashcore consensus-v3-start"}),
+            (["test/e2e/networks/blocksync-slow-apply.toml"], {**GO, "networks": "dashcore blocksync-slow-apply"}),
             (["test/e2e/networks/simple.toml"], NODE),
             (["test/e2e/README.md"], FULL),
             (["proto/tendermint/types/types.proto"], {**GO, "proto": "true"}),
