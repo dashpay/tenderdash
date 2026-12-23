@@ -1,0 +1,123 @@
+---
+# The complete checks, once a day on dev: everything a pull request leaves out,
+# and everything it takes from a cache.
+# See .github/workflows/README.md.
+name: Daily
+on:
+  schedule:
+    - cron: "23 3 * * *"
+  workflow_dispatch:
+  # A change to this workflow has to prove itself.
+  pull_request:
+    paths:
+      - .github/workflows/daily.yml
+      - .github/actions/e2e/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  recent:
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    outputs:
+      commits: ${{ steps.recent.outputs.commits }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: recent
+        # Scheduled runs can start hours late, so look back further than a day.
+        run: |
+          if [ "$GITHUB_EVENT_NAME" != schedule ] || [ -n "$(git log -1 --since='30 hours ago' --format=%h)" ]; then
+            echo commits=true >> "$GITHUB_OUTPUT"
+          fi
+
+  tests:
+    needs: recent
+    if: needs.recent.outputs.commits
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/go-env
+        with:
+          cache: race
+      - run: make test_ci TEST_FLAGS=-count=1
+
+  e2e:
+    needs: recent
+    if: needs.recent.outputs.commits
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/e2e
+        with:
+          networks: >-
+            dashcore rotate blocksync-slow-apply
+            consensus-v3-start consensus-v3-upgrade consensus-v3-reject-witnesses
+
+  docs:
+    name: Super linter
+    needs: recent
+    if: needs.recent.outputs.commits
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # Pinned by commit SHA per supply-chain policy.
+      - uses: super-linter/super-linter@2da136927bd4a73596db63044b504547c62cb854 # v9.0.0
+        env:
+          VALIDATE_ALL_CODEBASE: true
+          DEFAULT_BRANCH: ${{ github.base_ref || github.ref_name }}
+          GITHUB_TOKEN: ${{ github.token }}
+          MULTI_STATUS: false
+          VALIDATE_MD: true
+          VALIDATE_OPENAPI: true
+          VALIDATE_YAML: true
+          YAML_CONFIG_FILE: yaml-lint.yml
+
+  # These two can start failing without a commit.
+  links:
+    uses: ./.github/workflows/markdown-links.yml
+    with:
+      all: true
+
+  vulnerabilities:
+    uses: ./.github/workflows/govulncheck.yml
+
+  # Nobody watches a scheduled run, so a failure opens an issue and the next
+  # complete success closes it.
+  report:
+    needs: [recent, tests, e2e, docs, links, vulnerabilities]
+    if: always() && github.event_name == 'schedule'
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          NEEDS: ${{ toJSON(needs) }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          TITLE: Daily CI is failing on ${{ github.ref_name }}
+        run: |
+          failed=$(jq -r '[to_entries[] | select(.value.result == "failure" or .value.result == "cancelled") | .key] | join(", ")' <<< "$NEEDS")
+          issue=$(gh issue list --state open --author 'app/github-actions' --limit 100 --json number,title |
+            jq -r 'first(.[] | select(.title == env.TITLE) | .number) // empty')
+          if [ -n "$failed" ]; then
+            body="Failed: $failed. $RUN"
+            if [ -n "$issue" ]; then
+              gh issue comment "$issue" --body "$body"
+            else
+              gh issue create --title "$TITLE" --body "$body"
+            fi
+          elif [ -n "$issue" ] && jq -e 'all(.[]; .result == "success")' <<< "$NEEDS" > /dev/null; then
+            gh issue close "$issue" --comment "Passing again: $RUN"
+          fi

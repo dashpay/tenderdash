@@ -1,51 +1,53 @@
 ---
 name: Check Markdown links
-
+# A pull request checks the relative links of the files it changes. External
+# links break without a commit and fail when a third party is down or blocks
+# bots, so only daily.yml checks those, along with every file.
 on:
+  workflow_call:
+    inputs:
+      all:
+        description: "Check every file and external links, whatever the event"
+        type: boolean
+        default: false
+  workflow_dispatch:
   pull_request:
-  push:
-    branches:
-      - master
-      - dev
-      - v[0-9]+.[0-9]+-dev
+    paths:
+      - "**.md"
+      # The docs build checks book/, whose links are relative to the staged tree.
+      - "!book/**"
+      - .github/workflows/markdown-links.yml
 
 permissions:
   contents: read
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  group: ${{ github.workflow }}-markdown-links-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# Branch creation/rename events can refer to the deleted old branch.
 env:
-  GIT_DIFF: ${{ github.event_name == 'push' && github.event.created && 'all' || '' }}
+  CHANGED_ONLY: ${{ github.event_name == 'pull_request' && !inputs.all }}
 
 jobs:
   markdown-link-check:
     runs-on: ubuntu-26.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
-      - uses: technote-space/get-diff-action@v6
-        if: github.event_name != 'push' || !github.event.created
         with:
-          # book/ links are relative to the staged mdBook tree; the docs
-          # build checks them.
-          PATTERNS: |
-            **/**.md
-            !book/**
-          FORMAT: json
-          # Also match .github/ and .agents/.
-          MINIMATCH_OPTION_DOT: true
-      - name: Check links in changed Markdown files
-        if: env.GIT_DIFF
+          fetch-depth: 2 # a pull request's merge commit and its base
+      - name: Check links
         run: |
-          if [ "$GIT_DIFF" = all ]; then
-            mapfile -t files < <(git ls-files '*.md' ':!:book/**')
+          config=.md-link-check.json
+          if [ "$CHANGED_ONLY" = true ]; then
+            mapfile -t files < <(git diff --name-only --diff-filter=d HEAD^1 HEAD -- '*.md' ':!:book/**')
+            config=$RUNNER_TEMP/relative-links.json
+            jq '.ignorePatterns += [{pattern: "^[a-z]+:"}]' .md-link-check.json > "$config"
           else
-            mapfile -t files < <(jq -r '.[]' <<<"$GIT_DIFF")
+            mapfile -t files < <(git ls-files '*.md' ':!:book/**')
           fi
           if [ "${#files[@]}" -eq 0 ]; then
             echo "No changed Markdown files."
             exit 0
           fi
-          npx --yes markdown-link-check@3.14.2 --config .md-link-check.json --quiet -- "${files[@]}"
+          npx --yes markdown-link-check@3.14.2 --config "$config" --quiet -- "${files[@]}"

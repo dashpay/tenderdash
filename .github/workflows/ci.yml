@@ -1,0 +1,179 @@
+---
+# Checks for pull requests and pushes. The slower and broader checks run once a
+# day in daily.yml; .github/workflows/README.md explains why.
+name: CI
+# The review gate identifies the PR and base even when GitHub omits pull_requests.
+run-name: >-
+  ${{ github.event_name == 'pull_request' &&
+      format('{0} PR #{1} into {2} {3} {4}', github.event.action == 'edited' && !github.event.changes.base.ref && 'Edit' || 'Test',
+             github.event.pull_request.number, github.base_ref, github.event.action, github.event.pull_request.updated_at) || '' }}
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, edited]
+  push:
+    branches:
+      - master
+      - dev
+      - v[0-9]+.[0-9]+-dev
+
+permissions:
+  contents: read
+
+concurrency:
+  # Title and body edits, and a draft that already ran everything becoming
+  # ready, must not cancel an active run. A branch keeps one push run going and
+  # one waiting: a newer push replaces the waiting one, so push runs check the
+  # whole tree and not only their own diff.
+  group: >-
+    ${{ github.workflow }}-${{ github.event_name }}-${{
+      github.event.action == 'ready_for_review' &&
+      (github.base_ref == 'dev' || github.base_ref == 'master' ||
+       (startsWith(github.base_ref, 'v') && endsWith(github.base_ref, '-dev'))) &&
+      format('ready-{0}', github.event.pull_request.number) ||
+      (github.event.action != 'edited' || github.event.changes.base.ref) && github.event.pull_request.number ||
+      github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # Decides once, for every other job, what this event has to run.
+  plan:
+    # Title and body edits change nothing that runs here.
+    if: github.event.action != 'edited' || github.event.changes.base.ref
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    outputs:
+      # full, or checks for a stacked draft; empty when an earlier run covers it.
+      tier: ${{ steps.plan.outputs.tier }}
+      go: ${{ steps.plan.outputs.go }}
+      proto: ${{ steps.plan.outputs.proto }}
+      networks: ${{ steps.plan.outputs.networks }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # A pull request is checked out as its merge commit, whose first
+          # parent is the base branch.
+          fetch-depth: 2
+      - id: plan
+        env:
+          ACTION: ${{ github.event.action }}
+          DRAFT: ${{ github.event.pull_request.draft }}
+        run: scripts/ci-plan.sh >> "$GITHUB_OUTPUT"
+
+  checks:
+    needs: plan
+    if: needs.plan.outputs.go == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # golangci-lint reports only findings the base lacks
+      - id: go-env
+        uses: ./.github/actions/go-env
+        with:
+          cache: plain
+      # Unlike the tests and the linter, vet also covers packages without tests
+      # and unchanged lines.
+      - run: make vet
+      - run: make build-binary
+      - uses: golangci/golangci-lint-action@v9.3.0
+        if: "!cancelled()"
+        with:
+          # Pin the exact version. It must match GOLANGCI_LINT_VERSION in the
+          # Makefile and the golangci-lint requirement in go.mod, otherwise CI
+          # and `make lint` can disagree on formatting.
+          version: v2.15.0
+          args: >-
+            --timeout 10m --new-from-rev=${{
+            github.event_name == 'pull_request' && format('origin/{0}', github.base_ref) ||
+            github.event.created && 'HEAD' || github.event.before }}
+          skip-cache: true # go-env restores it
+      - name: Check generated mocks
+        if: "!cancelled()"
+        run: |
+          version=3.8.1 # no leading "v"
+          curl -fsSL "https://github.com/vektra/mockery/releases/download/v$version/mockery_${version}_Linux_x86_64.tar.gz" |
+            sudo tar -C /usr/local/bin -xzf - mockery
+          make mockery
+          git diff --exit-code || {
+            echo "::error::Generated mocks are out of date. Run 'make mockery' and commit the result."
+            exit 1
+          }
+      - name: Lint Protobuf files and check generated code
+        if: "!cancelled() && needs.plan.outputs.proto == 'true'"
+        run: |
+          go install github.com/cosmos/gogoproto/protoc-gen-gogofaster
+          make proto-lint
+          make proto-gen
+          git diff --stat --exit-code || {
+            echo "::error::Generated Protobuf code is out of date. Run 'make proto-gen' and commit the result."
+            exit 1
+          }
+      # In the 56 days before this split, these two failed on no pull request.
+      - name: Test abci-cli and the kvstore app
+        if: "!cancelled() && github.event_name == 'push'"
+        run: |
+          make install_abci
+          PATH="$PWD/build:$PATH" # tenderdash, built above
+          abci/tests/test_cli/test.sh
+          test/app/test.sh
+      - uses: actions/cache/save@v4
+        if: "!cancelled() && github.event_name == 'push'"
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+          key: ${{ steps.go-env.outputs.cache-key }}
+
+  tests:
+    needs: plan
+    if: needs.plan.outputs.go == 'true' && needs.plan.outputs.tier == 'full'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - id: go-env
+        uses: ./.github/actions/go-env
+        with:
+          cache: race
+      # Go reuses the results that the base branch saved for every package whose
+      # code, dependencies, test files and environment are unchanged.
+      - run: make test_ci
+      - uses: actions/cache/save@v4
+        if: "!cancelled() && github.event_name == 'push'"
+        with:
+          path: |
+            ~/go/pkg/mod
+            ~/.cache/go-build
+            ~/.cache/golangci-lint
+          key: ${{ steps.go-env.outputs.cache-key }}
+
+  e2e:
+    needs: plan
+    if: needs.plan.outputs.networks && needs.plan.outputs.tier == 'full'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/e2e
+        with:
+          networks: ${{ needs.plan.outputs.networks }}
+
+  # The only check that branch protection needs to require. A skipped job
+  # satisfies a required check, so a run that skips this one must not use its
+  # name: a title edit would otherwise turn a red pull request green.
+  gate:
+    name: ${{ needs.plan.outputs.tier == 'full' && 'CI gate' || 'CI gate (not needed)' }}
+    needs: [plan, checks, tests, e2e]
+    if: "!cancelled() && needs.plan.outputs.tier == 'full'"
+    runs-on: ubuntu-slim
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs.*.result) }}
+        run: |
+          echo "$RESULTS"
+          if grep -qE 'failure|cancelled' <<< "$RESULTS"; then exit 1; fi

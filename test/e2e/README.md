@@ -123,7 +123,7 @@ to `start_at` and handed over to consensus, before keeping up with the network.
 The hold must outlast the 60-second block-sync stall timeout; below it, block
 sync never considers handing over.
 
-This scenario is not part of CI; run it locally with [`networks/blocksync-slow-apply.toml`](networks/blocksync-slow-apply.toml)
+CI runs this scenario once a day; run it locally with [`networks/blocksync-slow-apply.toml`](networks/blocksync-slow-apply.toml)
 (or `make runner/blocksync-slow-apply`):
 
 ```sh

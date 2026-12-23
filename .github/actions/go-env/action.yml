@@ -1,0 +1,76 @@
+---
+name: Go environment
+description: >-
+  Install Go, the BLS library and libpcap, and restore the Go module, build,
+  test-result and lint caches. Expects the repository to be checked out. Only
+  pushes save these caches, in the calling job; pull requests restore them from
+  their base branch.
+inputs:
+  cache:
+    description: "Go cache to restore: race for race-detector builds, plain for all others"
+    required: true
+  go-version:
+    description: "Go toolchain version"
+    default: "1.27.5"
+outputs:
+  cache-key:
+    description: "Key to save the Go cache under"
+    value: ${{ steps.keys.outputs.go }}-${{ github.run_id }}
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v7.1.0
+      with:
+        go-version: ${{ inputs.go-version }}
+        cache: false # restored below, with the test results of the base branch
+    - name: Compute cache keys
+      id: keys
+      env:
+        BUILD_FILES: ${{ hashFiles('third_party/bls-signatures/build.sh', '.github/actions/go-env/action.yml') }}
+        GO_SUM: ${{ hashFiles('go.sum') }}
+      run: |
+        # The Go cache does not track the C++ headers cgo compiles against, so
+        # its key includes the BLS key.
+        bls="$RUNNER_OS-$ImageOS-$RUNNER_ARCH-bls-$(git rev-parse HEAD:third_party/bls-signatures/src)-$BUILD_FILES"
+        {
+          echo "bls=$bls"
+          echo "go-any-deps=go-${{ inputs.cache }}-${{ inputs.go-version }}-$bls"
+          echo "go=go-${{ inputs.cache }}-${{ inputs.go-version }}-$bls-$GO_SUM"
+        } >> "$GITHUB_OUTPUT"
+      shell: bash
+    - uses: actions/cache/restore@v4
+      with:
+        path: |
+          ~/go/pkg/mod
+          ~/.cache/go-build
+          ~/.cache/golangci-lint
+        key: ${{ steps.keys.outputs.go }}-${{ github.run_id }}
+        restore-keys: |
+          ${{ steps.keys.outputs.go }}-
+          ${{ steps.keys.outputs.go-any-deps }}-
+    - uses: actions/cache@v4
+      id: bls
+      with:
+        path: ~/bls-cache
+        key: ${{ steps.keys.outputs.bls }}
+    - name: Install libraries
+      run: sudo apt-get update -qq && sudo apt-get install -qq --yes libgmp-dev libpcap-dev
+      shell: bash
+    - name: Build BLS library
+      if: steps.bls.outputs.cache-hit != 'true'
+      run: |
+        make build-bls
+        mkdir -p ~/bls-cache/include/bls-dash ~/bls-cache/lib
+        cd third_party/bls-signatures
+        cp build/depends/mimalloc/libmimalloc-secure.a build/depends/relic/lib/librelic_s.a build/src/libdashbls.a ~/bls-cache/lib
+        cp -r build/depends/relic/include/* src/depends/mimalloc/include/* src/depends/relic/include/* src/include/* ~/bls-cache/include
+      shell: bash
+    - name: Install BLS library
+      run: |
+        sudo cp -r ~/bls-cache/include/* /usr/local/include/
+        sudo cp -r ~/bls-cache/lib/* /usr/local/lib/
+        {
+          echo "CGO_LDFLAGS=-L/usr/local/lib -ldashbls -lrelic_s -lmimalloc-secure -lgmp"
+          echo "CGO_CXXFLAGS=-I/usr/local/include"
+        } >> "$GITHUB_ENV"
+      shell: bash

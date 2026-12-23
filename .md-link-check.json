@@ -7,6 +7,10 @@
         {
             "comment": "Cloudflare answers every non-browser client with a 403 challenge.",
             "pattern": "^https://(eprint|www)\\.iacr\\.org/"
+        },
+        {
+            "comment": "Medium answers automated clients with 403.",
+            "pattern": "^https://medium\\.com/"
         }
     ],
     "replacementPatterns": [

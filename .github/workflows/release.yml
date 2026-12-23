@@ -11,6 +11,8 @@ on:
       - 'DOCKER/Dockerfile'
       - 'DOCKER/docker-entrypoint.sh'
       - 'DOCKER/test-entrypoint.sh'
+      - 'scripts/ci-plan.sh'
+      - 'scripts/tests/test_ci_plan.py'
       - 'scripts/test-local-gates.sh'
       - 'Makefile'
       - '.github/workflows/release.yml'
@@ -28,6 +30,8 @@ on:
       - 'DOCKER/Dockerfile'
       - 'DOCKER/docker-entrypoint.sh'
       - 'DOCKER/test-entrypoint.sh'
+      - 'scripts/ci-plan.sh'
+      - 'scripts/tests/test_ci_plan.py'
       - 'scripts/test-local-gates.sh'
       - 'Makefile'
       - '.github/workflows/release.yml'
@@ -46,6 +50,8 @@ jobs:
         run: python3 -B -m unittest discover -s scripts/tests -p test_docker_metadata.py
       - name: Check Docker entrypoint signal handling
         run: bash DOCKER/test-entrypoint.sh
+      - name: Check what CI runs for each kind of change
+        run: python3 -B -m unittest discover -s scripts/tests -p test_ci_plan.py
       - name: Check lint base selection
         run: sh scripts/test-local-gates.sh
       - name: Check shell syntax
