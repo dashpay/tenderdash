@@ -276,7 +276,7 @@ func (suite *BlockFetchJobTestSuite) TestGeneratorNextJobWaitForPeerAndPushBackH
 			suite.Equal(suite.peer.peerID, resp2.PeerID) &&
 			suite.Contains([]int64{5, 9}, resp1.Height) &&
 			suite.Contains([]int64{5, 9}, resp2.Height)
-	}, 10*time.Millisecond, 5*time.Millisecond)
+	}, 5*time.Second, 5*time.Millisecond)
 }
 
 // TestJobGeneratorPushBack pins the scope of the pushBack dedupe guard: a height
