@@ -88,7 +88,8 @@ go test -race -count=1 -run 'TestName' ./internal/p2p/
   another checkout that already built the same BLS revision.
 - macOS: append `-L$(brew --prefix gmp)/lib` to `CGO_LDFLAGS` and
   `-I$(brew --prefix gmp)/include` to `CGO_CXXFLAGS`, as the Makefile does.
-- CI (`.github/workflows/ci.yml`) installs BLS into `/usr/local` and runs
+- CI (`.github/workflows/ci.yml`) builds BLS into the job's temp directory,
+  exports the cgo flags for it (`.github/actions/go-env`) and runs
   `make test_ci`. Go reuses cached results of packages that did not change.
   `.github/workflows/README.md` explains what runs on pull requests, on pushes
   and daily.

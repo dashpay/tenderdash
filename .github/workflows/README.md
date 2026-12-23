@@ -9,7 +9,7 @@
 | End-to-end `dashcore` | changes to the node or the networks | | yes |
 | End-to-end `rotate` | changes to CI or to that network | always | yes |
 | End-to-end `blocksync-slow-apply`, `consensus-v3-*` | changes to that network | | yes |
-| `abci-cli` and kvstore app scripts | | always | |
+| `abci-cli` and kvstore app scripts | | | yes |
 | `govulncheck` | dependency changes | | yes |
 | Markdown links | relative links in changed files | | every link |
 | Super-linter (YAML, OpenAPI) | | | yes |
@@ -17,6 +17,12 @@
 [`ci.yml`](ci.yml) holds the first two tiers and [`daily.yml`](daily.yml) the
 third. [`scripts/ci-plan.sh`](../../scripts/ci-plan.sh) decides what a change
 can affect. A file it does not recognise runs the Go checks.
+
+Jobs that compile and lint run on the organisation's `dash-x64-build` pool while
+it has room, and on GitHub-hosted runners otherwise;
+[`select-runner.yml`](select-runner.yml) decides. Unit tests and end-to-end
+networks always run on GitHub-hosted runners, because many of them depend on
+timing.
 
 ## Choosing a tier
 

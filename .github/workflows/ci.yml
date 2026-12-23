@@ -40,7 +40,13 @@ jobs:
   plan:
     # Title and body edits change nothing that runs here.
     if: github.event.action != 'edited' || github.event.changes.base.ref
-    runs-on: ubuntu-slim
+    # Everything waits for this job, and ubuntu-slim can take an hour to start.
+    # The light pool takes the same events as select-runner.yml.
+    runs-on: &light >-
+      ${{ (github.event_name != 'pull_request' ||
+           github.event.pull_request.head.repo.full_name == github.repository &&
+           github.event.pull_request.user.type != 'Bot' && github.event.sender.type != 'Bot') &&
+          vars.DASH_LIGHT_RUNNER || 'ubuntu-slim' }}
     timeout-minutes: 5
     outputs:
       # full, or checks for a stacked draft; empty when an earlier run covers it.
@@ -61,10 +67,17 @@ jobs:
           DRAFT: ${{ github.event.pull_request.draft }}
         run: scripts/ci-plan.sh >> "$GITHUB_OUTPUT"
 
-  checks:
+  select-runner:
     needs: plan
     if: needs.plan.outputs.go == 'true'
-    runs-on: ubuntu-26.04
+    uses: ./.github/workflows/select-runner.yml
+    permissions: {}
+
+  checks:
+    needs: [plan, select-runner]
+    if: "!cancelled() && needs.plan.outputs.go == 'true'"
+    # The dash-x64-build pool or GitHub-hosted; see select-runner.yml.
+    runs-on: ${{ fromJSON(needs.select-runner.outputs.runner || '"ubuntu-26.04"') }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
@@ -94,8 +107,10 @@ jobs:
         if: "!cancelled()"
         run: |
           version=3.8.1 # no leading "v"
+          mkdir -p "$RUNNER_TEMP/bin"
           curl -fsSL "https://github.com/vektra/mockery/releases/download/v$version/mockery_${version}_Linux_x86_64.tar.gz" |
-            sudo tar -C /usr/local/bin -xzf - mockery
+            tar -C "$RUNNER_TEMP/bin" -xzf - mockery
+          export PATH="$RUNNER_TEMP/bin:$PATH"
           make mockery
           git diff --exit-code || {
             echo "::error::Generated mocks are out of date. Run 'make mockery' and commit the result."
@@ -111,14 +126,6 @@ jobs:
             echo "::error::Generated Protobuf code is out of date. Run 'make proto-gen' and commit the result."
             exit 1
           }
-      # In the 56 days before this split, these two failed on no pull request.
-      - name: Test abci-cli and the kvstore app
-        if: "!cancelled() && github.event_name == 'push'"
-        run: |
-          make install_abci
-          PATH="$PWD/build:$PATH" # tenderdash, built above
-          abci/tests/test_cli/test.sh
-          test/app/test.sh
       - uses: actions/cache/save@v4
         if: "!cancelled() && github.event_name == 'push'"
         with:
@@ -131,6 +138,8 @@ jobs:
   tests:
     needs: plan
     if: needs.plan.outputs.go == 'true' && needs.plan.outputs.tier == 'full'
+    # Not on the self-hosted pool: several tests depend on timing, and fail on
+    # its slower or busier machines.
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
@@ -171,7 +180,7 @@ jobs:
     name: ${{ needs.plan.outputs.gate || 'CI gate (not needed)' }}
     needs: [plan, checks, tests, e2e]
     if: "!cancelled() && needs.plan.outputs.tier == 'full'"
-    runs-on: ubuntu-slim
+    runs-on: *light
     timeout-minutes: 5
     permissions: {}
     steps:

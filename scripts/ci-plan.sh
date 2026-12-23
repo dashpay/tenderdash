@@ -36,7 +36,7 @@ echo "gate=$gate"
 changed=$(git diff --name-only --no-renames HEAD^1 HEAD)
 
 # Files that decide how CI runs; a change to them runs everything.
-ci='^(\.github/(actions/|workflows/ci\.yml$)|scripts/ci-plan\.sh$)'
+ci='^(\.github/(actions/|workflows/(ci|select-runner)\.yml$)|scripts/ci-plan\.sh$)'
 # Files that cannot affect Go code, its tests or lint. Anything else, including
 # a file this does not recognise, runs the Go checks. Not every data file is
 # listed: tests read spec/consensus/*.json and rpc/openapi/openapi.yaml.

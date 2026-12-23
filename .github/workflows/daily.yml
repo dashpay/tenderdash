@@ -46,6 +46,13 @@ jobs:
         with:
           cache: race
       - run: make test_ci TEST_FLAGS=-count=1
+      - name: Test abci-cli and the kvstore app
+        if: "!cancelled()"
+        run: |
+          make build-binary install_abci
+          PATH="$PWD/build:$PATH"
+          abci/tests/test_cli/test.sh
+          test/app/test.sh
 
   e2e:
     needs: recent
