@@ -20,7 +20,8 @@ on:
 concurrency:
   # A branch keeps one push run going and one waiting: a newer push replaces the
   # waiting one, so push runs check the whole tree and not only their own diff.
-  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
+  # A re-run has its own group: it may be of an older push.
+  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_attempt > 1 && github.run_id || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:

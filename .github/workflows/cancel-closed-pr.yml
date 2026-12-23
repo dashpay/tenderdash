@@ -21,7 +21,7 @@ jobs:
         with:
           script: |
             const { owner, repo } = context.repo;
-            const { head } = context.payload.pull_request;
+            const { head, closed_at: closedAt } = context.payload.pull_request;
             if (!head.repo) {
               core.info('The head repository is gone; its runs cannot be matched.');
               return;
@@ -36,11 +36,13 @@ jobs:
               return;
             }
 
-            for (const status of ['queued', 'pending', 'waiting', 'in_progress']) {
+            for (const status of ['requested', 'queued', 'pending', 'waiting', 'in_progress']) {
               const runs = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, {
                 owner, repo, event: 'pull_request', branch: head.ref, status, per_page: 100,
               });
-              for (const run of runs.filter((r) => r.head_repository?.id === head.repo.id)) {
+              // Later runs belong to a reopened or new pull request.
+              for (const run of runs.filter((r) =>
+                r.head_repository?.id === head.repo.id && Date.parse(r.created_at) <= Date.parse(closedAt))) {
                 try {
                   await github.rest.actions.cancelWorkflowRun({ owner, repo, run_id: run.id });
                   core.info(`Cancelled ${run.name} (${run.html_url}).`);
