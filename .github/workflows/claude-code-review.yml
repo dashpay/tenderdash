@@ -117,7 +117,7 @@ jobs:
                   # gate. Check this attempt only, including single-job reruns.
                   path = f"runs/{run['id']}/attempts/{run['run_attempt']}/jobs"
                   jobs = api(path)["jobs"]
-                  if any(job["name"] == "CI gate" and job["conclusion"] == "success" for job in jobs):
+                  if any(job["name"] in ("CI gate", "CI gate (stacked)") and job["conclusion"] == "success" for job in jobs):
                       return "success"
               return "tests skipped" if runs else "missing"
 

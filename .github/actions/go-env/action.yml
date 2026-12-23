@@ -59,6 +59,8 @@ runs:
     - name: Build BLS library
       if: steps.bls.outputs.cache-hit != 'true'
       run: |
+        # Without the submodule, build.sh would build another version of it.
+        git submodule update --init --depth 1 third_party/bls-signatures/src
         make build-bls
         mkdir -p ~/bls-cache/include/bls-dash ~/bls-cache/lib
         cd third_party/bls-signatures

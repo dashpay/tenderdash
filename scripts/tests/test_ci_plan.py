@@ -5,7 +5,8 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).parents[1] / "ci-plan.sh"
-FULL = {"tier": "full"}
+FULL = {"tier": "full", "gate": "CI gate"}
+STACKED = "CI gate (stacked)"
 GO = {**FULL, "go": "true"}
 NODE = {**GO, "networks": "dashcore"}
 ROTATE = {**GO, "networks": "dashcore rotate"}
@@ -49,6 +50,8 @@ class PlanTest(unittest.TestCase):
             (["types/validator_set.go"], NODE),
             (["types/validator_set_test.go"], GO),
             (["test/e2e/networks/rotate.toml"], ROTATE),
+            (["test/e2e/networks/consensus-v3-start.toml"], {**GO, "networks": "dashcore consensus-v3-start"}),
+            (["test/e2e/networks/simple.toml"], NODE),
             (["test/e2e/README.md"], FULL),
             (["proto/tendermint/types/types.proto"], {**GO, "proto": "true"}),
             (["go.mod", "go.sum"], {**NODE, "proto": "true"}),
@@ -70,7 +73,7 @@ class PlanTest(unittest.TestCase):
         for base in ("feat/parent", "v2.1-dev-experiment", "develop"):
             with self.subTest(base=base):
                 self.assertEqual(self.plan("types/vote.go", base=base, draft=True)["tier"], "checks")
-                self.assertEqual(self.plan("types/vote.go", base=base, action="ready_for_review"), NODE)
+                self.assertEqual(self.plan("types/vote.go", base=base, action="ready_for_review"), {**NODE, "gate": STACKED})
 
     def test_draft_into_a_release_line_runs_once(self):
         for base in ("dev", "master", "v2.1-dev"):

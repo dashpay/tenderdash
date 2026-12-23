@@ -3,6 +3,9 @@
 #
 #   tier      full; checks for a stacked draft; empty when an earlier run of
 #             the same commit covers this event
+#   gate      name of the job that sums up the run. Only release lines use the one
+#             that branch protection requires: a pull request that moves to
+#             another base keeps the results it already has
 #   go        true when a changed file can affect Go code, its tests or lint
 #   proto     true when a changed file can affect the generated Protobuf code
 #   networks  the end-to-end networks to run
@@ -13,12 +16,14 @@ set -euo pipefail
 if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
 	# A push run can stand in for the pushes before it, so it checks everything.
 	# Pull requests already ran dashcore on the merged result.
-	printf 'tier=full\ngo=true\nproto=true\nnetworks=rotate\n'
+	printf 'tier=full\ngate=CI gate\ngo=true\nproto=true\nnetworks=rotate\n'
 	exit
 fi
 
 tier=full
+gate='CI gate'
 if [[ ! $GITHUB_BASE_REF =~ ^(dev|master|v[0-9]+\.[0-9]+-dev)$ ]]; then
+	gate='CI gate (stacked)'
 	# A draft stacked on another pull request runs the rest once it is ready.
 	if [ "$DRAFT" = true ]; then tier=checks; fi
 elif [ "$ACTION" = ready_for_review ]; then
@@ -26,6 +31,7 @@ elif [ "$ACTION" = ready_for_review ]; then
 	exit
 fi
 echo "tier=$tier"
+echo "gate=$gate"
 
 changed=$(git diff --name-only --no-renames HEAD^1 HEAD)
 
@@ -54,9 +60,13 @@ node=$(grep -vE '^scripts/|_test\.go$' <<<"$relevant" || true)
 if matches "$ci"'|^test/e2e/' ||
 	grep -qE '\.go$|^(go\.mod|go\.sum|Makefile|\.gitmodules|third_party/.*)$' <<<"$node"; then
 	networks=dashcore
-	# rotate takes twice as long and otherwise runs after the merge.
-	if matches "$ci"'|^test/e2e/networks/rotate\.toml$'; then
-		networks+=' rotate'
-	fi
+	# The others run after the merge or daily, unless this changes them.
+	if matches "$ci"; then networks+=' rotate'; fi
+	for network in rotate blocksync-slow-apply consensus-v3-{start,upgrade,reject-witnesses}; do
+		if [ -f "test/e2e/networks/$network.toml" ] && [[ " $networks " != *" $network "* ]] &&
+			matches "^test/e2e/networks/$network\.toml$"; then
+			networks+=" $network"
+		fi
+	done
 	echo "networks=$networks"
 fi

@@ -101,7 +101,8 @@ jobs:
     permissions:
       issues: write
     steps:
-      - env:
+      - shell: bash # with pipefail: a failed lookup must not open a second issue
+        env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           NEEDS: ${{ toJSON(needs) }}

@@ -45,6 +45,7 @@ jobs:
     outputs:
       # full, or checks for a stacked draft; empty when an earlier run covers it.
       tier: ${{ steps.plan.outputs.tier }}
+      gate: ${{ steps.plan.outputs.gate }}
       go: ${{ steps.plan.outputs.go }}
       proto: ${{ steps.plan.outputs.proto }}
       networks: ${{ steps.plan.outputs.networks }}
@@ -163,9 +164,11 @@ jobs:
 
   # The only check that branch protection needs to require. A skipped job
   # satisfies a required check, so a run that skips this one must not use its
-  # name: a title edit would otherwise turn a red pull request green.
+  # name: a title edit would otherwise turn a red pull request green. For the same
+  # reason a stacked pull request reports under another name until it targets a
+  # release line.
   gate:
-    name: ${{ needs.plan.outputs.tier == 'full' && 'CI gate' || 'CI gate (not needed)' }}
+    name: ${{ needs.plan.outputs.gate || 'CI gate (not needed)' }}
     needs: [plan, checks, tests, e2e]
     if: "!cancelled() && needs.plan.outputs.tier == 'full'"
     runs-on: ubuntu-slim

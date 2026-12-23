@@ -16,6 +16,10 @@ runs:
       working-directory: test/e2e
       run: make -j2 runner tests
       shell: bash
+    - name: Fetch the BLS source
+      # Without the submodule, the image would build another version of it.
+      run: git submodule update --init --depth 1 third_party/bls-signatures/src
+      shell: bash
     - name: Build node image
       uses: docker/build-push-action@v7.4.0
       with:
