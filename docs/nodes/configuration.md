@@ -11,7 +11,7 @@ further below are intended for advance power users.
 
 ## Private validator migration
 
-Tenderdash v3 validators support the file PV and the Dash Core signer. Configure
+Tenderdash validators support the file PV and the Dash Core signer. Configure
 `[priv-validator] core-rpc-host` for Dash Core; validators leave it empty to use
 the file PV. Full nodes still require `core-rpc-host` for light-client verification.
 The socket and gRPC remote signer and `--priv-validator-laddr` flag are removed.

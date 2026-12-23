@@ -13,16 +13,16 @@ The release owner approved a one-time exception to the [versioning policy](RELEA
 ### Migration Notes
 
 - Building from source now requires Go 1.27.5 or later. The build uses `golang.org/x/net` v0.64.0 (#1717).
-- Coordinate the rollout with DAPI. Before upgrading Tenderdash, verify that DAPI recognizes committed transactions (`-32006`) and handles admission failures (`-32010` and `-32002`, shipped in Dash Platform `v5.1.2`). Older mappings can trigger retries and address bans. See [UPGRADING.md](UPGRADING.md) for client and service lifecycle changes.
+- Coordinate the rollout with DAPI. Before upgrading Tenderdash from `2.0` to `2.1`, verify that DAPI handles both committed transactions (`-32006`, backported for Dash Platform `v5.1.3` and included in `v5.2`) and admission failures (`-32010` and `-32002`, shipped in Dash Platform `v5.1.2`). Note that Dash Platform `v5.1.2` does not map `-32006` yet and must stay on `dashpay/tenderdash:2.0`; older mappings can trigger retries and address bans. See [UPGRADING.md](UPGRADING.md) for client and service lifecycle changes.
 - `mempool.committed-cache-size` defaults to 10,000 transactions. Setting it to zero disables the cache. Nodes with the `kv` transaction index can still identify committed transactions from the index (#1691).
 - `p2p.recv-budget-bytes` defaults to 512 MiB shared across connections for message assembly, with a separate 2 MiB allowance per connection for small messages. Exhausting the budget or a channel's inbound byte cap drops messages while keeping the peer connected. Missing the assembly deadline disconnects the peer. Zero disables the shared limit, deadline and channel byte caps (#1671, #1672, #1747).
 - Go applications implementing `WSRPCConnection` must add `Go(func(context.Context)) bool`. Shutdown now waits for workers and reconnect callbacks, so return promptly on cancellation (#1515). Replace `Block.HashesTo` with `Block.IsIdentifiedBy` and supply the part set and full block ID (#1702).
 
 ### Dash Platform Integration
 
-- Drive: ABCI stays 1.5.0, so Drive built on `rs-tenderdash-abci` `^1.5` (including Dash Platform `v5.1.2` and `rs-tenderdash-abci v2.1.0`) accepts Tenderdash `v2.1.0` without a protocol upgrade or manual storage migration.
-- DAPI: Dash Platform `v5.1.2` includes the `-32010` and `-32002` admission-refusal mappings (`dashpay/platform#7084`). Upgrade DAPI to `v5.1.2` or later before migrating nodes to `dashpay/tenderdash:2.1`.
-- Dashmate: existing nodes pinned to `dashpay/tenderdash:2.0` do not pull `2.1.0` automatically; a follow-up Platform PR on `v5.1-dev` bumps dashmate to `dashpay/tenderdash:2.1` and `rs-tenderdash-abci` / `tenderdash-proto` to `v2.1.0` together.
+- Drive: ABCI stays 1.5.0, so Drive built on `rs-tenderdash-abci` `^1.5` (including Dash Platform `v5.1.2`, `v5.1.3`, and `rs-tenderdash-abci v2.1.0`) accepts Tenderdash `v2.1.0` without a protocol upgrade or manual storage migration.
+- DAPI: Dash Platform `v5.1.2` includes only the `-32010` and `-32002` admission-refusal mappings (`dashpay/platform#7084`) and does **not** map `-32006` (committed transactions). Upgrade DAPI to a release that maps all three codes (`-32006`, `-32010`, and `-32002` — Dash Platform `v5.1.3` or `v5.2`) before migrating nodes from `dashpay/tenderdash:2.0` to `dashpay/tenderdash:2.1`.
+- Dashmate: existing `v5.1.2` nodes pinned to `dashpay/tenderdash:2.0` do not pull `2.1.0` automatically; the Platform `v5.1-dev` rollout for `v5.1.3` backports `-32006` DAPI handling and bumps dashmate to `dashpay/tenderdash:2.1` alongside `rs-tenderdash-abci` / `tenderdash-proto` `v2.1.0`.
 
 ### Protocol Versions
 
