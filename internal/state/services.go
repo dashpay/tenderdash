@@ -53,6 +53,12 @@ type BlockStore interface {
 	LoadSeenCommit() *types.Commit
 	LoadSeenCommitAt(height int64) *types.Commit
 
+	// SaveBlockSeed saves a verified seed of the block at its height, and drops
+	// the ones before it: from then on the block after carries them.
+	SaveBlockSeed(seed *types.BlockSeed) error
+	// LoadBlockSeed returns the saved seed of the block at height, or nil.
+	LoadBlockSeed(height int64) *types.BlockSeed
+
 	// LoadWitnessData returns the sidecar of the block at height as committed,
 	// or nil if the store does not hold it.
 	LoadWitnessData(height int64) []byte

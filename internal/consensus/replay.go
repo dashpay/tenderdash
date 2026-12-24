@@ -11,6 +11,7 @@ import (
 	"time"
 
 	abciclient "github.com/dashpay/tenderdash/abci/client"
+	abci "github.com/dashpay/tenderdash/abci/types"
 	cstypes "github.com/dashpay/tenderdash/internal/consensus/types"
 	"github.com/dashpay/tenderdash/internal/eventbus"
 	"github.com/dashpay/tenderdash/internal/proxy"
@@ -71,7 +72,7 @@ func (cs *State) applyReplayMessage(
 			if m.Round > stateData.Round {
 				_ = cs.ctrl.Dispatch(ctx, &EnterNewRoundEvent{Height: m.Height, Round: m.Round}, &stateData)
 			}
-			if m.Round == stateData.Round && waitingForTxs(&stateData) {
+			if m.Round == stateData.Round && (waitingForTxs(&stateData) || waitingForSeed(&stateData)) {
 				_ = cs.ctrl.Dispatch(ctx, &EnterProposeEvent{Height: m.Height, Round: m.Round}, &stateData)
 			}
 		}
@@ -327,6 +328,10 @@ func (h *Handshaker) Handshake(ctx context.Context, appClient abciclient.Client)
 		"protocol-version", res.AppVersion,
 	)
 
+	if err := h.checkSeedFlag(res); err != nil {
+		return 0, err
+	}
+
 	// Replay blocks up to the latest in the blockstore.
 	_, err = h.replayer.Replay(ctx, h.initialState, appHash, blockHeight)
 	if err != nil {
@@ -339,6 +344,23 @@ func (h *Handshaker) Handshake(ctx context.Context, appClient abciclient.Client)
 	// TODO: (on restart) replay mempool
 
 	return res.AppVersion, nil
+}
+
+// checkSeedFlag stops a node whose application, at the height of the node's
+// state, disagrees with it about the seed the next block carries: every block
+// it proposed or processed from there would be refused.
+func (h *Handshaker) checkSeedFlag(info *abci.ResponseInfo) error {
+	state := h.initialState
+	if info.LastBlockHeight == 0 || info.LastBlockHeight != state.LastBlockHeight ||
+		h.replayer.store.Height() != state.LastBlockHeight || !state.ConsensusParams.Version.BlockSeedEnabled() {
+		return nil
+	}
+	if info.LastBlockSeedRequired != state.LastBlockSeedRequired {
+		return fmt.Errorf("the application and Tenderdash disagree on whether the seed of block %d is required: "+
+			"last_block_seed_required is %t in Info and %t in the saved state",
+			state.LastBlockHeight, info.LastBlockSeedRequired, state.LastBlockSeedRequired)
+	}
+	return nil
 }
 
 func checkAppHashEqualsOneFromBlock(appHash []byte, block *types.Block) error {

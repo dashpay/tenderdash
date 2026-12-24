@@ -310,13 +310,13 @@ func TestMixedVersionUpdateRejected(t *testing.T) {
 		proposer := newChainNode(t, genesis, withUnsupported)
 		proTxHash := proposer.state.GetProposerFromState(1, 0).ProTxHash
 		lastCommit := types.NewCommit(0, 0, types.BlockID{}, nil, nil)
-		_, _, _, err = proposer.exec.CreateProposalBlock(ctx, 1, 0, proposer.state, lastCommit, proTxHash, kvstore.ProtocolVersion)
+		_, _, _, err = proposer.exec.CreateProposalBlock(ctx, 1, 0, proposer.state, lastCommit, nil, proTxHash, kvstore.ProtocolVersion)
 		require.ErrorContains(t, err, wantErr)
 
 		// Validator refuses to accept a proposal whose ProcessProposal returns
 		// an update raising consensus version above MaxConsensusVersion.
 		cleanProposer := newChainNode(t, genesis)
-		block, witnessParts, _, err := cleanProposer.exec.CreateProposalBlock(ctx, 1, 0, cleanProposer.state, lastCommit, proTxHash, kvstore.ProtocolVersion)
+		block, witnessParts, _, err := cleanProposer.exec.CreateProposalBlock(ctx, 1, 0, cleanProposer.state, lastCommit, nil, proTxHash, kvstore.ProtocolVersion)
 		require.NoError(t, err)
 
 		validator := newChainNode(t, genesis, withUnsupported)

@@ -217,6 +217,8 @@ type State struct {
 	roundSkips *roundSkipCollector
 	// signs this validator's votes to skip a round, off the consensus goroutine
 	roundSkipSigner *roundSkipSigner
+	// obtains the seed of the last committed block, where the next needs it
+	seeds *seedWave
 	// the round whose silence ProposerSilences last counted; only the
 	// consensus goroutine uses it
 	silenceCounted silentRound
@@ -334,6 +336,7 @@ func NewState(
 	cs.liveness = newProposerLiveness(cs.logger, cs.metrics, cs.emitter, cs.proposerReady, cs.verificationBudget)
 	cs.roundSkips = newRoundSkipCollector(cs.logger, cs.verificationBudget)
 	cs.roundSkipSigner = newRoundSkipSigner()
+	cs.seeds = newSeedWave(cs.logger, cs.metrics, cs.emitter, cs.verificationBudget, cs.peerErrorQueue)
 
 	cs.stateDataStore = NewStateDataStore(cs.metrics, logger, cfg, cs.emitter)
 	wal := &wrapWAL{getter: func() WALWriteFlusher { return cs.wal }}
@@ -420,6 +423,7 @@ func (cs *State) updateStateFromStore() error {
 	}
 
 	stateData.updateToState(state, nil, cs.blockStore)
+	cs.adoptStoredSeed(&stateData)
 	err = cs.stateDataStore.Update(stateData)
 	if err != nil {
 		return err
@@ -779,6 +783,11 @@ func (cs *State) receiveRoutine(ctx context.Context, stopFn func(*State) bool) {
 	}()
 	defer func() { onExit(cs); <-queueDone }()
 
+	seedCtx, stopSeeds := context.WithCancel(ctx)
+	defer stopSeeds()
+	cs.seeds.run(seedCtx, cs.privValidator)
+
+	cs.followSeed(processCtx)
 	cs.followLiveness(ctx)
 	for {
 		if ctx.Err() != nil {
@@ -851,10 +860,13 @@ func (cs *State) receiveRoutine(ctx context.Context, stopFn func(*State) bool) {
 			if err != nil {
 				cs.logger.Error("failed update state-data", "err", err)
 			}
+		case <-cs.seeds.known():
+			// followSeed below takes the seed.
 		case <-ctx.Done():
 			return
 
 		}
+		cs.followSeed(processCtx)
 		// Whatever was handled may have moved the node into or out of a round
 		// that waits for transactions.
 		cs.followLiveness(ctx)

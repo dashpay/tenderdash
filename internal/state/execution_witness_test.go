@@ -100,7 +100,7 @@ func (f *witnessExecFixture) prepare(t *testing.T, reaped types.Txs, reapedWitne
 		}, nil).Once()
 	proposer := f.state.GetProposerFromState(1, 0)
 	block, parts, _, err := f.blockExec.CreateProposalBlock(f.ctx, 1, 0, f.state,
-		types.NewCommit(0, 0, types.BlockID{}, nil, nil), proposer.ProTxHash, 1)
+		types.NewCommit(0, 0, types.BlockID{}, nil, nil), nil, proposer.ProTxHash, 1)
 	return block, parts, request, err
 }
 
@@ -247,7 +247,7 @@ func TestCreateProposalBlockChecksEncodedSize(t *testing.T) {
 				}).Once()
 			proposer := f.state.GetProposerFromState(1, 0)
 			_, _, _, err := f.blockExec.CreateProposalBlock(f.ctx, 1, 0, f.state,
-				types.NewCommit(0, 0, types.BlockID{}, nil, nil), proposer.ProTxHash, 1)
+				types.NewCommit(0, 0, types.BlockID{}, nil, nil), nil, proposer.ProTxHash, 1)
 			if tc.wantErr {
 				assert.ErrorContains(t, err, "exceeds the maximum 10000")
 			} else {
@@ -505,7 +505,7 @@ func TestFinalizeBlockStripsWitnessHeaderBeforeActivation(t *testing.T) {
 	proposer := f.state.GetProposerFromState(1, 0)
 	ctx := dash.ContextWithProTxHash(f.ctx, proposer.ProTxHash)
 	block, _, uncommitted, err := f.blockExec.CreateProposalBlock(ctx, 1, 0, f.state,
-		types.NewCommit(0, 0, types.BlockID{}, nil, nil), proposer.ProTxHash, 1)
+		types.NewCommit(0, 0, types.BlockID{}, nil, nil), nil, proposer.ProTxHash, 1)
 	require.NoError(t, err)
 	require.EqualValues(t, version3, uncommitted.NextConsensusParams.Version.ConsensusVersion)
 	// as a block loaded from the store can carry it

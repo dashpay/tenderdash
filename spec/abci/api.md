@@ -526,6 +526,7 @@ constraints, response validation and the exact conditions for preparing a fresh 
 | quorum_hash | [bytes](#bytes) |  | quorum_hash contains hash of validator quorum that will sign the block |
 | witnesses | [bytes](#bytes) | repeated | Witnesses of txs: either empty, when no transaction has a witness, or one entry per transaction. |
 | max_witness_bytes | [int64](#int64) |  | Maximum length of the witness sidecar built from the UNMODIFIED and ADDED records of the response. |
+| last_block_seed | [bytes](#bytes) |  | Seed of the previous block, 96 bytes: the threshold signature of the quorum that committed it, verified by Tenderdash. Empty unless the application set seed_required for that block. |
 
 
 
@@ -562,6 +563,7 @@ See the [ProcessProposal contract](methods.md#processproposal) and
 | witnesses | [bytes](#bytes) | repeated | Witnesses of txs: either empty or one entry per transaction. |
 | witnesses_omitted | [bool](#bool) |  | True when the block has a witness sidecar and Tenderdash does not supply it; witnesses is then empty. The application MUST NOT validate witnesses and executes the block as if every transaction were authorized. |
 | witness_part_set_header | [tendermint.types.PartSetHeader](../../proto/tendermint/types/) |  | Witness part set header of the block. Absent when the block has no witness sidecar. |
+| last_block_seed | [bytes](#bytes) |  | Seed of the previous block, 96 bytes: the threshold signature of the quorum that committed it, verified by Tenderdash. Empty unless the application set seed_required for that block. |
 
 
 
@@ -799,7 +801,7 @@ nondeterministic
 | Field | Type | Label | Description |
 | ----- | ---- | ----- | ----------- |
 | retain_height | [int64](#int64) |  | Blocks below this height may be removed. Defaults to `0` (retain all). |
-| propose_next_block_immediately | [bool](#bool) |  | When `true`, this node does not wait for transactions (`create-empty-blocks-interval`) before proposing at the next height, in round 0 or, on consensus version 2, in a round entered after a silent proposer's round was skipped: the application has block-driven work pending, for example withdrawal transactions to sign. A hint for the local node only, consumed once; a node that restarts in between falls back to the configured wait. Defaults to `false`. |
+| propose_next_block_immediately | [bool](#bool) |  | When `true`, this node does not wait for transactions (`create-empty-blocks-interval`) before proposing at the next height, in round 0 or, on consensus version 2, in a round entered after a silent proposer&#39;s round was skipped: the application has block-driven work pending, for example withdrawal transactions to sign. A hint for the local node only, consumed once; a node that restarts in between falls back to the configured wait. Defaults to `false`. |
 
 
 
@@ -829,6 +831,7 @@ nondeterministic
 | app_version | [uint64](#uint64) |  | The application protocol version. |
 | last_block_height | [int64](#int64) |  | Last height persisted by FinalizeBlock. |
 | last_block_app_hash | [bytes](#bytes) |  | Application hash at the last persisted height. 32 bytes. |
+| last_block_seed_required | [bool](#bool) |  | Whether the application needs the seed of the block at last_block_height, as seed_required said when it was processed. |
 
 
 
@@ -915,6 +918,7 @@ nondeterministic
 | core_chain_lock_update | [tendermint.types.CoreChainLock](../../proto/tendermint/types/) |  | Core chain lock that will be used for next block. |
 | validator_set_update | [ValidatorSetUpdate](#tendermint-abci-ValidatorSetUpdate) |  | Changes to validator set that will be applied at next height. |
 | app_version | [uint64](#uint64) |  | Application protocol version used to create this proposal; MUST be non-zero. It becomes Header.Version.App. Validators&#39; applications verify it in ProcessProposal. |
+| seed_required | [bool](#bool) |  | Whether the application needs the seed of this block to execute the next one. From CONSENSUS_VERSION_4 on, the next block then carries it. It MUST be deterministic, and MUST NOT be set together with a validator_set_update that changes the quorum. Ignored before CONSENSUS_VERSION_4. |
 
 
 
@@ -935,6 +939,7 @@ nondeterministic
 | consensus_param_updates | [tendermint.types.ConsensusParams](../../proto/tendermint/types/) |  | Changes to consensus-critical gas, size, and other parameters. |
 | validator_set_update | [ValidatorSetUpdate](#tendermint-abci-ValidatorSetUpdate) |  | Changes to validator set (set voting power to 0 to remove). |
 | events | [Event](#tendermint-abci-Event) | repeated | Type &amp; Key-Value events for indexing |
+| seed_required | [bool](#bool) |  | Whether the application needs the seed of this block to execute the next one. From CONSENSUS_VERSION_4 on, the next block then carries it. It MUST be deterministic, and MUST NOT be set together with a validator_set_update that changes the quorum. Ignored before CONSENSUS_VERSION_4. |
 
 
 

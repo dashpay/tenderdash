@@ -41,6 +41,9 @@ const (
 	EventValidBlockValue      = "ValidBlock"
 	EventVoteValue            = "Vote"
 	EventCommitValue          = "Commit"
+	// EventBlockSeedValue is published when the node learns the seed of the last
+	// committed block, which the next one must carry.
+	EventBlockSeedValue = "BlockSeed"
 
 	// Events emitted by the evidence reactor when evidence is validated
 	// and before it is committed
@@ -104,6 +107,7 @@ type EventData interface {
 }
 
 func init() {
+	jsontypes.MustRegister(EventDataBlockSeed{})
 	jsontypes.MustRegister(EventDataBlockSyncStatus{})
 	jsontypes.MustRegister(EventDataCompleteProposal{})
 	jsontypes.MustRegister(EventDataNewBlock{})
@@ -231,6 +235,14 @@ type EventDataCommit struct {
 
 // TypeTag implements the required method of jsontypes.Tagged.
 func (EventDataCommit) TypeTag() string { return "tendermint/event/Commit" }
+
+// EventDataBlockSeed holds the seed of the last committed block.
+type EventDataBlockSeed struct {
+	Seed *BlockSeed `json:"seed"`
+}
+
+// TypeTag implements the required method of jsontypes.Tagged.
+func (EventDataBlockSeed) TypeTag() string { return "tendermint/event/BlockSeed" }
 
 type EventDataString string
 

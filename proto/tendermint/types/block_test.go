@@ -28,9 +28,10 @@ func concat(parts ...[]byte) []byte {
 	return out
 }
 
-// UnmarshalLegacy reads a Block as a decoder without field 6 does: every
+// UnmarshalAt below CONSENSUS_VERSION_3 reads a Block as a decoder without
+// field 6 does: every
 // occurrence is skipped, wherever it is and whatever it holds.
-func TestBlockUnmarshalLegacySkipsWitnessField(t *testing.T) {
+func TestBlockUnmarshalAtVersion2SkipsWitnessField(t *testing.T) {
 	want, bz := legacyTestBlock(t)
 	header, err := want.Header.Marshal()
 	require.NoError(t, err)
@@ -66,7 +67,7 @@ func TestBlockUnmarshalLegacySkipsWitnessField(t *testing.T) {
 				var strict Block
 				require.NoError(t, proto.Unmarshal(without, &strict))
 				got := new(Block)
-				require.NoError(t, got.UnmarshalLegacy(in))
+				require.NoError(t, got.UnmarshalAt(in, 2))
 				require.Equal(t, &strict, got)
 				require.Equal(t, want.Data, got.Data)
 			}
@@ -75,7 +76,7 @@ func TestBlockUnmarshalLegacySkipsWitnessField(t *testing.T) {
 }
 
 // A field 6 that a decoder without it cannot skip fails as it fails there.
-func TestBlockUnmarshalLegacyFailsWhereSkippingFails(t *testing.T) {
+func TestBlockUnmarshalAtVersion2FailsWhereSkippingFails(t *testing.T) {
 	_, bz := legacyTestBlock(t)
 	for name, field := range map[string][]byte{
 		"length beyond the end": {0x32, 0x05, 0x01},
@@ -85,9 +86,9 @@ func TestBlockUnmarshalLegacyFailsWhereSkippingFails(t *testing.T) {
 		"truncated tag":         {0xb2},
 	} {
 		t.Run(name, func(t *testing.T) {
-			require.Error(t, new(Block).UnmarshalLegacy(concat(bz, field)))
+			require.Error(t, new(Block).UnmarshalAt(concat(bz, field), 2))
 		})
 	}
-	require.Error(t, new(Block).UnmarshalLegacy([]byte{0x00, 0x00}), "tag 0")
-	require.Error(t, new(Block).UnmarshalLegacy([]byte{0x08, 0x01}), "header as a varint")
+	require.Error(t, new(Block).UnmarshalAt([]byte{0x00, 0x00}, 2), "tag 0")
+	require.Error(t, new(Block).UnmarshalAt([]byte{0x08, 0x01}, 2), "header as a varint")
 }

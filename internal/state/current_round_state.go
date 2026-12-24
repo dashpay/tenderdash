@@ -19,6 +19,10 @@ const (
 	ProcessProposalSource = "ResponseProcessProposal"
 )
 
+// errSeedRequiredWithNewQuorum is returned for an application response that asks
+// for the seed of a block which hands the chain to another quorum.
+var errSeedRequiredWithNewQuorum = errors.New("seed_required is set for a block that changes the quorum")
+
 // CurrentRoundState ...
 type CurrentRoundState struct {
 	// Base state for the changes
@@ -46,6 +50,10 @@ type CurrentRoundState struct {
 
 	NextValidators              *types.ValidatorSet
 	LastHeightValidatorsChanged int64
+
+	// SeedRequired is whether the application needs the seed of this block to
+	// execute the next one. Always false below CONSENSUS_VERSION_4.
+	SeedRequired bool
 
 	Params RoundParams
 
@@ -117,6 +125,7 @@ func (candidate *CurrentRoundState) UpdateState(target *State) error {
 	target.LastBlockRound = candidate.Round
 	target.LastAppHash = candidate.AppHash
 	target.LastResultsHash = candidate.ResultsHash
+	target.LastBlockSeedRequired = candidate.SeedRequired
 	target.ConsensusParams = candidate.NextConsensusParams
 	target.LastHeightConsensusParamsChanged = candidate.LastHeightConsensusParamsChanged
 	target.Validators = candidate.NextValidators
@@ -143,6 +152,7 @@ func (candidate *CurrentRoundState) populate() error {
 		candidate.populateConsensusParams,
 		candidate.populateValsetUpdates,
 		candidate.populateChainlock,
+		candidate.populateSeedRequired,
 	}
 	for _, populate := range populates {
 		err := populate()
@@ -172,6 +182,21 @@ func (candidate *CurrentRoundState) populateChainlock() error {
 		return nil
 	}
 	candidate.CoreChainLock = chainLock
+	return nil
+}
+
+// populateSeedRequired takes over the application's request for the block's seed.
+// CONTRACT: NextValidators was already populated
+func (candidate *CurrentRoundState) populateSeedRequired() error {
+	candidate.SeedRequired = candidate.Params.SeedRequired && candidate.Base.ConsensusParams.Version.BlockSeedEnabled()
+	if !candidate.SeedRequired {
+		return nil
+	}
+	// The members that release the seed are then the ones the next block needs
+	// anyway, so waiting for the seed asks for nobody else to be online.
+	if !bytes.Equal(candidate.Base.Validators.QuorumHash, candidate.NextValidators.QuorumHash) {
+		return errSeedRequiredWithNewQuorum
+	}
 	return nil
 }
 
@@ -291,6 +316,7 @@ type RoundParams struct {
 	ConsensusParamUpdates *tmtypes.ConsensusParams
 	ValidatorSetUpdate    *abci.ValidatorSetUpdate
 	CoreChainLock         *types.CoreChainLock
+	SeedRequired          bool
 	Source                string
 	Round                 int32
 }
@@ -303,6 +329,7 @@ func (rp RoundParams) ToProcessProposal() *abci.ResponseProcessProposal {
 		TxResults:             rp.TxResults,
 		ConsensusParamUpdates: rp.ConsensusParamUpdates,
 		ValidatorSetUpdate:    rp.ValidatorSetUpdate,
+		SeedRequired:          rp.SeedRequired,
 	}
 }
 
@@ -326,6 +353,7 @@ func (rp *RoundParams) MarshalZerologObject(e *zerolog.Event) {
 	e.Interface("consensus_param_updates", rp.ConsensusParamUpdates)
 	e.Interface("validator_set_update", rp.ValidatorSetUpdate)
 	e.Interface("core_chain_lock", rp.CoreChainLock)
+	e.Bool("seed_required", rp.SeedRequired)
 	e.Str("source", rp.Source)
 	e.Int32("round", rp.Round)
 }
@@ -337,6 +365,7 @@ func RoundParamsFromPrepareProposal(resp *abci.ResponsePrepareProposal, round in
 		TxResults:             resp.TxResults,
 		ConsensusParamUpdates: resp.ConsensusParamUpdates,
 		ValidatorSetUpdate:    resp.ValidatorSetUpdate,
+		SeedRequired:          resp.SeedRequired,
 		Source:                PrepareProposalSource,
 		Round:                 round,
 	}
@@ -355,6 +384,7 @@ func RoundParamsFromProcessProposal(resp *abci.ResponseProcessProposal, coreChai
 		TxResults:             resp.TxResults,
 		ConsensusParamUpdates: resp.ConsensusParamUpdates,
 		ValidatorSetUpdate:    resp.ValidatorSetUpdate,
+		SeedRequired:          resp.SeedRequired,
 		Source:                ProcessProposalSource,
 		Round:                 round,
 	}

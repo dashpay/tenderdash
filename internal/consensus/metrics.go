@@ -250,6 +250,11 @@ type Metrics struct {
 	// that +2/3 of the validators voted to skip.
 	//metrics:Number of rounds skipped on a certificate from +2/3 of the validators.
 	RoundSkips metrics.Counter
+
+	// BlockSeedSeconds is how long after storing a block's commit this node knew
+	// the block's seed.
+	//metrics:Time from storing the commit of a block to knowing its seed, in seconds.
+	BlockSeedSeconds metrics.Histogram `metrics_buckettype:"exprange" metrics_bucketsizes:"0.005, 60, 16"`
 }
 
 // ObserveBlockSyncStage records the time a block spent in one stage of the

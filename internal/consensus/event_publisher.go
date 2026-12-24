@@ -53,6 +53,12 @@ func (p *EventPublisher) PublishCommitEvent(commit *types.Commit) error {
 	return nil
 }
 
+// PublishBlockSeedEvent announces the seed of the last committed block to
+// subscribers. Peers hear of it from the seed wave.
+func (p *EventPublisher) PublishBlockSeedEvent(seed *types.BlockSeed) error {
+	return p.eventBus.PublishEventBlockSeed(types.EventDataBlockSeed{Seed: seed})
+}
+
 // PublishPolkaEvent ...
 func (p *EventPublisher) PublishPolkaEvent(rs cstypes.RoundState) {
 	err := p.eventBus.PublishEventPolka(rs.RoundStateEvent())

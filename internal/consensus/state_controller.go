@@ -29,6 +29,7 @@ const (
 	AddVoteType
 	AddRoundSkipCertificateType
 	AddWitnessPartType
+	AddBlockSeedType
 )
 
 var (
@@ -86,6 +87,15 @@ func NewController(cs *State, wal *wrapWAL, statsQueue *chanQueue[msgInfo], prop
 		partProofBudget: newBlockPartProofBudget(),
 		candidates:      candidates,
 	}
+	enterPropose := &EnterProposeAction{
+		logger:          cs.logger,
+		wal:             wal,
+		scheduler:       cs.roundScheduler,
+		eventPublisher:  cs.eventPublisher,
+		proposalCreator: propler,
+		replayMode:      cs.replayMode,
+		catchup:         cs.catchup,
+	}
 	ctrl.actions = map[EventType]ActionHandler{
 		EnterNewRoundType: &EnterNewRoundAction{
 			logger:         cs.logger,
@@ -93,15 +103,7 @@ func NewController(cs *State, wal *wrapWAL, statsQueue *chanQueue[msgInfo], prop
 			scheduler:      cs.roundScheduler,
 			eventPublisher: cs.eventPublisher,
 		},
-		EnterProposeType: &EnterProposeAction{
-			logger:          cs.logger,
-			wal:             wal,
-			scheduler:       cs.roundScheduler,
-			eventPublisher:  cs.eventPublisher,
-			proposalCreator: propler,
-			replayMode:      cs.replayMode,
-			catchup:         cs.catchup,
-		},
+		EnterProposeType:         enterPropose,
 		AddProposalBlockPartType: addBlockPart,
 		AddWitnessPartType:       &AddWitnessPartAction{logger: cs.logger, blockParts: addBlockPart},
 		ProposalCompletedType:    &ProposalCompletedAction{logger: cs.logger, blockExec: cs.blockExecutor},
@@ -145,6 +147,7 @@ func NewController(cs *State, wal *wrapWAL, statsQueue *chanQueue[msgInfo], prop
 			scheduler:      cs.roundScheduler,
 			metrics:        cs.metrics,
 			eventPublisher: cs.eventPublisher,
+			seeds:          cs.seeds,
 		},
 		TryFinalizeCommitType: &TryFinalizeCommitAction{
 			logger:     cs.logger,
@@ -167,6 +170,13 @@ func NewController(cs *State, wal *wrapWAL, statsQueue *chanQueue[msgInfo], prop
 			eventPublisher: cs.eventPublisher,
 			metrics:        cs.metrics,
 			wal:            wal,
+		},
+		AddBlockSeedType: &AddBlockSeedAction{
+			logger:         cs.logger,
+			blockStore:     cs.blockStore,
+			wal:            wal,
+			eventPublisher: cs.eventPublisher,
+			propose:        enterPropose,
 		},
 	}
 	subscribeActions(cs.emitter, ctrl.actions)

@@ -201,6 +201,9 @@ func walMsgHeight(msg WALMessage) (int64, int32, error) {
 			return msg.Commit.Height, msg.Commit.Round, nil
 		case *RoundSkipCertificateMessage:
 			return msg.Certificate.Height, msg.Certificate.Round, nil
+		case *BlockSeedMessage:
+			// It opens round 0 of the height after the block it is the seed of.
+			return msg.Seed.Height + 1, 0, nil
 		}
 	case timeoutInfo:
 		return m.Height, m.Round, nil

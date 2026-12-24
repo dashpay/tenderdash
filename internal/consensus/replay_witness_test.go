@@ -241,7 +241,7 @@ func buildWitnessChain(t *testing.T, size int64) *witnessChain {
 	for height := int64(1); height <= size; height++ {
 		proTxHash := proposer.state.GetProposerFromState(height, 0).ProTxHash
 		block, witnessParts, proposed, err := proposer.exec.CreateProposalBlock(ctx, height, 0, proposer.state,
-			lastCommit, proTxHash, kvstore.ProtocolVersion)
+			lastCommit, nil, proTxHash, kvstore.ProtocolVersion)
 		require.NoError(t, err)
 		require.NotNil(t, witnessParts, "height %d", height)
 		parts, err := block.MakePartSet(types.BlockPartSizeBytes)

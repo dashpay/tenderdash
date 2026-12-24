@@ -416,7 +416,7 @@ func TestBlockWitnessPartSetHeaderEncoding(t *testing.T) {
 }
 
 // BlockFromProto keeps the witness part set header, a zero one included, so
-// stored blocks round-trip. UnmarshalLegacy skips the field to reproduce the
+// stored blocks round-trip. UnmarshalAt below version 3 skips the field to reproduce the
 // legacy block encoding and hash.
 func TestBlockWitnessPartSetHeaderDecoding(t *testing.T) {
 	legacyPB, err := legacyVectorBlock().ToProto()
@@ -441,7 +441,7 @@ func TestBlockWitnessPartSetHeaderDecoding(t *testing.T) {
 		require.Equal(t, []byte(header.Hash), []byte(full.WitnessPartSetHeader.Hash))
 
 		var legacy tmproto.Block
-		require.NoError(t, legacy.UnmarshalLegacy(bz))
+		require.NoError(t, legacy.UnmarshalAt(bz, 2))
 		received, err := BlockFromProto(&legacy)
 		require.NoError(t, err)
 		require.Nil(t, received.WitnessPartSetHeader)
@@ -468,16 +468,16 @@ func TestMaxWitnessPartSetHeaderBytes(t *testing.T) {
 
 func TestMaxDataBytesWithWitnesses(t *testing.T) {
 	const maxBytes = 10000
-	without, err := MaxDataBytes(maxBytes, nil, 0, 0)
+	without, err := MaxDataBytes(maxBytes, nil, 0, 0, false)
 	require.NoError(t, err)
-	with, err := MaxDataBytes(maxBytes, nil, 0, 1)
+	with, err := MaxDataBytes(maxBytes, nil, 0, 1, false)
 	require.NoError(t, err)
 	require.Equal(t, without-MaxWitnessPartSetHeaderBytes, with)
 
 	// The reduction can make MaxBytes too small.
-	_, err = MaxDataBytes(maxBytes-without, nil, 0, 0)
+	_, err = MaxDataBytes(maxBytes-without, nil, 0, 0, false)
 	require.NoError(t, err)
-	_, err = MaxDataBytes(maxBytes-without, nil, 0, 1)
+	_, err = MaxDataBytes(maxBytes-without, nil, 0, 1, false)
 	require.Error(t, err)
 }
 

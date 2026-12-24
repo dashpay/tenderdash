@@ -909,7 +909,7 @@ func (suite *SyncerTestSuite) TestSyncerVerifyApp() {
 				On("Info", mock.Anything, &proxy.RequestInfo).
 				Once().
 				Return(tc.response, tc.err)
-			err := suite.syncer.verifyApp(ctx, s, appVersion)
+			_, err := suite.syncer.verifyApp(ctx, s, appVersion)
 			unwrapped := errors.Unwrap(err)
 			if unwrapped != nil {
 				err = unwrapped

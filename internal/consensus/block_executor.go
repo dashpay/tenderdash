@@ -79,7 +79,7 @@ func (c *blockExecutor) create(ctx context.Context, rs *cstypes.RoundState, roun
 
 	proposerProTxHash := c.privValidator.ProTxHash
 
-	ret, witnessParts, uncommittedState, err := c.blockExec.CreateProposalBlock(ctx, rs.Height, round, committedState, commit,
+	ret, witnessParts, uncommittedState, err := c.blockExec.CreateProposalBlock(ctx, rs.Height, round, committedState, commit, rs.LastBlockSeed,
 		proposerProTxHash, c.proposedAppVersion)
 	if err != nil {
 		panic(err)

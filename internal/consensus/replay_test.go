@@ -1298,6 +1298,8 @@ func (bs *mockBlockStore) LoadSeenCommit() *types.Commit {
 func (bs *mockBlockStore) LoadSeenCommitAt(height int64) *types.Commit {
 	return bs.commits[height-1]
 }
+func (bs *mockBlockStore) SaveBlockSeed(*types.BlockSeed) error          { return nil }
+func (bs *mockBlockStore) LoadBlockSeed(int64) *types.BlockSeed          { return nil }
 func (bs *mockBlockStore) LoadWitnessData(_height int64) []byte          { return nil }
 func (bs *mockBlockStore) ReadWitnessData(_height int64) ([]byte, error) { return nil, nil }
 func (bs *mockBlockStore) ReadWitnessStatus(_height int64) (types.WitnessStatus, error) {

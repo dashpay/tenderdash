@@ -102,6 +102,9 @@ func peerMessageCost(msg proto.Message) (int, error) {
 	case *tmcons.RoundSkipCertificate:
 		// One verification of the quorum signature.
 		return baseMessageCost, nil
+	case *tmcons.SeedShare, *tmcons.BlockSeed:
+		// One verification, of the member's share or of the quorum signature.
+		return baseMessageCost, nil
 	case *tmcons.NewRoundStep, *tmcons.NewValidBlock, *tmcons.ProposalPOL,
 		*tmcons.BlockPart, *tmcons.WitnessPart, *tmcons.HasVote, *tmcons.HasCommit,
 		*tmcons.VoteSetMaj23, *tmcons.VoteSetBits:

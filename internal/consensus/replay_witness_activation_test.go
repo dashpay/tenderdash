@@ -76,7 +76,7 @@ func TestReplayAcrossVersion3ActivationWithSidecars(t *testing.T) {
 	for height := int64(1); height <= chainSize; height++ {
 		proTxHash := proposer.state.GetProposerFromState(height, 0).ProTxHash
 		block, witnessParts, proposed, err := proposer.exec.CreateProposalBlock(ctx, height, 0, proposer.state,
-			lastCommit, proTxHash, kvstore.ProtocolVersion)
+			lastCommit, nil, proTxHash, kvstore.ProtocolVersion)
 		require.NoError(t, err, "height %d", height)
 		require.Equal(t, height >= activation, witnessParts != nil, "height %d", height)
 		blockParts, err := block.MakePartSet(types.BlockPartSizeBytes)

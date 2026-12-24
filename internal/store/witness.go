@@ -17,8 +17,8 @@ import (
 
 // WitnessStatus records how this node processed the witnesses of a stored
 // block. The status and gap keys follow the block passed to SaveBlock or
-// SaveBlockWithWitness. UnmarshalLegacy skips the witness commitment, so
-// a block decoded that way has WitnessStatusNone even if its stored bytes
+// SaveBlockWithWitness. A block decoded below CONSENSUS_VERSION_3 leaves
+// its witness commitment out, so it has WitnessStatusNone even if its stored bytes
 // contain a commitment.
 type WitnessStatus = types.WitnessStatus
 

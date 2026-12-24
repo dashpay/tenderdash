@@ -594,12 +594,12 @@ func TestValidateBlockConsensusHashesAcrossVersion3(t *testing.T) {
 		block.ConsensusHash, block.NextConsensusHash = wrongHash, wrongHash
 
 		unknown := state
-		unknown.ConsensusParams.Version.ConsensusVersion = 4
+		unknown.ConsensusParams.Version.ConsensusVersion = types.MaxConsensusVersion + 1
 		assert.ErrorContains(t, blockExec.ValidateBlock(ctx, unknown, block, types.VerifiedCommit{}),
 			"no consensus params hash rule")
 
 		block.ConsensusHash = state.ConsensusParams.HashConsensusParams()
-		changes.NextConsensusParams.Version.ConsensusVersion = 4
+		changes.NextConsensusParams.Version.ConsensusVersion = types.MaxConsensusVersion + 1
 		assert.ErrorContains(t,
 			blockExec.ValidateBlockWithRoundState(ctx, state, changes, block, types.VerifiedCommit{}),
 			"no consensus params hash rule")

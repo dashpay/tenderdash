@@ -59,6 +59,11 @@ func validateBlock(state State, block *types.Block, lastCommit types.VerifiedCom
 			block.ValidatorsHash,
 		)
 	}
+	if err := block.ValidateLastBlockSeed(
+		state.ConsensusParams, state.LastBlockSeedRequired, state.LastBlockID, state.LastValidators,
+	); err != nil {
+		return err
+	}
 
 	// Validate block LastPrecommits.
 	if block.Height == state.InitialHeight {

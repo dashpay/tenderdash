@@ -45,7 +45,8 @@ const (
 	CodeWitnessNotHeld                   ErrorCode = -32009
 	CodeWitnessesForbidden               ErrorCode = -32008
 	// Code -32009 is reserved for witness-not-held errors.
-	CodeTxDuplicateSender ErrorCode = -32010
+	CodeTxDuplicateSender     ErrorCode = -32010
+	CodeBlockSeedNotAvailable ErrorCode = -32011
 )
 
 var errorCodeString = map[ErrorCode]string{
@@ -65,6 +66,7 @@ var errorCodeString = map[ErrorCode]string{
 	CodeWitnessNotHeld:                   "Witness not held",
 	CodeWitnessesForbidden:               "Witnesses forbidden",
 	CodeTxDuplicateSender:                "Tx from the same sender already exists in mempool",
+	CodeBlockSeedNotAvailable:            "Block seed not available",
 }
 
 //----------------------------------------
@@ -205,6 +207,8 @@ func rpcErrorCodeFor(err error) ErrorCode {
 		return CodeWitnessesForbidden
 	case errors.Is(err, coretypes.ErrWitnessNotHeld):
 		return CodeWitnessNotHeld
+	case errors.Is(err, coretypes.ErrBlockSeedNotAvailable):
+		return CodeBlockSeedNotAvailable
 	case isErrTxTooLarge(err):
 		return CodeTxTooLarge
 	case isErrMempoolFull(err):

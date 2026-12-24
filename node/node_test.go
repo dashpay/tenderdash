@@ -803,7 +803,7 @@ func TestCreateProposalBlock(t *testing.T) {
 		height,
 		0,
 		state,
-		commit,
+		commit, nil,
 		proposer.ProTxHash,
 		proposedAppVersion,
 	)
@@ -891,7 +891,7 @@ func TestMaxTxsProposalBlockSize(t *testing.T) {
 		height,
 		0,
 		state,
-		commit,
+		commit, nil,
 		proposer.ProTxHash,
 		0,
 	)
@@ -1015,7 +1015,7 @@ func TestMaxProposalBlockSize(t *testing.T) {
 		math.MaxInt64,
 		0,
 		state,
-		commit,
+		commit, nil,
 		proposer.ProTxHash,
 		math.MaxUint64,
 	)

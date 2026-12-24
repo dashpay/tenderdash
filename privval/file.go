@@ -641,6 +641,28 @@ func (pv *FilePV) SignRoundSkipVote(
 	return nil
 }
 
+// SignSeedShare signs this validator's share of the seed of a committed block.
+// Implements PrivValidator.
+//
+// A share is a function of the committed block, of which there is one per
+// height, so there is only one to make and nothing to record in LastSignState.
+func (pv *FilePV) SignSeedShare(
+	ctx context.Context,
+	chainID string,
+	quorumType btcjson.LLMQType,
+	quorumHash crypto.QuorumHash,
+	blockID types.BlockID,
+	share *tmproto.SeedShare,
+) error {
+	signItem := types.BlockSeedSignItem(chainID, share.Height, blockID, quorumType, quorumHash)
+	sig, err := pv.signWithQuorumKey(ctx, quorumHash, signItem)
+	if err != nil {
+		return fmt.Errorf("error signing seed share: %w", err)
+	}
+	share.Signature = sig
+	return nil
+}
+
 // signWithQuorumKey signs signItem with this validator's key share for
 // quorumHash. Nothing is recorded in LastSignState.
 func (pv *FilePV) signWithQuorumKey(

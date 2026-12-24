@@ -127,6 +127,11 @@ type RoundState struct {
 	// round even when the node reached a later round by following its votes.
 	RoundSkip *types.RoundSkipCertificate `json:"round_skip"`
 
+	// LastBlockSeed is the seed of the previous block, once this node knows
+	// it. It is only ever set when state.LastBlockSeedRequired: the block of
+	// this height must carry it then.
+	LastBlockSeed *types.BlockSeed `json:"last_block_seed"`
+
 	// TxsReported is set once the mempool reported transactions at this
 	// height. It does so once per height, so a round entered after that does
 	// not wait for transactions: no report would end the wait.

@@ -319,6 +319,7 @@ func (suite *ProposalerTestSuite) TestDecide() {
 						rs.Round,
 						mock.Anything,
 						rs.LastCommit,
+						rs.LastBlockSeed,
 						suite.proposerProTxHash.Bytes(),
 						uint64(0)).
 					Once().
@@ -404,7 +405,7 @@ func (suite *ProposalerTestSuite) TestCreateFreshBlockOverUntimelyValidBlockHasN
 		ValidBlockRecvTime: validRecvTime,
 	}
 	suite.mockBlockExec.
-		On("CreateProposalBlock", mock.Anything, rs.Height, rs.Round, mock.Anything, rs.LastCommit, mock.Anything, uint64(0)).
+		On("CreateProposalBlock", mock.Anything, rs.Height, rs.Round, mock.Anything, rs.LastCommit, rs.LastBlockSeed, mock.Anything, uint64(0)).
 		Once().
 		Return(freshBlock, (*types.PartSet)(nil), sm.CurrentRoundState{}, nil)
 
@@ -440,7 +441,7 @@ func (suite *ProposalerTestSuite) TestCreateProposalCarriesWitnessPartSetHeader(
 			}
 			suite.mockBlockExec.
 				On("CreateProposalBlock", mock.Anything, rs.Height, rs.Round, mock.Anything, rs.LastCommit,
-					mock.Anything, uint64(0)).
+					rs.LastBlockSeed, mock.Anything, uint64(0)).
 				Once().
 				Return(block, (*types.PartSet)(nil), sm.CurrentRoundState{}, nil)
 

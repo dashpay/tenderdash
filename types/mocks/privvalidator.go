@@ -741,6 +741,87 @@ func (_c *PrivValidator_SignRoundSkipVote_Call) RunAndReturn(run func(ctx contex
 	return _c
 }
 
+// SignSeedShare provides a mock function for the type PrivValidator
+func (_mock *PrivValidator) SignSeedShare(ctx context.Context, chainID string, quorumType btcjson.LLMQType, quorumHash crypto.QuorumHash, blockID types.BlockID, share *types0.SeedShare) error {
+	ret := _mock.Called(ctx, chainID, quorumType, quorumHash, blockID, share)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SignSeedShare")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, string, btcjson.LLMQType, crypto.QuorumHash, types.BlockID, *types0.SeedShare) error); ok {
+		r0 = returnFunc(ctx, chainID, quorumType, quorumHash, blockID, share)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// PrivValidator_SignSeedShare_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'SignSeedShare'
+type PrivValidator_SignSeedShare_Call struct {
+	*mock.Call
+}
+
+// SignSeedShare is a helper method to define mock.On call
+//   - ctx context.Context
+//   - chainID string
+//   - quorumType btcjson.LLMQType
+//   - quorumHash crypto.QuorumHash
+//   - blockID types.BlockID
+//   - share *types0.SeedShare
+func (_e *PrivValidator_Expecter) SignSeedShare(ctx any, chainID any, quorumType any, quorumHash any, blockID any, share any) *PrivValidator_SignSeedShare_Call {
+	return &PrivValidator_SignSeedShare_Call{Call: _e.mock.On("SignSeedShare", ctx, chainID, quorumType, quorumHash, blockID, share)}
+}
+
+func (_c *PrivValidator_SignSeedShare_Call) Run(run func(ctx context.Context, chainID string, quorumType btcjson.LLMQType, quorumHash crypto.QuorumHash, blockID types.BlockID, share *types0.SeedShare)) *PrivValidator_SignSeedShare_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 string
+		if args[1] != nil {
+			arg1 = args[1].(string)
+		}
+		var arg2 btcjson.LLMQType
+		if args[2] != nil {
+			arg2 = args[2].(btcjson.LLMQType)
+		}
+		var arg3 crypto.QuorumHash
+		if args[3] != nil {
+			arg3 = args[3].(crypto.QuorumHash)
+		}
+		var arg4 types.BlockID
+		if args[4] != nil {
+			arg4 = args[4].(types.BlockID)
+		}
+		var arg5 *types0.SeedShare
+		if args[5] != nil {
+			arg5 = args[5].(*types0.SeedShare)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+			arg4,
+			arg5,
+		)
+	})
+	return _c
+}
+
+func (_c *PrivValidator_SignSeedShare_Call) Return(err error) *PrivValidator_SignSeedShare_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *PrivValidator_SignSeedShare_Call) RunAndReturn(run func(ctx context.Context, chainID string, quorumType btcjson.LLMQType, quorumHash crypto.QuorumHash, blockID types.BlockID, share *types0.SeedShare) error) *PrivValidator_SignSeedShare_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // SignVote provides a mock function for the type PrivValidator
 func (_mock *PrivValidator) SignVote(ctx context.Context, chainID string, quorumType btcjson.LLMQType, quorumHash crypto.QuorumHash, vote *types0.Vote, logger log.Logger) error {
 	ret := _mock.Called(ctx, chainID, quorumType, quorumHash, vote, logger)

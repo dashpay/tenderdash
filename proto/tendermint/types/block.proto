@@ -18,6 +18,9 @@ message Block {
   // part count and Merkle root of its parts. Absent when no transaction of the
   // block is a witness envelope.
   PartSetHeader witness_part_set_header = 6;
+  // last_block_seed is the seed of the previous height. Present, from
+  // CONSENSUS_VERSION_4 on, exactly when the application asked for one there.
+  BlockSeed last_block_seed = 7;
 }
 
 // WitnessData is the witness sidecar of a block: one witness per transaction,

@@ -364,6 +364,7 @@ func (s *StateData) updateToState(state sm.State, commit *types.Commit, blockSto
 	s.TriggeredTimeoutPrecommit = false
 	s.ProposeNextBlockImmediately = false
 	s.RoundSkip = nil
+	s.LastBlockSeed = nil
 	s.TxsReported = false
 
 	s.state = state

@@ -34,6 +34,7 @@ type Executor interface {
 		round int32,
 		state State,
 		commit *types.Commit,
+		lastBlockSeed *types.BlockSeed,
 		proposerProTxHash []byte,
 		proposedAppVersion uint64,
 	) (*types.Block, *types.PartSet, CurrentRoundState, error)
@@ -242,6 +243,7 @@ func (blockExec *BlockExecutor) CreateProposalBlock(
 	round int32,
 	state State,
 	commit *types.Commit,
+	lastBlockSeed *types.BlockSeed,
 	proposerProTxHash []byte,
 	proposedAppVersion uint64,
 ) (*types.Block, *types.PartSet, CurrentRoundState, error) {
@@ -252,7 +254,8 @@ func (blockExec *BlockExecutor) CreateProposalBlock(
 	evidence, evSize := blockExec.evpool.PendingEvidence(params.Evidence.MaxBytes)
 
 	// Fetch a limited amount of valid txs
-	maxDataBytes, err := types.MaxDataBytes(maxBytes, commit, evSize, params.Block.MaxWitnessBytes)
+	maxDataBytes, err := types.MaxDataBytes(
+		maxBytes, commit, evSize, params.Block.MaxWitnessBytes, params.Version.BlockSeedEnabled())
 	if err != nil {
 		return nil, nil, CurrentRoundState{}, fmt.Errorf("create proposal block: %w", err)
 	}
@@ -264,6 +267,12 @@ func (blockExec *BlockExecutor) CreateProposalBlock(
 	txs, witnesses := blockExec.mempool.ReapMaxBytesMaxGas(maxDataBytes, maxGas, maxWitnessBytes)
 	numRequestedTxs := txs.Len()
 	block := state.MakeBlock(height, txs, commit, evidence, proposerProTxHash, proposedAppVersion)
+	if params.Version.BlockSeedEnabled() && state.LastBlockSeedRequired {
+		if lastBlockSeed == nil {
+			return nil, nil, CurrentRoundState{}, fmt.Errorf("%w: the proposer does not hold it", types.ErrInvalidLastBlockSeed)
+		}
+		block.LastBlockSeed = lastBlockSeed
+	}
 
 	localLastCommit := buildLastCommitInfo(block, state.InitialHeight)
 	version := block.Version.ToProto()
@@ -286,6 +295,7 @@ func (blockExec *BlockExecutor) CreateProposalBlock(
 		QuorumHash:            state.Validators.QuorumHash,
 		Witnesses:             witnesses,
 		MaxWitnessBytes:       maxWitnessBytes,
+		LastBlockSeed:         lastBlockSeedBytes(block, params),
 	}
 	start := time.Now()
 	response, err := blockExec.appClient.PrepareProposal(ctx, &request)
@@ -450,6 +460,7 @@ func (blockExec *BlockExecutor) ProcessProposal(
 		Witnesses:             witnessFields.witnesses,
 		WitnessesOmitted:      witnessFields.omitted,
 		WitnessPartSetHeader:  witnessFields.header,
+		LastBlockSeed:         lastBlockSeedBytes(block, state.ConsensusParams),
 	})
 	if err != nil {
 		return CurrentRoundState{}, fmt.Errorf("ProcessProposal abci method: %w", err)
@@ -539,14 +550,15 @@ func (blockExec *BlockExecutor) ValidateBlock(
 
 // validationCacheKey identifies the block content ValidateBlock checks: the
 // block hash, which covers the data and evidence, and in full the header, the
-// last commit, the chain lock and the witness part set header, which the hash
-// covers only in part or not at all.
+// last commit, the chain lock, the witness part set header and the last block
+// seed, which the hash covers only in part or not at all.
 func validationCacheKey(block *types.Block) (string, error) {
 	hash := block.Hash() // fills the header's data, evidence and commit hashes
 	pb := tmproto.Block{
 		Header:        *block.Header.ToProto(),
 		LastCommit:    block.LastCommit.ToProto(),
 		CoreChainLock: block.CoreChainLock.ToProto(),
+		LastBlockSeed: block.LastBlockSeed.ToProto(),
 	}
 	if block.WitnessPartSetHeader != nil {
 		psh := block.WitnessPartSetHeader.ToProto()
@@ -886,6 +898,15 @@ func (blockExec *BlockExecutor) flushMempool(
 	)
 
 	return err
+}
+
+// lastBlockSeedBytes returns the previous block's seed as the application gets
+// it, or nil if block carries none or params do not know the field.
+func lastBlockSeedBytes(block *types.Block, params types.ConsensusParams) []byte {
+	if block.LastBlockSeed == nil || !params.Version.BlockSeedEnabled() {
+		return nil
+	}
+	return block.LastBlockSeed.Signature
 }
 
 func buildLastCommitInfo(block *types.Block, initialHeight int64) abci.CommitInfo {

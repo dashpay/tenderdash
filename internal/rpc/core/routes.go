@@ -77,6 +77,9 @@ func NewRoutesMap(svc RPCService, opts *RouteOptions) RoutesMap {
 	if w, ok := svc.(RPCWitness); ok {
 		out["block_witness"] = rpc.NewRPCFunc(w.BlockWitness)
 	}
+	if s, ok := svc.(RPCBlockSeed); ok {
+		out["block_seed"] = rpc.NewRPCFunc(s.BlockSeed)
+	}
 	if u, ok := svc.(RPCUnsafe); ok && opts.Unsafe {
 		out["unsafe_flush_mempool"] = rpc.NewRPCFunc(u.UnsafeFlushMempool)
 	}

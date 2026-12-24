@@ -121,6 +121,15 @@ func WithValidatorSetUpdates(validatorSetUpdates map[int64]abci.ValidatorSetUpda
 	}
 }
 
+// WithBlockSeeds has the application ask for the seed of every block whose
+// height is a multiple of interval (see Config.BlockSeedInterval).
+func WithBlockSeeds(interval int64) OptFunc {
+	return func(app *Application) error {
+		app.cfg.BlockSeedInterval = interval
+		return nil
+	}
+}
+
 // WithLogger sets logger when creating Application
 func WithLogger(logger log.Logger) OptFunc {
 	return func(app *Application) error {
@@ -335,6 +344,10 @@ func (app *Application) PrepareProposal(_ context.Context, req *abci.RequestPrep
 		app.preparedProposals[req.Round] = true
 	}
 
+	if err := app.checkLastBlockSeed(req.Height, req.LastBlockSeed); err != nil {
+		return &abci.ResponsePrepareProposal{}, err
+	}
+
 	txRecords, err := app.prepareTxs(*req)
 	if err != nil {
 		return &abci.ResponsePrepareProposal{}, err
@@ -356,6 +369,7 @@ func (app *Application) PrepareProposal(_ context.Context, req *abci.RequestPrep
 		CoreChainLockUpdate:   coreChainLock,
 		ValidatorSetUpdate:    app.getValidatorSetUpdate(req.Height),
 		AppVersion:            app.appVersionForHeight(req.Height),
+		SeedRequired:          app.seedRequired(req.Height),
 	}
 
 	if app.cfg.PrepareProposalDelayMS != 0 {
@@ -384,6 +398,11 @@ func (app *Application) ProcessProposal(_ context.Context, req *abci.RequestProc
 		return &abci.ResponseProcessProposal{Status: abci.ResponseProcessProposal_REJECT}, nil
 	}
 
+	if err := app.checkLastBlockSeed(req.Height, req.LastBlockSeed); err != nil {
+		app.logger.Error("wrong seed in process proposal request", "height", req.Height, "err", err)
+		return &abci.ResponseProcessProposal{Status: abci.ResponseProcessProposal_REJECT}, nil
+	}
+
 	roundState, txResults, err := app.executeProposal(req.Height, req.Round, types.NewTxs(req.Txs))
 	if err != nil {
 		return &abci.ResponseProcessProposal{
@@ -406,6 +425,7 @@ func (app *Application) ProcessProposal(_ context.Context, req *abci.RequestProc
 		ConsensusParamUpdates: app.getConsensusParamsUpdate(req.Height),
 		ValidatorSetUpdate:    app.getValidatorSetUpdate(req.Height),
 		Events:                []abci.Event{app.eventValUpdate(req.Height)},
+		SeedRequired:          app.seedRequired(req.Height),
 	}
 
 	if app.cfg.ProcessProposalDelayMS != 0 {
@@ -629,6 +649,8 @@ func (app *Application) Info(_ context.Context, req *abci.RequestInfo) (*abci.Re
 		AppVersion:       appVersion,
 		LastBlockHeight:  app.LastCommittedState.GetHeight(),
 		LastBlockAppHash: app.LastCommittedState.GetAppHash(),
+
+		LastBlockSeedRequired: app.seedRequired(app.LastCommittedState.GetHeight()),
 	}
 	app.logger.Debug("Info", "req", req, "resp", resp)
 	return resp, nil
@@ -854,6 +876,47 @@ func (app *Application) getValidatorSetUpdate(height int64, fallbacks ...int64) 
 			continue
 		}
 		return proto.Clone(&vsu).(*abci.ValidatorSetUpdate)
+	}
+	return nil
+}
+
+// seedRequired reports whether the block after height must carry the seed of the
+// block at height. The quorum that commits a block signs its seed, and must
+// commit the next block with it, so a block that changes the quorum needs none.
+// Neither does one before the update that activates consensus version 4.
+func (app *Application) seedRequired(height int64) bool {
+	interval := app.cfg.BlockSeedInterval
+	if interval <= 0 || height <= 0 || height%interval != 0 || app.changesQuorum(height) {
+		return false
+	}
+	for updated, params := range app.consensusParamsUpdates {
+		if height <= updated && params.GetVersion().GetConsensusVersion() >= types1.VersionParams_CONSENSUS_VERSION_4 {
+			return false
+		}
+	}
+	return true
+}
+
+// changesQuorum reports whether the block at height hands over to another quorum.
+func (app *Application) changesQuorum(height int64) bool {
+	update, ok := app.validatorSetUpdates[height]
+	if !ok {
+		return false
+	}
+	var last int64
+	for h := range app.validatorSetUpdates {
+		if h < height && h > last {
+			last = h
+		}
+	}
+	return last > 0 && !bytes.Equal(update.QuorumHash, app.validatorSetUpdates[last].QuorumHash)
+}
+
+// checkLastBlockSeed checks that a proposal for height comes with the seed of
+// the block before it exactly if this application asked for one.
+func (app *Application) checkLastBlockSeed(height int64, seed []byte) error {
+	if required := app.seedRequired(height - 1); required != (len(seed) > 0) {
+		return fmt.Errorf("height %d: seed of the last block required: %t, seed has %d bytes", height, required, len(seed))
 	}
 	return nil
 }

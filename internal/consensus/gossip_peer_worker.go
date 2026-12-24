@@ -117,6 +117,11 @@ func newPeerGossipWorker(
 				roundSkipGossipHandler(ps, logger, msgSender.send),
 				cadence.queryMaj23,
 			),
+			// So is the seed the block of this height must carry.
+			newGossipHandler(
+				blockSeedGossipHandler(ps, logger, msgSender.send),
+				cadence.queryMaj23,
+			),
 			// So is a vote of its round, or of a later round +2/3 voted in, to
 			// a peer that waits in this node's round, or is in a round this
 			// node left: ordinary gossip re-offers a lost vote only after a

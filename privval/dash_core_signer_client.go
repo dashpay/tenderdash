@@ -381,6 +381,31 @@ func (sc *DashCoreSignerClient) SignRoundSkipVote(
 	return nil
 }
 
+// SignSeedShare signs this validator's share of the seed of a committed block
+// with its quorum key share through Dash Core. Implements PrivValidator.
+//
+// Dash Core signs whatever it is asked to here and records nothing, so what
+// keeps a share from being released early, or for another block, is the caller.
+func (sc *DashCoreSignerClient) SignSeedShare(
+	ctx context.Context,
+	chainID string,
+	quorumType btcjson.LLMQType,
+	quorumHash crypto.QuorumHash,
+	blockID types.BlockID,
+	share *tmproto.SeedShare,
+) error {
+	if len(quorumHash) != crypto.DefaultHashSize {
+		return errors.New("quorum hash must be 32 bytes long if requesting a signature for a seed share")
+	}
+	signItem := types.BlockSeedSignItem(chainID, share.Height, blockID, quorumType, quorumHash)
+	resp, err := sc.quorumSignAndVerify(ctx, quorumType, quorumHash, signItem)
+	if err != nil {
+		return err
+	}
+	share.Signature = resp.sign
+	return nil
+}
+
 // QuorumSign implements DashPrivValidator
 func (sc *DashCoreSignerClient) QuorumSign(
 	ctx context.Context,

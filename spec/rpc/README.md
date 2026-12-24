@@ -1204,6 +1204,39 @@ curl -X POST https://localhost:26657 -d "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\
 }
 ```
 
+### BlockSeed
+
+Get the seed of a committed block (see [block seeds](../consensus/block-seed.md)):
+a threshold signature of the quorum that committed it. Answers with the error
+-32011, "Block seed not available", for a block without a seed or whose seed the
+node does not know.
+
+#### Parameters
+
+- `height (integer)`: height of the block (must be >= 1; explicit `0` or negative values return error `-32600`). If omitted, the latest height is used.
+
+#### Request
+
+```sh
+curl http://127.0.0.1:26657/block_seed?height=1000
+```
+
+#### Response
+
+```json
+{
+  "jsonrpc": "2.0",
+  "id": 0,
+  "result": {
+    "height": "1000",
+    "quorum_type": 4,
+    "quorum_hash": "6E84938F19BEDF6A5B1414497326860ADBEF983755995C70341A5A13D0612572",
+    "block_id_hash": "C1D4DAA640A4E48F9BFC1F8C8B52D33CB3425F30621958989DC73F4CDF049536",
+    "signature": "<96 bytes in hex>"
+  }
+}
+```
+
 ## Transaction Routes
 
 ### BroadCastTxSync

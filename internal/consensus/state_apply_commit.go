@@ -29,6 +29,7 @@ type ApplyCommitAction struct {
 	scheduler      *roundScheduler
 	metrics        *Metrics
 	eventPublisher *EventPublisher
+	seeds          *seedWave
 }
 
 func (c *ApplyCommitAction) Execute(ctx context.Context, stateEvent StateEvent) error {
@@ -71,6 +72,7 @@ func (c *ApplyCommitAction) Execute(ctx context.Context, stateEvent StateEvent) 
 		} else {
 			c.blockStore.SaveBlock(block, blockParts, commit)
 		}
+		c.collectSeed(stateData, height)
 	}
 
 	// Write EndHeightMessage{} for this height, implying that the blockstore
@@ -136,6 +138,22 @@ func (c *ApplyCommitAction) Execute(ctx context.Context, stateEvent StateEvent) 
 	// * c.Step is now cstypes.RoundStepNewHeight
 	// * c.StartTime is set to when we will start round0.
 	return nil
+}
+
+// collectSeed starts collecting the seed of the block just saved, if the next
+// block must carry it, without waiting for the application to finalize this one.
+func (c *ApplyCommitAction) collectSeed(stateData *StateData, height int64) {
+	if !stateData.CurrentRoundState.SeedRequired {
+		return
+	}
+	target, err := newSeedTarget(c.blockStore, stateData.state.ChainID, height, stateData.Validators,
+		stateData.CurrentRoundState.NextValidators, stateData.state.ConsensusParams.Timeout)
+	if err != nil {
+		// Tried again once the height is done (see State.followSeed).
+		c.logger.Error("cannot collect the block's seed yet", "height", height, "err", err)
+		return
+	}
+	c.seeds.start(target)
 }
 
 // saveBlockWithWitness saves a block that this node processed with its valid

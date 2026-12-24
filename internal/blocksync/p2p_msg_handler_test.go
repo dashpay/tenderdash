@@ -649,7 +649,7 @@ func TestDecodeBlockPreservesStrictError(t *testing.T) {
 		"truncated field":      {0x30},
 	} {
 		t.Run(name, func(t *testing.T) {
-			_, strictErr := decodeBlockAt(blockBytes, true)
+			_, strictErr := decodeBlockAt(blockBytes, types.VersionParams{ConsensusVersion: types.MaxConsensusVersion})
 			require.ErrorContains(t, strictErr, "cannot decode block")
 			block, err := decodeBlock(blockBytes)
 			require.Nil(t, block)

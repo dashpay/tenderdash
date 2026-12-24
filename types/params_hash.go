@@ -17,7 +17,7 @@ const hashedParamsV2Domain = "tenderdash/consensus-params/v2\x00"
 // Hash returns the commitment to params that Header.ConsensusHash and
 // Header.NextConsensusHash carry. The consensus version of params selects the
 // rule: the legacy HashedParams hash below CONSENSUS_VERSION_3, and the full
-// hash of the complete HashedParamsV2 snapshot at it. Other versions have no
+// hash of the complete HashedParamsV2 snapshot from it on. Other versions have no
 // rule and return an error.
 func (params ConsensusParams) Hash() (tmbytes.HexBytes, error) {
 	switch v := params.Version.ConsensusVersion; v {
@@ -25,7 +25,8 @@ func (params ConsensusParams) Hash() (tmbytes.HexBytes, error) {
 		int32(tmproto.VersionParams_CONSENSUS_VERSION_1),
 		int32(tmproto.VersionParams_CONSENSUS_VERSION_2):
 		return params.legacyHash()
-	case int32(tmproto.VersionParams_CONSENSUS_VERSION_3):
+	case int32(tmproto.VersionParams_CONSENSUS_VERSION_3),
+		int32(tmproto.VersionParams_CONSENSUS_VERSION_4):
 		return params.fullHash()
 	default:
 		return nil, fmt.Errorf("no consensus params hash rule for consensus version %d", v)

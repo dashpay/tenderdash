@@ -246,13 +246,14 @@ func addVoteDispatchPrevoteMw(ctrl *Controller) AddVoteMiddlewareFunc {
 				// If the proposal is now complete, enter prevote of c.Round.
 				_ = ctrl.Dispatch(ctx, &EnterPrevoteEvent{Height: height, Round: stateData.Round}, stateData)
 
-			case waitingForTxs(stateData):
+			case waitingForTxs(stateData) || waitingForSeed(stateData):
 				// A polka in this round or one before ends a wait for
 				// transactions (see waitingForTxs), including one completed
 				// after a round skip certificate began the wait. So does a
 				// prevote in a round after round 0, which waits only once a
 				// certificate began it: another validator could not wait
-				// there and went on to vote.
+				// there and went on to vote. A polka of round 0 also ends a
+				// wait for the seed of the last block (see seedGateClosed).
 				_, polka := prevotes.TwoThirdsMajority()
 				if polka || (vote.Round == stateData.Round && stateData.Round > 0) {
 					_ = ctrl.Dispatch(ctx, &EnterProposeEvent{Height: height, Round: stateData.Round}, stateData)

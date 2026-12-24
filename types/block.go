@@ -59,6 +59,12 @@ type Block struct {
 	// without validation. Consensus and block sync skip the field when
 	// decoding blocks below CONSENSUS_VERSION_3.
 	WitnessPartSetHeader *PartSetHeader `json:"witness_part_set_header,omitempty"`
+	// LastBlockSeed is the seed of the previous block, present exactly when the
+	// application asked for one there (see ValidateLastBlockSeed). Like the
+	// witness commitment, the block hash does not cover it and the block's part
+	// set header, which every vote signs, does; it is kept without validation,
+	// and skipped when decoding blocks below CONSENSUS_VERSION_4.
+	LastBlockSeed *BlockSeed `json:"last_block_seed,omitempty"`
 }
 
 // SetTxs updates Data (in particular the transactions) and DataHash
@@ -285,6 +291,7 @@ func (b *Block) ToProto() (*tmproto.Block, error) {
 	pb.LastCommit = b.LastCommit.ToProto()
 	pb.Data = b.Data.ToProto()
 	pb.WitnessPartSetHeader = witnessPartSetHeaderToProto(b.WitnessPartSetHeader)
+	pb.LastBlockSeed = b.LastBlockSeed.ToProto()
 
 	protoEvidence, err := b.Evidence.ToProto()
 	if err != nil {
@@ -338,6 +345,7 @@ func BlockFromProto(bp *tmproto.Block) (*Block, error) {
 
 	b.CoreChainLock = coreChainLock
 	b.WitnessPartSetHeader = witnessPartSetHeaderFromProto(bp.WitnessPartSetHeader)
+	b.LastBlockSeed = blockSeedFieldFromProto(bp.LastBlockSeed)
 
 	if bp.LastCommit != nil {
 		lc, err := CommitFromProto(bp.LastCommit)
@@ -354,8 +362,16 @@ func BlockFromProto(bp *tmproto.Block) (*Block, error) {
 
 // MaxDataBytes returns the maximum size of block's data.
 // If `commit` is nil, it is assumed to use `MaxCommitOverheadBytes`.
-// A positive maxWitnessBytes reserves room for Block.WitnessPartSetHeader.
-func MaxDataBytes(maxBytes int64, commit *Commit, evidenceBytes int64, maxWitnessBytes int64) (int64, error) {
+// A positive maxWitnessBytes reserves room for Block.WitnessPartSetHeader, and
+// blockSeed, set from CONSENSUS_VERSION_4 on, for Block.LastBlockSeed, whether or
+// not the block will carry one.
+func MaxDataBytes(
+	maxBytes int64,
+	commit *Commit,
+	evidenceBytes int64,
+	maxWitnessBytes int64,
+	blockSeed bool,
+) (int64, error) {
 	lastCommitSize := MaxCommitOverheadBytes
 	if commit != nil {
 		lastCommitSize = int64(commit.ToProto().Size())
@@ -368,6 +384,9 @@ func MaxDataBytes(maxBytes int64, commit *Commit, evidenceBytes int64, maxWitnes
 		evidenceBytes
 	if maxWitnessBytes > 0 {
 		maxDataBytes -= MaxWitnessPartSetHeaderBytes
+	}
+	if blockSeed {
+		maxDataBytes -= MaxBlockSeedBytes
 	}
 
 	if maxDataBytes < 0 {
@@ -389,7 +408,7 @@ func MaxDataBytes(maxBytes int64, commit *Commit, evidenceBytes int64, maxWitnes
 // MaxDataBytesNoEvidence returns the maximum size of block's data when
 // no evidence is used and witnesses are forbidden.
 func MaxDataBytesNoEvidence(maxBytes int64) (int64, error) {
-	return MaxDataBytes(maxBytes, nil, 0, 0)
+	return MaxDataBytes(maxBytes, nil, 0, 0, false)
 
 }
 

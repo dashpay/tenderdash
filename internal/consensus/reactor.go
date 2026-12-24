@@ -525,6 +525,7 @@ func (r *Reactor) switchToConsensus(ctx context.Context, state sm.State, skipWAL
 	// NOTE: The line below causes broadcastNewRoundStepRoutine() to broadcast a
 	// NewRoundStepMessage.
 	stateData.updateToState(state, nil, r.state.blockStore)
+	r.state.adoptStoredSeed(&stateData)
 	err := r.state.stateDataStore.Update(stateData)
 	if err != nil {
 		panic(err)
@@ -670,6 +671,27 @@ func (r *Reactor) subscribeToBroadcastEvents() {
 		},
 	)
 
+	r.state.emitter.AddListener(
+		seedShareEventName,
+		func(data eventemitter.EventData) error {
+			share := data.(*types.SeedShare)
+			r.queueLiveness(livenessSend{
+				msg:     &tmcons.SeedShare{Share: *share.ToProto()},
+				members: true,
+			})
+			return nil
+		},
+	)
+
+	r.state.emitter.AddListener(
+		blockSeedEventName,
+		func(data eventemitter.EventData) error {
+			known := data.(seedAnnouncement)
+			r.queueLiveness(livenessSend{msg: known.toProto()})
+			return nil
+		},
+	)
+
 	r.state.emitter.AddListener(types.EventCommitValue,
 		func(data eventemitter.EventData) error {
 			commit := data.(*types.Commit)
@@ -784,6 +806,9 @@ type livenessSend struct {
 	// heartbeat is set for a proposer heartbeat, which goes only to the peers
 	// that can use it (see sendHeartbeat). Anything else is broadcast.
 	heartbeat *types.ProposerHeartbeat
+	// members is set for a seed share, which goes only to the peers in the
+	// validator set. Nobody else holds the key share it is checked against.
+	members bool
 	// from is the peer a relayed heartbeat came from, which does not get it
 	// back.
 	from types.NodeID
@@ -821,6 +846,14 @@ func (r *Reactor) sendLiveness(ctx context.Context, stateCh p2p.Channel) {
 					"height", send.heartbeat.Height, "round", send.heartbeat.Round)
 				continue
 			}
+			if send.members {
+				validators := r.state.GetStateData().Validators
+				err := r.sendToPeers(ctx, stateCh, send.msg, "", func(ps *PeerState) bool {
+					return validators.HasProTxHash(ps.GetProTxHash())
+				})
+				r.logResult(err, r.logger, "sending seed share")
+				continue
+			}
 			sendCtx, cancel := context.WithTimeout(ctx, voteSetResponseTimeout)
 			err := stateCh.Send(sendCtx, p2p.Envelope{Broadcast: true, Message: send.msg})
 			cancel()
@@ -837,10 +870,8 @@ func (r *Reactor) sendLiveness(ctx context.Context, stateCh p2p.Channel) {
 // (relayWindow), other than from, the peer it came from. Those in its round
 // watch with it, and those in a nearby round relay it on to any of their peers
 // still in its round. A peer outside the validator set cannot verify it.
-//
-// Each send is bounded like a vote-set response: a peer that does not drain
-// its queue must not hold back the heartbeat for the rest. One it cannot take
-// at once misses this heartbeat; the next comes within the interval.
+// One that cannot take it at once misses this heartbeat; the next comes within
+// the interval.
 func (r *Reactor) sendHeartbeat(
 	ctx context.Context,
 	stateCh p2p.Channel,
@@ -852,6 +883,21 @@ func (r *Reactor) sendHeartbeat(
 	if validators == nil {
 		return nil
 	}
+	return r.sendToPeers(ctx, stateCh, msg, from, func(ps *PeerState) bool {
+		return wantsHeartbeat(ps, validators, hb)
+	})
+}
+
+// sendToPeers sends a liveness message to the peers that want it, other than
+// from. Each send is bounded like a vote-set response: a peer that does not
+// drain its queue must not hold back the message for the rest.
+func (r *Reactor) sendToPeers(
+	ctx context.Context,
+	stateCh p2p.Channel,
+	msg proto.Message,
+	from types.NodeID,
+	wants func(*PeerState) bool,
+) error {
 	r.mtx.RLock()
 	peers := make([]*PeerState, 0, len(r.peers))
 	for id, ps := range r.peers {
@@ -862,7 +908,7 @@ func (r *Reactor) sendHeartbeat(
 	r.mtx.RUnlock()
 
 	for _, ps := range peers {
-		if !wantsHeartbeat(ps, validators, hb) {
+		if !wants(ps) {
 			continue
 		}
 		if ctx.Err() != nil {
@@ -872,8 +918,8 @@ func (r *Reactor) sendHeartbeat(
 		err := stateCh.Send(sendCtx, p2p.Envelope{To: ps.peerID, Message: msg})
 		cancel()
 		if err != nil {
-			r.logger.Debug("dropping proposer heartbeat the router could not take",
-				"peer", ps.peerID, "height", hb.Height, "round", hb.Round, "err", err)
+			r.logger.Debug("dropping liveness message the router could not take",
+				"peer", ps.peerID, "msg_type", fmt.Sprintf("%T", msg), "err", err)
 		}
 	}
 	return nil
@@ -1101,6 +1147,19 @@ func (r *Reactor) handleStateMessage(ctx context.Context, envelope *p2p.Envelope
 			return nil
 		}
 		return r.state.sendMessage(laneCtx, certMsg, envelope.From)
+
+	case *tmcons.SeedShare:
+		// Checked off the consensus goroutine, and off this one (see seedWave).
+		return r.state.seeds.offerShare(msgI.(*SeedShareMessage).Share, envelope.From, envelope.ConnID,
+			func() bool { return r.chargeLivenessNews(ctx, envelope) })
+
+	case *tmcons.BlockSeed:
+		seedMsg := msgI.(*BlockSeedMessage)
+		// As for a round skip certificate, the claim decides only what this
+		// node sends to the peer.
+		ps.SetHasBlockSeed(seedMsg.Seed.Height)
+		r.state.seeds.offerSeed(seedAnnouncement{seed: seedMsg.Seed, quorumHash: seedMsg.QuorumHash},
+			envelope.From, envelope.ConnID, func() bool { return r.chargeLivenessNews(ctx, envelope) })
 
 	case *tmcons.HasVote:
 		if err := ps.ApplyHasVoteMessage(msgI.(*HasVoteMessage)); err != nil {

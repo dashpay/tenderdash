@@ -1185,9 +1185,9 @@ func (e *commitCheckingExecutor) ProcessProposal(ctx context.Context, block *typ
 }
 
 func (e *commitCheckingExecutor) CreateProposalBlock(ctx context.Context, height int64, round int32, state sm.State,
-	commit *types.Commit, proposer []byte, appVersion uint64) (*types.Block, *types.PartSet, sm.CurrentRoundState, error) {
+	commit *types.Commit, seed *types.BlockSeed, proposer []byte, appVersion uint64) (*types.Block, *types.PartSet, sm.CurrentRoundState, error) {
 	e.calls = append(e.calls, "prepare")
-	return e.Executor.CreateProposalBlock(ctx, height, round, state, commit, proposer, appVersion)
+	return e.Executor.CreateProposalBlock(ctx, height, round, state, commit, seed, proposer, appVersion)
 }
 
 func (e *commitCheckingExecutor) VerifyVoteExtension(ctx context.Context, vote *types.Vote) error {

@@ -1111,6 +1111,40 @@ paths:
               schema:
                 type: string
                 example: "internal server error"
+  /block_seed:
+    get:
+      summary: Get the seed of a committed block
+      operationId: block_seed
+      parameters:
+        - in: query
+          name: height
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            example: 1
+          description: |
+            Block height to return (must be >= 1; explicit `0` or negative
+            values are invalid and return error `-32600`). Omit this parameter
+            for the latest block.
+      tags:
+        - Info
+      description: |
+        Get the seed of a committed block: a threshold signature of the quorum
+        that committed it, which nobody could know before. A block has a seed
+        only if the application asked for one. The node knows the seed of the
+        latest block a moment after its commit; the block after it carries it.
+        Answers with the error -32011, "Block seed not available", for a block
+        without a seed or whose seed the node does not know.
+      responses:
+        "200":
+          description: Block seed, or a bare JSON-RPC error object.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: "#/components/schemas/BlockSeedResponse"
+                  - $ref: "#/components/schemas/RPCError"
   /block_by_hash:
     get:
       summary: Get block by hash
@@ -3201,6 +3235,31 @@ components:
               example: true
           type: object
 
+    BlockSeedResponse:
+      type: object
+      required:
+        - "height"
+        - "quorum_type"
+        - "quorum_hash"
+        - "block_id_hash"
+        - "signature"
+      properties:
+        height:
+          type: string
+          example: "1000"
+        quorum_type:
+          type: integer
+          example: 4
+        quorum_hash:
+          type: string
+          example: "6E84938F19BEDF6A5B1414497326860ADBEF983755995C70341A5A13D0612572"
+        block_id_hash:
+          type: string
+          description: SHA-256 of the canonical block ID, as in a state proof.
+          example: "C1D4DAA640A4E48F9BFC1F8C8B52D33CB3425F30621958989DC73F4CDF049536"
+        signature:
+          type: string
+          description: The seed, a compressed BLS signature of 96 bytes, in hex.
     BlockWitnessResponse:
       type: object
       required:
