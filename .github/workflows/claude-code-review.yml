@@ -57,6 +57,11 @@ jobs:
           SHA: ${{ github.event.pull_request.head.sha }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           PR: ${{ github.event.pull_request.number }}
+          # ci.yml runs the top of a stack again when it becomes ready.
+          STACK_TOP: >-
+            ${{ github.event.pull_request.stack &&
+            github.event.pull_request.stack.position == github.event.pull_request.stack.size &&
+            github.event.pull_request.stack.base.ref != github.event.pull_request.base.ref }}
           TEST_EVENT: ${{ github.event.action != 'labeled' && format('{0} {1}', github.event.action, github.event.pull_request.updated_at) || '' }}
         shell: python
         run: |
@@ -91,8 +96,6 @@ jobs:
               # earlier. Adding a label may reuse an existing run.
               if event:
                   return name == f"{title} {event}"
-              if protected and name.startswith(f"{title} ready_for_review "):
-                  return False
               if re.fullmatch(r"(Test|Edit) PR #[0-9]+ into .+", name):
                   return name == title or name.startswith(title + " ")
               return bool(refs)
@@ -122,7 +125,7 @@ jobs:
               return "tests skipped" if runs else "missing"
 
 
-          if protected and event.startswith("ready_for_review "):
+          if protected and event.startswith("ready_for_review ") and env["STACK_TOP"] != "true":
               # The draft already had CI. Leave any active review alone.
               raise SystemExit(0)
 
