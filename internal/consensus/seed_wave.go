@@ -35,11 +35,12 @@ const (
 	// this node has not stored yet.
 	maxEarlySeedSharesPerMember = 2
 
-	// seedShareMinInterval is the shortest time between two broadcasts of this
-	// validator's own share.
-	seedShareMinInterval = 250 * time.Millisecond
-	// seedShareIntervalDivisor makes that time a fraction of the propose
-	// timeout where it is longer.
+	// The time between two broadcasts of this validator's own share is a
+	// fraction of the propose timeout, within these bounds. A chain can have a
+	// propose timeout far longer than a message takes, and a lost share must not
+	// hold its next block back for that long.
+	seedShareMinInterval     = 250 * time.Millisecond
+	seedShareMaxInterval     = time.Second
 	seedShareIntervalDivisor = 8
 
 	seedSignFirstRetry = 250 * time.Millisecond
@@ -143,7 +144,7 @@ func newSeedTarget(
 		blockID:  commit.BlockID,
 		quorum:   quorum,
 		next:     next,
-		interval: max(seedShareMinInterval, timeouts.TimeoutParamsOrDefaults().Propose/seedShareIntervalDivisor),
+		interval: min(max(timeouts.TimeoutParamsOrDefaults().Propose/seedShareIntervalDivisor, seedShareMinInterval), seedShareMaxInterval),
 		shares:   make(map[string]*types.SeedShare),
 		relays:   make(map[string]seedRelay),
 		struck:   make(map[types.NodeID]struct{}),

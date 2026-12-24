@@ -373,6 +373,21 @@ func TestSeedWaveOfALargeQuorumNeedsNoResend(t *testing.T) {
 	require.NotNil(t, f.seedOf(8))
 }
 
+func TestSeedShareInterval(t *testing.T) {
+	f := newSeedWaveFixture(t, 1)
+	blocks := &statemocks.BlockStore{}
+	blocks.On("LoadSeenCommitAt", int64(8)).Return(types.NewCommit(8, 0, f.blockID, nil, nil))
+	for propose, want := range map[time.Duration]time.Duration{
+		40 * time.Millisecond: 250 * time.Millisecond,
+		4 * time.Second:       500 * time.Millisecond,
+		50 * time.Second:      time.Second,
+	} {
+		target, err := newSeedTarget(blocks, seedTestChainID, 8, f.valSet, f.valSet, types.TimeoutParams{Propose: propose})
+		require.NoError(t, err)
+		require.Equal(t, want, target.interval, "propose timeout %v", propose)
+	}
+}
+
 // State sync stores the commit of its snapshot as the latest one, not by height.
 func TestSeedWaveFindsTheCommitOfASnapshot(t *testing.T) {
 	f := newSeedWaveFixture(t, 4)
