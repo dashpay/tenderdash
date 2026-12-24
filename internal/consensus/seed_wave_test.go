@@ -14,6 +14,8 @@ import (
 
 	"github.com/dashpay/tenderdash/crypto"
 	statemocks "github.com/dashpay/tenderdash/internal/state/mocks"
+	"github.com/dashpay/tenderdash/internal/store"
+	dbm "github.com/dashpay/tenderdash/libs/db"
 	"github.com/dashpay/tenderdash/libs/eventemitter"
 	"github.com/dashpay/tenderdash/libs/log"
 	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
@@ -54,7 +56,7 @@ func newSeedWaveFixture(t *testing.T, members int) *seedWaveFixture {
 		f.announced = append(f.announced, data.(seedAnnouncement))
 		return nil
 	})
-	f.seedWave = newSeedWave(log.NewNopLogger(), NopMetrics(), emitter, nil, f.peerErrs)
+	f.seedWave = newSeedWave(log.NewNopLogger(), NopMetrics(), emitter, f.peerErrs)
 	return f
 }
 
@@ -62,9 +64,9 @@ func newSeedWaveFixture(t *testing.T, members int) *seedWaveFixture {
 // back from the store.
 func (f *seedWaveFixture) newTarget(t *testing.T, height int64) *seedTarget {
 	t.Helper()
-	store := &statemocks.BlockStore{}
-	store.On("LoadSeenCommitAt", height).Return(types.NewCommit(height, 0, f.blockID, nil, nil))
-	target, err := newSeedTarget(store, seedTestChainID, height, f.valSet, f.valSet, types.TimeoutParams{})
+	blocks := &statemocks.BlockStore{}
+	blocks.On("LoadSeenCommitAt", height).Return(types.NewCommit(height, 0, f.blockID, nil, nil))
+	target, err := newSeedTarget(blocks, seedTestChainID, height, f.valSet, f.valSet, types.TimeoutParams{})
 	require.NoError(t, err)
 	return target
 }
@@ -154,9 +156,10 @@ func TestSeedWaveKeepsSharesThatComeEarly(t *testing.T) {
 	}
 	third := f.share(t, 0, 8)
 	third.Signature = f.share(t, 2, 8).Signature
-	require.NoError(t, f.offer(third, "forger"), "no more than two shares are kept in one name")
+	require.NoError(t, f.offer(third, "forger"), "one peer has one share kept in one name")
+	require.NoError(t, f.offer(third, "another forger"), "and all peers together two")
 	require.NoError(t, f.offer(f.share(t, 0, 9), "peer"), "nor any for a later height")
-	require.Equal(t, 1+f.valSet.QuorumTypeThresholdCount(), f.earlyCount)
+	require.Equal(t, 1+f.valSet.QuorumTypeThresholdCount(), f.countEarly())
 	require.Empty(t, f.sent, "nothing is verified, counted or passed on yet")
 	require.Empty(t, f.peerErrs.ch)
 
@@ -166,33 +169,33 @@ func TestSeedWaveKeepsSharesThatComeEarly(t *testing.T) {
 
 	// Shares of a height that turned out to need no seed are dropped.
 	require.NoError(t, f.offer(f.share(t, 0, 9), "peer"))
-	require.Equal(t, 1, f.earlyCount)
+	require.Equal(t, 1, f.countEarly())
 	f.follow(10, f.valSet)
-	require.Zero(t, f.earlyCount)
+	require.Zero(t, f.countEarly())
 }
 
-func TestSeedWaveBoundsEarlyShares(t *testing.T) {
-	f := newSeedWaveFixture(t, 4)
-	f.follow(8, f.valSet)
-	f.earlyCount = maxEarlySeedShares - 1
-	require.NoError(t, f.offer(f.share(t, 0, 8), "peer"))
-	require.NoError(t, f.offer(f.share(t, 1, 8), "peer"))
-	require.Equal(t, maxEarlySeedShares, f.earlyCount)
+func (f *seedWaveFixture) countEarly() int {
+	var count int
+	for _, inputs := range f.early {
+		count += len(inputs)
+	}
+	return count
+}
 
-	// No share is kept for a member that does not exist, or below version 4.
+func TestSeedWaveKeepsEarlySharesOfMembersOnly(t *testing.T) {
+	f := newSeedWaveFixture(t, 4)
 	other := newSeedWaveFixture(t, 4)
 	f.follow(9, f.valSet)
 	require.NoError(t, f.offer(other.share(t, 0, 9), "peer"))
-	require.Zero(t, f.earlyCount)
+	require.Zero(t, f.countEarly())
 	f.follow(9, nil)
 	require.NoError(t, f.offer(f.share(t, 0, 9), "peer"))
-	require.Zero(t, f.earlyCount)
+	require.Zero(t, f.countEarly())
 }
 
 func TestSeedWaveRefusesForgedInput(t *testing.T) {
 	f := newSeedWaveFixture(t, 4)
 	var charged atomic.Int32
-	f.budget = &tokenBudget{tokens: 100 * baseMessageCost}
 	f.start(f.newTarget(t, 8))
 
 	stranger := newSeedWaveFixture(t, 4)
@@ -222,7 +225,6 @@ func TestSeedWaveRefusesForgedInput(t *testing.T) {
 	}
 	require.EqualValues(t, len(forgeries), charged.Load())
 	require.Empty(t, f.sent, "nothing forged is passed on")
-	require.EqualValues(t, len(forgeries)*baseMessageCost, f.budget.(*tokenBudget).charged)
 
 	forgedSeed := seedAnnouncement{
 		seed:       &types.BlockSeed{Height: 8, Signature: f.share(t, 0, 8).Signature},
@@ -234,13 +236,6 @@ func TestSeedWaveRefusesForgedInput(t *testing.T) {
 	f.offerSeed(seedAnnouncement{seed: forgedSeed.seed, quorumHash: stranger.valSet.QuorumHash}, "peer", 1,
 		func() bool { return true })
 	require.Empty(t, f.inbox, "a seed of another quorum is not checked")
-
-	// Without budget a share is dropped, at no cost to the peer.
-	f.budget = &tokenBudget{}
-	require.ErrorIs(t, f.offer(f.share(t, 3, 8), "peer"), types.ErrVerificationBudgetExhausted)
-	f.budget = nil
-	require.NoError(t, f.offer(f.share(t, 3, 8), "peer"))
-	require.Len(t, f.sent, 1)
 }
 
 func (t *seedTarget) blockIDWith(name string) types.BlockID {
@@ -294,6 +289,13 @@ func TestSeedWavePassesAShareOnAgain(t *testing.T) {
 	require.NoError(t, f.offer(altered, "peer"))
 	require.Len(t, f.sent, 2)
 	require.Same(t, f.sent[0], f.sent[1], "what goes out is the share this node verified")
+
+	clock.Advance(target.interval - time.Millisecond)
+	require.NoError(t, f.offer(f.share(t, 0, 8), "peer"))
+	require.Len(t, f.sent, 2, "the time between two doubles")
+	clock.Advance(time.Millisecond)
+	require.NoError(t, f.offer(f.share(t, 0, 8), "peer"))
+	require.Len(t, f.sent, 3)
 }
 
 // flakySeedSigner fails the first signatures it is asked for.
@@ -348,16 +350,55 @@ func TestSeedWaveSignsItsOwnShare(t *testing.T) {
 	require.Nil(t, seedMember(val.ProTxHash, revived, otherQuorum))
 }
 
+// All shares of a large quorum can be there before the node has stored the block.
+// Checking them must not wait for, or take from, what the node may spend on
+// votes: every one that is lost costs a resend interval.
+func TestSeedWaveOfALargeQuorumNeedsNoResend(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	const members = 100
+	f := newSeedWaveFixture(t, members)
+	f.follow(8, f.valSet)
+	for i := range members {
+		require.NoError(t, f.offerShare(f.share(t, i, 8), "peer", 1, func() bool { return true }))
+	}
+	target := f.newTarget(t, 8)
+	f.start(target)
+	f.run(ctx, privValidator{})
+	select {
+	case <-target.done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("no seed from the shares that came early")
+	}
+	require.NotNil(t, f.seedOf(8))
+}
+
+// State sync stores the commit of its snapshot as the latest one, not by height.
+func TestSeedWaveFindsTheCommitOfASnapshot(t *testing.T) {
+	f := newSeedWaveFixture(t, 4)
+	blocks := store.NewBlockStore(dbm.NewMemDB())
+	require.NoError(t, blocks.SaveSeenCommit(types.NewCommit(8, 0, f.blockID, nil, &types.CommitSigns{
+		QuorumSigns: types.QuorumSigns{BlockSign: make([]byte, types.SignatureSize)},
+		QuorumHash:  f.valSet.QuorumHash,
+	})))
+	target, err := newSeedTarget(blocks, seedTestChainID, 8, f.valSet, f.valSet, types.TimeoutParams{})
+	require.NoError(t, err)
+	require.Equal(t, f.blockID.Hash, target.blockID.Hash)
+	_, err = newSeedTarget(blocks, seedTestChainID, 9, f.valSet, f.valSet, types.TimeoutParams{})
+	require.Error(t, err)
+}
+
 func TestSeedWaveSignsOnlyWhatIsStored(t *testing.T) {
 	f := newSeedWaveFixture(t, 4)
-	store := &statemocks.BlockStore{}
-	store.On("LoadSeenCommitAt", int64(8)).Return((*types.Commit)(nil))
-	store.On("LoadBlockCommit", int64(8)).Return((*types.Commit)(nil))
-	_, err := newSeedTarget(store, seedTestChainID, 8, f.valSet, f.valSet, types.TimeoutParams{})
+	blocks := &statemocks.BlockStore{}
+	blocks.On("LoadSeenCommitAt", int64(8)).Return((*types.Commit)(nil))
+	blocks.On("LoadBlockCommit", int64(8)).Return((*types.Commit)(nil))
+	blocks.On("LoadSeenCommit").Return(types.NewCommit(7, 0, f.blockID, nil, nil))
+	_, err := newSeedTarget(blocks, seedTestChainID, 8, f.valSet, f.valSet, types.TimeoutParams{})
 	require.ErrorContains(t, err, "no stored commit")
 
-	store = &statemocks.BlockStore{}
-	store.On("LoadSeenCommitAt", int64(8)).Return(types.NewCommit(7, 0, f.blockID, nil, nil))
-	_, err = newSeedTarget(store, seedTestChainID, 8, f.valSet, f.valSet, types.TimeoutParams{})
+	blocks = &statemocks.BlockStore{}
+	blocks.On("LoadSeenCommitAt", int64(8)).Return(types.NewCommit(7, 0, f.blockID, nil, nil))
+	_, err = newSeedTarget(blocks, seedTestChainID, 8, f.valSet, f.valSet, types.TimeoutParams{})
 	require.ErrorContains(t, err, "no stored commit")
 }

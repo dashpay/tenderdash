@@ -818,7 +818,7 @@ func (bs *BlockStore) Close() error {
 
 // key prefixes
 // NB: Before modifying these, cross-check them with those in
-// * internal/store/store.go    [0..4, 13, 15..18]
+// * internal/store/store.go    [0..4, 13, 15..18, 21]
 // * internal/state/store.go    [5..8, 14, 19..20]
 // * internal/evidence/pool.go  [9..10]
 // * light/store/db/db.go       [11..12]
@@ -834,7 +834,7 @@ const (
 	prefixSeenCommit   = int64(3)
 	prefixBlockHash    = int64(4)
 	prefixSeenCommitAt = int64(13)
-	prefixBlockSeed    = int64(19)
+	prefixBlockSeed    = int64(21)
 
 	prefixWitnessPart         = int64(15)
 	prefixWitnessStatus       = int64(16)

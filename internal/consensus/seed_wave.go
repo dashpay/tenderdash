@@ -31,9 +31,8 @@ const (
 	seedInboxSize = 256
 	// seedVerifiers is how many of them are checked at the same time.
 	seedVerifiers = 4
-	// maxEarlySeedShares and maxEarlySeedSharesPerMember bound the shares kept
-	// unchecked for a block this node has not stored yet.
-	maxEarlySeedShares          = 100
+	// maxEarlySeedSharesPerMember bounds the shares kept unchecked for a block
+	// this node has not stored yet.
 	maxEarlySeedSharesPerMember = 2
 
 	// seedShareMinInterval is the shortest time between two broadcasts of this
@@ -80,8 +79,8 @@ type seedTarget struct {
 	// The fields below are guarded by the lock of the wave.
 
 	shares map[string]*types.SeedShare
-	// relayed holds when each share was last passed on, by validator.
-	relayed map[string]time.Time
+	// relays holds when each share may be passed on again, by validator.
+	relays map[string]seedRelay
 	// struck holds the peers that sent a share or seed that does not verify.
 	struck     map[types.NodeID]struct{}
 	recovering bool
@@ -89,6 +88,13 @@ type seedTarget struct {
 	// done is closed once the seed is known, or the wave moved on without it.
 	done    chan struct{}
 	started time.Time
+}
+
+// seedRelay is when a counted share may be passed on again: once gap has passed
+// since at. gap doubles each time.
+type seedRelay struct {
+	at  time.Time
+	gap time.Duration
 }
 
 func (t *seedTarget) member(proTxHash types.ProTxHash) *types.Validator {
@@ -124,6 +130,10 @@ func newSeedTarget(
 	if commit == nil {
 		commit = store.LoadBlockCommit(height)
 	}
+	if commit == nil {
+		// State sync stores the commit of its snapshot as the latest one only.
+		commit = store.LoadSeenCommit()
+	}
 	if commit == nil || commit.Height != height {
 		return nil, fmt.Errorf("no stored commit for height %d", height)
 	}
@@ -135,7 +145,7 @@ func newSeedTarget(
 		next:     next,
 		interval: max(seedShareMinInterval, timeouts.TimeoutParamsOrDefaults().Propose/seedShareIntervalDivisor),
 		shares:   make(map[string]*types.SeedShare),
-		relayed:  make(map[string]time.Time),
+		relays:   make(map[string]seedRelay),
 		struck:   make(map[types.NodeID]struct{}),
 		done:     make(chan struct{}),
 	}, nil
@@ -157,11 +167,16 @@ type seedInput struct {
 // a commit finalizing the block: the shares of a quorum come in and are checked
 // meanwhile. The consensus goroutine points the wave at a block (start), and
 // learns the outcome from known and seedOf.
+//
+// Its signature checks do not draw on the verification budget. That budget has
+// one consumer, the scheduler of the peer lanes, and is smaller than the share
+// checks of one large quorum. What a peer can make this node check is bounded
+// without it: one share per member and height that verifies, and one per
+// connection that does not (see reportForger), on seedVerifiers goroutines.
 type seedWave struct {
 	logger     log.Logger
 	metrics    *Metrics
 	emitter    *eventemitter.EventEmitter
-	budget     types.VerificationBudget
 	peerErrors *chanQueue[peerErrorMsg]
 	clock      clockwork.Clock
 
@@ -173,25 +188,22 @@ type seedWave struct {
 	mtx    sync.Mutex
 	target *seedTarget
 	// deciding is the height the node works on: the only one for which it keeps
-	// shares unchecked, in early, by validator. earlyCount is how many.
+	// shares unchecked, in early, by validator.
 	deciding   int64
 	validators *types.ValidatorSet
 	early      map[string][]seedInput
-	earlyCount int
 }
 
 func newSeedWave(
 	logger log.Logger,
 	metrics *Metrics,
 	emitter *eventemitter.EventEmitter,
-	budget types.VerificationBudget,
 	peerErrors *chanQueue[peerErrorMsg],
 ) *seedWave {
 	return &seedWave{
 		logger:     logger,
 		metrics:    metrics,
 		emitter:    emitter,
-		budget:     budget,
 		peerErrors: peerErrors,
 		clock:      clockwork.NewRealClock(),
 		inbox:      make(chan seedInput, seedInboxSize),
@@ -250,7 +262,7 @@ func (w *seedWave) decideLocked(height int64, validators *types.ValidatorSet) {
 	w.validators = validators
 	if w.deciding != height {
 		w.deciding = height
-		w.early, w.earlyCount = nil, 0
+		w.early = nil
 	}
 }
 
@@ -364,9 +376,11 @@ func (t *seedTarget) hasStruckLocked(peer types.NodeID) bool {
 // A node passes a share on as it counts it, and that can be lost on its way
 // out. A validator sends its own share again every interval until the seed is
 // known, but to a node that counted it those copies are not news. So a copy
-// that arrives at least half an interval after the share was last passed on has
-// it passed on once more. No signature check is needed: what goes out is the
-// share this node verified, not the copy.
+// that arrives at least half an interval after the share was passed on has it
+// passed on once more. Every copy a node passes on can set off others, so the
+// time doubles with each: a wave that takes long, because the nodes are
+// overloaded, does not feed itself. No signature check is needed: what goes out
+// is the share this node verified, not the copy.
 func (w *seedWave) screenLocked(t *seedTarget, input seedInput) (bool, *types.SeedShare, error) {
 	share := input.share
 	val := t.member(share.ValidatorProTxHash)
@@ -378,11 +392,11 @@ func (w *seedWave) screenLocked(t *seedTarget, input seedInput) (bool, *types.Se
 	}
 	key := string(share.ValidatorProTxHash)
 	if counted := t.shares[key]; counted != nil {
-		now := w.clock.Now()
-		if now.Sub(t.relayed[key]) < t.interval/2 {
+		now, last := w.clock.Now(), t.relays[key]
+		if now.Sub(last.at) < last.gap {
 			return false, nil, nil
 		}
-		t.relayed[key] = now
+		t.relays[key] = seedRelay{at: now, gap: 2 * last.gap}
 		return false, counted, nil
 	}
 	// A node outside the quorum does not hold the members' key shares. It takes
@@ -393,15 +407,16 @@ func (w *seedWave) screenLocked(t *seedTarget, input seedInput) (bool, *types.Se
 // keepEarlyLocked keeps a share for the block the node is deciding. The sender
 // stored the commit before this node did, which is the normal case for every
 // node but the first. Two different shares can name one member, of which one is
-// forged; both are kept, so whoever sends the forged one first gains nothing.
+// forged; both are kept, so whoever sends the forged one first gains nothing. A
+// peer gets one of the two places only, so it cannot take both with forgeries.
 func (w *seedWave) keepEarlyLocked(input seedInput) {
 	key := string(input.share.ValidatorProTxHash)
 	kept := w.early[key]
-	if w.earlyCount >= maxEarlySeedShares || len(kept) >= maxEarlySeedSharesPerMember {
+	if len(kept) >= maxEarlySeedSharesPerMember {
 		return
 	}
 	for _, other := range kept {
-		if other.share.Signature.Equal(input.share.Signature) {
+		if other.from == input.from || other.share.Signature.Equal(input.share.Signature) {
 			return
 		}
 	}
@@ -409,7 +424,6 @@ func (w *seedWave) keepEarlyLocked(input seedInput) {
 		w.early = make(map[string][]seedInput)
 	}
 	w.early[key] = append(kept, input)
-	w.earlyCount++
 }
 
 // enqueue hands an input to the verifiers. One there is no room for is dropped:
@@ -475,11 +489,6 @@ func (w *seedWave) verify(input seedInput) error {
 	if err != nil || !wanted {
 		return err
 	}
-	// An input the node cannot afford to check now is dropped, like any other
-	// message of a peer: another copy follows.
-	if w.budget != nil && !w.budget.Allow(baseMessageCost) {
-		return types.ErrVerificationBudgetExhausted
-	}
 	if input.seed != nil {
 		err = input.seed.Verify(t.chainID, t.blockID, t.quorum)
 	} else {
@@ -510,7 +519,7 @@ func (w *seedWave) count(t *seedTarget, share *types.SeedShare) {
 		return
 	}
 	t.shares[key] = share
-	t.relayed[key] = w.clock.Now()
+	t.relays[key] = seedRelay{at: w.clock.Now(), gap: t.interval / 2}
 	enough := !t.recovering && len(t.shares) >= t.quorum.QuorumTypeThresholdCount()
 	t.recovering = t.recovering || enough
 	collected := t.collectLocked()

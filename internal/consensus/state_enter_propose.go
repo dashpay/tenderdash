@@ -53,6 +53,11 @@ func (c *EnterProposeAction) Execute(ctx context.Context, stateEvent StateEvent)
 	// The seed, a complete proposal or a polka brings the node back here.
 	if seedGateClosed(stateData) {
 		logger.Debug("propose step waits for the seed of the last block")
+		if stateData.Step == cstypes.RoundStepNewHeight {
+			// Transactions that arrive before the height starts bring the node
+			// here past the new round step, in which it waits for the seed.
+			return stateEvent.Ctrl.Dispatch(ctx, &EnterNewRoundEvent{Height: height, Round: round}, stateData)
+		}
 		return nil
 	}
 

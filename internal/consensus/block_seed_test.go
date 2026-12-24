@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -126,19 +127,17 @@ func TestReactorSeedNeedsNoTransactions(t *testing.T) {
 // seedFilterChannel drops what refuse matches of what a node sends.
 type seedFilterChannel struct {
 	p2p.Channel
-	refuse func(msg any) bool
+	refuse func(p2p.Envelope) bool
 }
 
 func (ch *seedFilterChannel) Send(ctx context.Context, envelope p2p.Envelope) error {
-	if ch.refuse(envelope.Message) {
+	if ch.refuse(envelope) {
 		return nil
 	}
 	return ch.Channel.Send(ctx, envelope)
 }
 
-// The seed needs no more than the shares of the quorum's threshold, and a node
-// that gets no share and no seed announcement still takes part: the proposal
-// carries the seed.
+// The seed needs no more than the shares of the quorum's threshold.
 func TestReactorBlockSeedWithoutOneMember(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
@@ -159,19 +158,72 @@ func TestReactorBlockSeedWithoutOneMember(t *testing.T) {
 	}
 }
 
+// A node that gets no share and no seed from its peers still takes part: the
+// proposal carries the seed.
 func TestReactorBlockSeedReachesNodeThroughProposal(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	const nodes = 4
-	states := makeConsensusStateWithApp(ctx, t, nodes, "consensus_block_seed_deaf_test", newTickerFunc(), seedParams(),
+	states := makeConsensusStateWithApp(ctx, t, nodes, "consensus_block_seed_deaf_test", newTickerFunc(),
+		seedParams(func(c *types.ConsensusParams) { c.Timeout.Propose = time.Second }),
 		[]kvstore.OptFunc{kvstore.WithBlockSeeds(1)})
-	deaf := states[3]
-	deaf.seeds.budget = &tokenBudget{} // it takes no share or seed from its peers
-	rts := setup(ctx, t, nodes, states, 100)
+	var deaf atomic.Value
+	deaf.Store(types.NodeID(""))
+	rts := setupWithChannels(ctx, t, nodes, states, 100,
+		func(_ types.NodeID, _ p2p.ChannelID, ch p2p.Channel) p2p.Channel {
+			return &seedFilterChannel{Channel: ch, refuse: func(envelope p2p.Envelope) bool {
+				switch envelope.Message.(type) {
+				case *tmcons.BlockSeed:
+					return true
+				case *tmcons.SeedShare:
+					return envelope.To == deaf.Load()
+				}
+				return false
+			}}
+		})
+	for id, state := range rts.states {
+		if state == states[3] {
+			deaf.Store(id)
+		}
+	}
 	rts.switchToConsensus(ctx)
 	for _, sub := range rts.subs {
 		for height := int64(1); height <= 5; height++ {
 			require.Equal(t, height, nextBlock(ctx, t, sub).Height)
+		}
+	}
+}
+
+// A share can be lost on its way, and is sent again until the seed is known.
+func TestReactorBlockSeedSurvivesLostShares(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	const nodes = 4
+	states := makeConsensusStateWithApp(ctx, t, nodes, "consensus_block_seed_loss_test", newTickerFunc(), seedParams(),
+		[]kvstore.OptFunc{kvstore.WithBlockSeeds(1)})
+	var mtx sync.Mutex
+	lost := make(map[string]bool)
+	rts := setupWithChannels(ctx, t, nodes, states, 100,
+		func(from types.NodeID, _ p2p.ChannelID, ch p2p.Channel) p2p.Channel {
+			return &seedFilterChannel{Channel: ch, refuse: func(envelope p2p.Envelope) bool {
+				share, ok := envelope.Message.(*tmcons.SeedShare)
+				if !ok {
+					return false
+				}
+				mtx.Lock()
+				defer mtx.Unlock()
+				link := fmt.Sprintf("%s %s %d %X", from, envelope.To, share.Share.Height, share.Share.ValidatorProTxHash)
+				first := !lost[link]
+				lost[link] = true
+				return first
+			}}
+		})
+	rts.switchToConsensus(ctx)
+	for _, sub := range rts.subs {
+		for height := int64(1); height <= 4; height++ {
+			block := nextBlock(ctx, t, sub)
+			require.Equal(t, height, block.Height)
+			require.Equal(t, height > 1, block.LastBlockSeed != nil)
 		}
 	}
 }
@@ -199,8 +251,8 @@ func TestReactorBlockSeedActivation(t *testing.T) {
 	lowest.Store(1 << 60)
 	rts := setupWithChannels(ctx, t, nodes, states, 100,
 		func(_ types.NodeID, _ p2p.ChannelID, ch p2p.Channel) p2p.Channel {
-			return &seedFilterChannel{Channel: ch, refuse: func(msg any) bool {
-				switch m := msg.(type) {
+			return &seedFilterChannel{Channel: ch, refuse: func(envelope p2p.Envelope) bool {
+				switch m := envelope.Message.(type) {
 				case *tmcons.SeedShare:
 					lowest.Store(min(lowest.Load(), m.Share.Height))
 				case *tmcons.BlockSeed:
@@ -540,6 +592,24 @@ func TestStateSeedGateHoldsTheRound(t *testing.T) {
 	seed := test.stateData().LastBlockSeed
 	require.NoError(t, seed.Verify(test.chainID, test.lastID, test.stateData().Validators))
 	require.True(t, seed.Equals(test.cs.blockStore.LoadBlockSeed(1)))
+}
+
+// Transactions reported before the height starts schedule the propose step from
+// the new height step, and that timeout can replace the one that starts the
+// height. The node then waits in the new round step like any other.
+func TestStateSeedGateReachedFromNewHeight(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	test := newSeedGateTest(ctx, t)
+	stateData := test.stateData()
+	stateData.updateRoundStep(0, cstypes.RoundStepNewHeight)
+	require.NoError(t, stateData.Save())
+	test.cs.roundScheduler.ScheduleTimeout(time.Millisecond, 2, 0, cstypes.RoundStepNewRound)
+	test.eventually(t, cstypes.RoundStepNewRound, "the node starts the round")
+	for _, member := range []int{1, 2} {
+		require.NoError(t, test.cs.seeds.offerShare(test.share(t, member), "peer", 0, func() bool { return true }))
+	}
+	test.eventually(t, cstypes.RoundStepPropose, "and goes on with the seed")
 }
 
 // Others can be past the gate when this node is not: +2/3 of them prevoted in

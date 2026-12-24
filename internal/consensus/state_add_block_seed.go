@@ -63,7 +63,7 @@ func (c *AddBlockSeedAction) Execute(ctx context.Context, stateEvent StateEvent)
 	}
 	stateData.LastBlockSeed = seed
 	if err := c.eventPublisher.PublishBlockSeedEvent(seed); err != nil {
-		return fmt.Errorf("publishing block seed: %w", err)
+		c.logger.Error("failed publishing block seed", "height", seed.Height, "err", err)
 	}
 
 	switch stateData.Step {
@@ -139,7 +139,11 @@ func (cs *State) followSeed(ctx context.Context) {
 			err = fmt.Errorf("stored commit is for block %v, state has %v", target.blockID, stateData.state.LastBlockID)
 		}
 		if err != nil {
-			cs.logger.Error("cannot collect the seed of the last block", "height", height, "err", err)
+			// Tried again after every input, but one line says it all.
+			if cs.seedErrorHeight != height {
+				cs.seedErrorHeight = height
+				cs.logger.Error("cannot collect the seed of the last block", "height", height, "err", err)
+			}
 			return
 		}
 		cs.seeds.start(target)

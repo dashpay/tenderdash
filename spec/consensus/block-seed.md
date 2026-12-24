@@ -66,7 +66,7 @@ Two messages travel on the state channel:
 - `SeedShare` goes to the members of the quorum. A member sends its own share at
   once and again every `max(250 ms, timeout.propose / 8)` until it knows the
   seed. It passes on every share it counts once, and again when a copy arrives at
-  least half an interval later.
+  least half an interval later, a time that doubles with each repetition.
 - `BlockSeed` goes to every peer, once, from each node that learns the seed, and
   to each peer at the next height that has not sent it.
 

@@ -219,6 +219,9 @@ type State struct {
 	roundSkipSigner *roundSkipSigner
 	// obtains the seed of the last committed block, where the next needs it
 	seeds *seedWave
+	// the last height whose seed the node could not start to collect; only the
+	// consensus goroutine uses it
+	seedErrorHeight int64
 	// the round whose silence ProposerSilences last counted; only the
 	// consensus goroutine uses it
 	silenceCounted silentRound
@@ -336,7 +339,7 @@ func NewState(
 	cs.liveness = newProposerLiveness(cs.logger, cs.metrics, cs.emitter, cs.proposerReady, cs.verificationBudget)
 	cs.roundSkips = newRoundSkipCollector(cs.logger, cs.verificationBudget)
 	cs.roundSkipSigner = newRoundSkipSigner()
-	cs.seeds = newSeedWave(cs.logger, cs.metrics, cs.emitter, cs.verificationBudget, cs.peerErrorQueue)
+	cs.seeds = newSeedWave(cs.logger, cs.metrics, cs.emitter, cs.peerErrorQueue)
 
 	cs.stateDataStore = NewStateDataStore(cs.metrics, logger, cfg, cs.emitter)
 	wal := &wrapWAL{getter: func() WALWriteFlusher { return cs.wal }}

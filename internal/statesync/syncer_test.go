@@ -97,6 +97,7 @@ func (suite *SyncerTestSuite) TestSyncAny() {
 		ConsensusParams:                  *types.DefaultConsensusParams(),
 		LastHeightConsensusParamsChanged: 1,
 	}
+	state.ConsensusParams.Version.ConsensusVersion = types.MaxConsensusVersion
 	commit := &types.Commit{
 		Height:  1,
 		BlockID: types.BlockID{Hash: []byte("blockhash")},
@@ -266,6 +267,8 @@ func (suite *SyncerTestSuite) TestSyncAny() {
 			AppVersion:       testAppVersion,
 			LastBlockHeight:  1,
 			LastBlockAppHash: []byte("app_hash"),
+			// Nothing but the restored application knows this.
+			LastBlockSeedRequired: true,
 		}, nil)
 
 	newState, lastCommit, err := suite.syncer.SyncAny(ctx, 0, 0, func() error { return nil })
@@ -274,6 +277,7 @@ func (suite *SyncerTestSuite) TestSyncAny() {
 	suite.Require().Equal([]int{0: 2, 1: 1, 2: 1, 3: 1}, chunkRequests)
 
 	expectState := state
+	expectState.LastBlockSeedRequired = true
 	suite.Require().Equal(expectState, newState)
 	suite.Require().Equal(commit, lastCommit)
 

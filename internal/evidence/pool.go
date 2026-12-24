@@ -26,7 +26,7 @@ import (
 
 // key prefixes
 // NB: Before modifying these, cross-check them with those in
-// * internal/store/store.go    [0..4, 13, 15..18]
+// * internal/store/store.go    [0..4, 13, 15..18, 21]
 // * internal/state/store.go    [5..8, 14, 19..20]
 // * internal/evidence/pool.go  [9..10]
 // * light/store/db/db.go       [11..12]
