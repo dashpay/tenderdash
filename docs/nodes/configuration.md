@@ -634,8 +634,7 @@ or remove it if it is wrong, and restart the node. A node stopped right after
 state sync, before it applied a block, may still fail to start, for example if it
 stored no header, and then has to be wiped. If the anchor is right, the
 node holds another chain. A node that no longer holds that header, for example
-after pruning, ignores the anchor. See `spec/core/segregated-witness.md`
-("Block sync", added by #1673).
+after pruning, ignores the anchor.
 
 ## P2P settings
 
