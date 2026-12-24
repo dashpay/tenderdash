@@ -98,6 +98,7 @@
 - [Genesis](spec/core/genesis.md)
 - [Core protocol](spec/core/readme.md)
 - [State](spec/core/state.md)
+- [Prunable signatures (draft, similar to Bitcoin's Segregated Witness, BIP 141)](spec/core/prunable-signatures.md)
 
 # Consensus reference and research
 
@@ -181,6 +182,7 @@
 - [ADR 080: ReverseSync - fetching historical data](docs/architecture/adr-080-reverse-sync.md)
 - [ADR 081: Protocol Buffers Management](docs/architecture/adr-081-protobuf-mgmt.md)
 - [ADR D001: Inter validator set messaging](docs/architecture/adr-d001-inter-validator-set-messaging.md)
+- [ADR D002: Prunable signatures](docs/architecture/adr-d002-prunable-signatures.md)
 - [Service lifecycle core](docs/architecture/service-lifecycle.md)
 
 # Requests for comments
