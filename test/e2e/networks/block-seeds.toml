@@ -1,0 +1,86 @@
+# End-to-end network for block seeds (CONSENSUS_VERSION_4): the application asks
+# for the seed of every block, so from activation on every block carries one,
+# except after a block that hands over to another quorum.
+#
+# It upgrades from version 3 to 4 at height 1006 (update at 1005) and changes the
+# quorum twice after that. Two nodes join later, one through block sync and one
+# through state sync, and validators are killed, restarted, paused and
+# disconnected while seeds are due at every height.
+
+initial_height = 1000
+initial_state = '{} { "key":"initial01","value":"a"}{"key":"initial02","value":"b"}{"key":"initial03","value":"c"}'
+initial_core_chain_locked_height = 3400
+initial_consensus_version = 3
+max_block_size = 262144
+max_evidence_size = 52428
+max_witness_bytes = 1048576
+witness_retention = 100
+queue_type = "priority"
+block_seed_interval = 1
+
+[consensus_version_updates]
+1005 = 4
+
+[validators]
+
+[validator_update.0]
+validator01 = 100
+validator02 = 100
+validator03 = 100
+validator04 = 100
+
+[validator_update.1012]
+validator01 = 100
+validator02 = 100
+validator04 = 100
+validator05 = 100
+
+[validator_update.1024]
+validator02 = 100
+validator03 = 100
+validator04 = 100
+validator05 = 100
+
+[node.validator01]
+database = "goleveldb"
+snapshot_interval = 5
+privval_protocol = "dashcore"
+perturb = ["disconnect"]
+
+[node.validator02]
+database = "goleveldb"
+abci_protocol = "tcp"
+privval_protocol = "dashcore"
+persistent_peers = ["validator01"]
+perturb = ["restart"]
+
+[node.validator03]
+database = "goleveldb"
+privval_protocol = "dashcore"
+persistent_peers = ["validator01"]
+persist_interval = 3
+perturb = ["kill"]
+
+[node.validator04]
+database = "goleveldb"
+abci_protocol = "builtin"
+privval_protocol = "dashcore"
+persistent_peers = ["validator01"]
+perturb = ["pause"]
+
+[node.validator05]
+start_at = 1008
+database = "goleveldb"
+block_sync = "v0"
+privval_protocol = "dashcore"
+persistent_peers = ["validator01", "validator02"]
+perturb = ["kill", "restart"]
+
+[node.full01]
+start_at = 1014
+mode = "full"
+block_sync = "v0"
+state_sync = "rpc"
+persistent_peers = ["validator01", "validator02", "validator03", "validator04"]
+privval_protocol = "dashcore"
+perturb = ["restart"]

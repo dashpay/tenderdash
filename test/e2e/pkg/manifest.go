@@ -158,6 +158,11 @@ type Manifest struct {
 	// create_empty_blocks = false it is the only thing that keeps the chain
 	// moving while no transactions arrive.
 	ProposeNextBlockImmediately bool `toml:"propose_next_block_immediately"`
+
+	// BlockSeedInterval makes the application ask for the seed of every block
+	// whose height is a multiple of it, from CONSENSUS_VERSION_4 on. Defaults to
+	// 0, no seeds.
+	BlockSeedInterval int64 `toml:"block_seed_interval"`
 }
 
 // ManifestNode represents a node in a testnet manifest.
