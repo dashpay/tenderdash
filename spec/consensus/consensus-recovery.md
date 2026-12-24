@@ -55,8 +55,8 @@ application's `(LastBlockHeight, LastBlockAppHash)`:
 | store = state + 1 | equal store | the application already finalized it: apply the last block against a **mock** application that replays the saved `ABCIResponses` (`newMockProxyApp`), so that state and store catch up without re-executing |
 
 Each replayed block is processed with the consensus parameters in force at
-its height. From `CONSENSUS_VERSION_3`, `BlockReplayer.replayWitnesses`
-handles the witness sidecar as follows:
+its height.
+From `CONSENSUS_VERSION_3`, `BlockReplayer.replayWitnesses` handles the witness sidecar of a block that has a witness commitment as follows:
 
 | Sidecar held | Witness status | Block applied (height ≤ state height) | `ProcessProposal` |
 | -------------- | ---------------- | --------------------------------------- | ------------------- |
