@@ -3255,7 +3255,7 @@ components:
           example: "6E84938F19BEDF6A5B1414497326860ADBEF983755995C70341A5A13D0612572"
         block_id_hash:
           type: string
-          description: SHA-256 of the canonical block ID, as in a state proof.
+          description: The block ID hash that the quorum signed. Build the signed message with it.
           example: "C1D4DAA640A4E48F9BFC1F8C8B52D33CB3425F30621958989DC73F4CDF049536"
         signature:
           type: string

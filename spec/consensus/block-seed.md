@@ -84,6 +84,11 @@ verifies for the last block ID under the public key of the quorum that committed
 it. The header hash does not cover the field. The part set header does, like it
 covers the witness part set header, and votes sign the whole block ID.
 
+The field has one valid encoding: once in the block, holding the height and the
+signature in this order and nothing else. A block with an unknown field in it is
+invalid, so a later version can add one without changing which blocks are valid
+under this version.
+
 Below `CONSENSUS_VERSION_4` the field is ignored.
 
 The application gets the seed in `RequestPrepareProposal.last_block_seed` and
@@ -110,6 +115,11 @@ expects [proposer heartbeats](consensus-proposer-liveness.md) before it.
 ## Access
 
 - The RPC method `block_seed` returns the seed of a height with the block ID hash
-  and the quorum that signed it.
+  and the quorum that signed it. To check it, a client builds the message from
+  that block ID hash, and takes the chain ID, height and quorum from a proof it
+  has verified. It need not know the block. A member that follows the rules signs
+  one seed per height, and a valid seed needs more such members than could have
+  signed another, so there is only one block ID hash for which a valid seed of a
+  height exists.
 - The event `BlockSeed` is published when the node learns the seed of the last
   block.

@@ -352,8 +352,10 @@ type ResultBlockWitness struct {
 }
 
 // ResultBlockSeed is the seed of a committed block: the threshold signature of
-// the quorum that committed it. BlockIDHash is what the quorum signed the
-// block's commit and seed over, the block_id_hash of a state proof.
+// the quorum that committed it. BlockIDHash is the block ID hash the quorum
+// signed. A client that checks the seed takes it from here, and the chain,
+// height and quorum from a verified proof: a quorum signs one seed per height,
+// so no other block ID hash can come with a valid signature.
 type ResultBlockSeed struct {
 	Height      int64             `json:"height,string"`
 	QuorumType  btcjson.LLMQType  `json:"quorum_type"`
