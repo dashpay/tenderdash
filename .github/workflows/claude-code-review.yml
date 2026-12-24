@@ -59,7 +59,8 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           # ci.yml runs the top of a stack again when it becomes ready.
           STACK_TOP: >-
-            ${{ github.event.pull_request.stack.position == github.event.pull_request.stack.size &&
+            ${{ github.event.pull_request.stack &&
+            github.event.pull_request.stack.position == github.event.pull_request.stack.size &&
             github.event.pull_request.stack.base.ref != github.event.pull_request.base.ref }}
           TEST_EVENT: ${{ github.event.action != 'labeled' && format('{0} {1}', github.event.action, github.event.pull_request.updated_at) || '' }}
         shell: python
