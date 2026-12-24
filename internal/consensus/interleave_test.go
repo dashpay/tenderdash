@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"sync/atomic"
@@ -31,6 +32,7 @@ import (
 	dbm "github.com/dashpay/tenderdash/libs/db"
 	"github.com/dashpay/tenderdash/libs/log"
 	"github.com/dashpay/tenderdash/privval"
+	tmcons "github.com/dashpay/tenderdash/proto/tendermint/consensus"
 	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	"github.com/dashpay/tenderdash/types"
 )
@@ -80,9 +82,20 @@ func (b crashableBatch) WriteSync() error { return b.db.guard(b.Batch.WriteSync)
 type slowApp struct {
 	*kvstore.Application
 	work time.Duration
+	// orders is set if the application does not finish a block before the order
+	// of the next one is decided.
+	orders sm.Store
 }
 
 func (app slowApp) PrepareProposal(ctx context.Context, req *abci.RequestPrepareProposal) (*abci.ResponsePrepareProposal, error) {
+	for app.orders != nil && ctx.Err() == nil {
+		if state, err := app.orders.Load(); err != nil {
+			return nil, err
+		} else if state.LastBlockHeight > req.Height {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
 	select {
 	case <-time.After(app.work):
 	case <-ctx.Done():
@@ -171,6 +184,8 @@ type interleavedNode struct {
 	pv     *types.MockPV
 	audit  *signingAudit
 	work   time.Duration
+	// waitsForNext makes executing a block last until the next order is decided.
+	waitsForNext bool
 	// isDeaf makes the node lose every completion vote and commit of its peers.
 	isDeaf atomic.Bool
 	// tune changes the application of a run.
@@ -196,6 +211,8 @@ type interleavedRun struct {
 	completions *CompletionReactor
 	reactor     *Reactor
 	state       *State
+	// starting has the goroutine that waits to start State.
+	starting sync.WaitGroup
 }
 
 type interleavedNetwork struct {
@@ -288,9 +305,13 @@ func (net *interleavedNetwork) start(node *interleavedNode) {
 	if node.tune != nil {
 		node.tune(kv)
 	}
-	app := abciclient.NewLocalClient(logger, slowApp{kv, node.work})
-
 	orders, orderStates := store.NewBlockStore(db(node.orders)), sm.NewStore(db(node.orderStates))
+	slow := slowApp{Application: kv, work: node.work}
+	if node.waitsForNext {
+		slow.orders = orderStates
+	}
+	app := abciclient.NewLocalClient(logger, slow)
+
 	votes := NewCompletions(logger, node.genDoc.ChainID)
 	run.completions = NewCompletionReactor(logger, votes, func(ctx context.Context, desc *p2p.ChannelDescriptor) (p2p.Channel, error) {
 		ch, err := run.p2p.Router.OpenChannel(ctx, desc)
@@ -336,7 +357,7 @@ func (net *interleavedNetwork) start(node *interleavedNode) {
 		func(ctx context.Context, name string) *p2p.PeerUpdates {
 			return run.p2p.PeerManager.Subscribe(ctx, name)
 		},
-		run.bus, false, NopMetrics())
+		run.bus, true, NopMetrics())
 	require.NoError(t, run.reactor.Start(ctx))
 
 	for _, peer := range net.p2p.Nodes {
@@ -344,6 +365,11 @@ func (net *interleavedNetwork) start(node *interleavedNode) {
 		require.NoError(t, err)
 	}
 	net.p2p.Nodes[run.p2p.NodeID] = run.p2p
+	run.starting.Go(func() {
+		if err := run.interleaved.WaitReady(ctx); err == nil {
+			run.reactor.SwitchToConsensus(ctx, run.reactor.state.GetStateData().state, false, 0)
+		}
+	})
 }
 
 // stop crashes nodes at once: from one moment on nothing is written to their
@@ -361,6 +387,7 @@ func (net *interleavedNetwork) stop(nodes ...*interleavedNode) {
 			continue
 		}
 		node.run = nil
+		run.starting.Wait()
 		run.reactor.Wait()
 		run.state.Wait()
 		run.interleaved.Drain()
@@ -523,7 +550,11 @@ func (net *interleavedNetwork) followOrdinarily(node *interleavedNode) []string 
 }
 
 func TestInterleaveOrdersBlocksWhileEarlierOnesExecute(t *testing.T) {
-	net := newInterleavedNetwork(t, 5, 600*time.Millisecond)
+	net := newInterleavedNetwork(t, 5, 400*time.Millisecond)
+	for _, node := range net.nodes {
+		// Were an order to wait for the block below it, nothing would move.
+		node.waitsForNext = true
+	}
 	net.startAll()
 	net.reach(3)
 	for i := range 10 {
@@ -535,7 +566,7 @@ func TestInterleaveOrdersBlocksWhileEarlierOnesExecute(t *testing.T) {
 	for i, node := range net.nodes {
 		progress := node.run.interleaved.Progress()
 		t.Logf("node %d: %+v", i, progress)
-		require.Greater(t, progress.Overlaps, 3)
+		require.GreaterOrEqual(t, progress.Overlaps, 15)
 		require.EqualValues(t, 2, progress.MaxLag)
 		require.Equal(t, 1, progress.LeftOut)
 	}
@@ -646,6 +677,29 @@ func TestInterleaveGoesOnAfterACrashBetweenTheCompletions(t *testing.T) {
 	net.followOrdinarily(net.nodes[1])
 }
 
+// A node comes back when its peers do not keep the commits any more that it
+// lacks, and has many orders to catch up on.
+func TestInterleaveCatchesUpAfterALongStop(t *testing.T) {
+	net := newInterleavedNetwork(t, 5, 50*time.Millisecond)
+	net.startAll()
+	net.reach(3)
+	node := net.nodes[2]
+	require.Eventually(t, func() bool {
+		progress := node.run.interleaved.Progress()
+		return progress.Ordered > progress.Completed
+	}, interleavePatience, time.Millisecond)
+	net.stop(node)
+	height := net.height() + 2*completionsKept
+	net.reach(height)
+	net.submit("late=one")
+	net.start(node)
+	net.reach(height)
+	net.reach(net.height() + 2)
+	net.stop(net.nodes...)
+	require.Greater(t, net.check(), height)
+	net.followOrdinarily(node)
+}
+
 // The members of the quorum stay and only its keys change, at height 5 of the
 // completed chain and at height 7 of the orders.
 func TestInterleaveHandsOverToNewQuorumKeys(t *testing.T) {
@@ -721,6 +775,26 @@ func TestInterleaveSignsOneCompletedBlockForEachHeight(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, ok)
 	}
+}
+
+func TestInterleaveRefusesOtherRoundsOfCompletions(t *testing.T) {
+	completions := NewCompletions(log.NewNopLogger(), "chain")
+	for _, round := range []int32{1, math.MaxInt32} {
+		vote := &types.Vote{
+			Type: tmproto.PrecommitType, Height: 1, Round: round, BlockID: factory.MakeBlockID(),
+			ValidatorProTxHash: crypto.RandProTxHash(), BlockSignature: crypto.CRandBytes(types.SignatureSize),
+		}
+		_, err := completions.receive(&tmcons.Vote{Vote: vote.ToProto()})
+		require.ErrorContains(t, err, "a vote that completes nothing")
+		commit := &types.Commit{
+			Height: 1, Round: round, BlockID: vote.BlockID,
+			QuorumHash: crypto.RandQuorumHash(), ThresholdBlockSignature: vote.BlockSignature,
+		}
+		_, err = completions.receive(&tmcons.Commit{Commit: commit.ToProto()})
+		require.ErrorContains(t, err, "completes nothing")
+	}
+	require.Empty(t, completions.earlyVotes)
+	require.Empty(t, completions.earlyCommits)
 }
 
 // A signature on an order must be worth nothing on the chain that clients see.

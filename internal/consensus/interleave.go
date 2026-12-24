@@ -261,6 +261,7 @@ func (il *Interleaved) synchronize(ctx context.Context) error {
 // completed blocks, and the commits that the open orders carry.
 func (il *Interleaved) recall() error {
 	parts, last := il.parts, il.state.LastBlockHeight
+	parts.Completions.serve(parts.Completed.LoadSeenCommitAt)
 	for height := max(parts.Completed.Base(), last-completionsKept+1, 1); height <= last; height++ {
 		meta, commit := parts.Completed.LoadBlockMeta(height), parts.Completed.LoadSeenCommitAt(height)
 		validators, err := parts.CompletedStates.LoadValidators(height, parts.Completed)
@@ -515,9 +516,23 @@ func (il *Interleaved) record(height int64, blockID types.BlockID) (bool, error)
 	return true, il.parts.Records.SetSync(key, value)
 }
 
+// WaitReady waits until this node has the completed block that the next order
+// names. State must not start before that, and peers must be reachable by then:
+// State replays its WAL while it starts, that may ask for a proposal, and the
+// votes that the block lacks come from peers.
+func (il *Interleaved) WaitReady(ctx context.Context) error {
+	state, err := il.parts.OrderStates.Load()
+	if err != nil {
+		return err
+	}
+	_, err = il.base(ctx, max(state.LastBlockHeight+1, il.parts.GenDoc.InitialHeight))
+	return err
+}
+
 // base returns the completed block that the order of height names, nil for the
 // first orders. It waits for it: the order carries its commit, so what is
-// missing is this node's own execution.
+// missing is this node's own execution. If that failed, the node stands still,
+// and Progress tells why.
 func (il *Interleaved) base(ctx context.Context, height int64) (*finishedBlock, error) {
 	below := height - InterleaveLag
 	if below < il.parts.GenDoc.InitialHeight {
@@ -526,20 +541,15 @@ func (il *Interleaved) base(ctx context.Context, height int64) (*finishedBlock, 
 	for {
 		il.mtx.Lock()
 		finished, ok := il.finished[below]
-		failure, changed := il.progress.Failure, il.changed.wait()
+		changed := il.changed.wait()
 		il.mtx.Unlock()
 		if ok {
 			return &finished, nil
 		}
-		if failure != nil {
-			return nil, fmt.Errorf("no more blocks are completed: %w", failure)
-		}
 		select {
 		case <-changed:
 		case <-ctx.Done():
-			// Consensus panics with the text of an error here, which would end
-			// the process. It takes a panic with an error for a shutdown.
-			panic(ctx.Err())
+			return nil, ctx.Err()
 		}
 	}
 }
@@ -657,6 +667,11 @@ func (il *Interleaved) ProcessProposal(ctx context.Context, req *abci.RequestPro
 		il.parts.Completions.offer(commit)
 	}
 	base, err := il.base(ctx, req.Height)
+	if ctx.Err() != nil {
+		// Consensus panics with the text of an error of ProcessProposal, which
+		// would end the process. It takes a panic with an error for a shutdown.
+		panic(ctx.Err())
+	}
 	if err != nil {
 		return nil, err
 	}

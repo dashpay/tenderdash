@@ -77,6 +77,8 @@ type Completions struct {
 	earlyCommits map[int64]*types.Commit
 	own          map[int64]*types.Vote
 	completed    notice
+	// load returns the commit of a completed block, nil if there is none.
+	load func(height int64) *types.Commit
 
 	// news has an entry when there is something new to send.
 	news chan struct{}
@@ -92,8 +94,16 @@ func NewCompletions(logger log.Logger, chainID string) *Completions {
 		earlyVotes:   make(map[earlyVote]*types.Vote),
 		earlyCommits: make(map[int64]*types.Commit),
 		own:          make(map[int64]*types.Vote),
+		load:         func(int64) *types.Commit { return nil },
 		news:         make(chan struct{}, 1),
 	}
+}
+
+// serve answers for heights that are not kept any more with what load returns.
+func (c *Completions) serve(load func(height int64) *types.Commit) {
+	c.mtx.Lock()
+	defer c.mtx.Unlock()
+	c.load = load
 }
 
 // expect begins to count the votes for height.
@@ -237,8 +247,14 @@ func (c *Completions) receive(msg proto.Message) (proto.Message, error) {
 			}
 			return nil, nil
 		}
-		if entry := c.heights[vote.Height]; entry != nil && entry.commit != nil {
-			return &tmcons.Commit{Commit: entry.commit.ToProto()}, nil
+		var commit *types.Commit
+		if entry := c.heights[vote.Height]; entry != nil {
+			commit = entry.commit
+		} else {
+			commit = c.load(vote.Height)
+		}
+		if commit != nil {
+			return &tmcons.Commit{Commit: commit.ToProto()}, nil
 		}
 		c.count(vote)
 		return nil, nil
@@ -246,6 +262,9 @@ func (c *Completions) receive(msg proto.Message) (proto.Message, error) {
 		commit, err := types.CommitFromProto(msg.Commit)
 		if err != nil {
 			return nil, err
+		}
+		if commit.Round != completionRound {
+			return nil, fmt.Errorf("a commit of round %d completes nothing", commit.Round)
 		}
 		c.mtx.Lock()
 		defer c.mtx.Unlock()
