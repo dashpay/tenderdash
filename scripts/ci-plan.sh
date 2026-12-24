@@ -37,7 +37,7 @@ gate='CI gate'
 if [[ ! $GITHUB_BASE_REF =~ ^(dev|master|v[0-9]+\.[0-9]+-dev)$ ]]; then
 	gate='CI gate (stacked)'
 	# A draft stacked on another pull request runs the rest once it is ready.
-	if [ "$DRAFT" = true ]; then tier=checks; fi
+	if [ "$DRAFT" = true ] && [ "$ACTION" != rerun ]; then tier=checks; fi
 elif [ "$ACTION" = ready_for_review ] && [ -z "$above_bottom" ]; then
 	# The draft already ran everything. A stack's top may have been a middle one,
 	# or not yet part of the stack, when it last ran.
@@ -46,13 +46,16 @@ fi
 echo "tier=$tier"
 echo "gate=$gate"
 
-base=HEAD^1
+range=HEAD^1..HEAD
 if [ -n "$above_bottom" ]; then
-	# Cover the pull requests below as well: the middle ones did not run.
-	git fetch --quiet --depth=1 origin "refs/heads/$STACK_BASE"
-	base=FETCH_HEAD
+	# Cover the pull requests below as well: the middle ones did not run. Compare
+	# with the commit the stack started from, as its base branch may have moved.
+	unshallow=()
+	if [ "$(git rev-parse --is-shallow-repository)" = true ]; then unshallow=(--unshallow --filter=blob:none); fi
+	git fetch --quiet "${unshallow[@]}" origin "refs/heads/$STACK_BASE"
+	range=FETCH_HEAD...HEAD^2
 fi
-changed=$(git diff --name-only --no-renames "$base" HEAD)
+changed=$(git diff --name-only --no-renames "$range")
 
 # Files that decide how CI runs; a change to them runs everything.
 ci='^(\.github/(actions/|workflows/(ci|select-runner)\.yml$)|scripts/ci-plan\.sh$)'

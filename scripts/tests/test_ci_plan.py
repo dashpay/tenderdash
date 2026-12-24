@@ -18,21 +18,34 @@ def git(repo, *args):
     subprocess.run(["git", *config, *args], cwd=repo, check=True, capture_output=True)
 
 
+def commit(repo, names, message):
+    for name in names:
+        path = Path(repo, name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("changed\n")
+    git(repo, "add", "--all", "--force")
+    git(repo, "commit", "-q", "--allow-empty", "-m", message)
+
+
 class PlanTest(unittest.TestCase):
     def plan(self, *changed, event="pull_request", base="dev", action="synchronize", draft=False,
-             below=(), parent="", position="", size="", attempt=1):
+             below=(), moved=(), parent="", position="", size="", attempt=1):
         with tempfile.TemporaryDirectory() as repo:
             git(repo, "init", "-q")
             git(repo, "commit", "-q", "--allow-empty", "-m", "base")
-            git(repo, "branch", "-f", "stack-base")
+            git(repo, "branch", "stack-base")
+            git(repo, "branch", "merged")
             git(repo, "remote", "add", "origin", repo)
-            for names in (below, changed):
-                for name in names:
-                    path = Path(repo, name)
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_text("changed\n")
-                git(repo, "add", "--all", "--force")
-                git(repo, "commit", "-q", "--allow-empty", "-m", "change")
+            # As GitHub does, merge each pull request into the merge of the one below.
+            for number, names in enumerate((below, changed)):
+                commit(repo, names, f"layer {number}")
+                git(repo, "branch", f"layer-{number}")
+                git(repo, "checkout", "-q", "merged")
+                git(repo, "merge", "-q", "--no-ff", "-m", "merge", f"layer-{number}")
+                git(repo, "checkout", "-q", f"layer-{number}")
+            git(repo, "checkout", "-q", "stack-base")
+            commit(repo, moved, "moved")
+            git(repo, "checkout", "-q", "merged")
             env = {
                 "PATH": os.environ["PATH"],
                 "GITHUB_EVENT_NAME": event,
@@ -87,7 +100,8 @@ class PlanTest(unittest.TestCase):
         for base in ("feat/parent", "v2.1-dev-experiment", "develop"):
             with self.subTest(base=base):
                 self.assertEqual(self.plan("types/vote.go", base=base, draft=True)["tier"], "checks")
-                self.assertEqual(self.plan("types/vote.go", base=base, action="ready_for_review"), {**NODE, "gate": STACKED})
+                for run in ({"action": "ready_for_review"}, {"draft": True, "attempt": 2}):
+                    self.assertEqual(self.plan("types/vote.go", base=base, **run), {**NODE, "gate": STACKED})
 
     def test_draft_into_a_release_line_runs_once(self):
         for base in ("dev", "master", "v2.1-dev"):
@@ -111,6 +125,8 @@ class PlanTest(unittest.TestCase):
         top = {"parent": "feat/below", "position": 3, "size": 3}
         self.assertEqual(self.plan(*docs, below=node, **top), NODE)
         self.assertEqual(self.plan(*docs, below=docs, **top), FULL)
+        self.assertEqual(self.plan(*docs, below=docs, moved=node, **top), FULL)
+        self.assertEqual(self.plan(*docs, below=node, moved=node, **top), NODE)
         for attempt in (1, 2):
             with self.subTest(ready_top=attempt):
                 self.assertEqual(self.plan(*node, action="ready_for_review", attempt=attempt, **top), NODE)
