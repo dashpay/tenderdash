@@ -123,6 +123,10 @@ type BlockExecutor struct {
 
 	appHashSize int
 
+	// proposalTime, if set, gives the time of the blocks CreateProposalBlock
+	// makes, in place of the clock.
+	proposalTime func() time.Time
+
 	// cache the verification results over a single height
 	cache map[string]struct{}
 
@@ -167,6 +171,14 @@ func BlockExecWithSidecarPruning(retention int64) func(e *BlockExecutor) {
 	}
 }
 
+// BlockExecWithProposalTime makes CreateProposalBlock take the time of its
+// blocks from proposalTime instead of the clock.
+func BlockExecWithProposalTime(proposalTime func() time.Time) func(e *BlockExecutor) {
+	return func(e *BlockExecutor) {
+		e.proposalTime = proposalTime
+	}
+}
+
 // NewBlockExecutor returns a new BlockExecutor with the passed-in EventBus.
 func NewBlockExecutor(
 	stateStore Store,
@@ -208,6 +220,7 @@ func (blockExec *BlockExecutor) Copy(opts ...func(e *BlockExecutor)) *BlockExecu
 		logger:         blockExec.logger,
 		metrics:        blockExec.metrics,
 		appHashSize:    blockExec.appHashSize,
+		proposalTime:   blockExec.proposalTime,
 
 		sidecarPruning:   blockExec.sidecarPruning,
 		sidecarRetention: blockExec.sidecarRetention,
@@ -264,6 +277,9 @@ func (blockExec *BlockExecutor) CreateProposalBlock(
 	txs, witnesses := blockExec.mempool.ReapMaxBytesMaxGas(maxDataBytes, maxGas, maxWitnessBytes)
 	numRequestedTxs := txs.Len()
 	block := state.MakeBlock(height, txs, commit, evidence, proposerProTxHash, proposedAppVersion)
+	if blockExec.proposalTime != nil {
+		block.Time = blockExec.proposalTime()
+	}
 
 	localLastCommit := buildLastCommitInfo(block, state.InitialHeight)
 	version := block.Version.ToProto()

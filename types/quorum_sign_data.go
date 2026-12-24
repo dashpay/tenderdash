@@ -3,6 +3,7 @@ package types
 import (
 	"bytes"
 	"fmt"
+	"strings"
 
 	bls "github.com/dashpay/bls-signatures/go-bindings"
 	"github.com/dashpay/dashd-go/btcjson"
@@ -228,11 +229,26 @@ func MakeQuorumSigns(
 // MakeBlockSignItem creates SignItem struct for a block
 func MakeBlockSignItem(chainID string, vote *types.Vote, quorumType btcjson.LLMQType, quorumHash []byte) SignItem {
 	reqID := BlockRequestID(vote.Height, vote.Round)
+	if IsOrderChain(chainID) {
+		reqID = heightRoundRequestID(orderRequestIDPrefix, vote.Height, vote.Round)
+	}
 	raw, err := vote.SignBytes(chainID)
 	if err != nil {
 		panic(fmt.Errorf("block sign item: %w", err))
 	}
 	return NewSignItem(quorumType, quorumHash, reqID, raw)
+}
+
+// OrderChainSuffix ends the chain ID of a chain of orders: blocks whose
+// transactions were not executed before the validators voted on them. A
+// signature on an order is worth nothing on the chain that clients see.
+const OrderChainSuffix = "/order"
+
+const orderRequestIDPrefix = "dporder"
+
+// IsOrderChain reports whether chainID names a chain of orders.
+func IsOrderChain(chainID string) bool {
+	return strings.HasSuffix(chainID, OrderChainSuffix)
 }
 
 // BlockRequestID returns a block request ID
