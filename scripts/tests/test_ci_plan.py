@@ -35,7 +35,6 @@ class PlanTest(unittest.TestCase):
             git(repo, "commit", "-q", "--allow-empty", "-m", "base")
             git(repo, "branch", "stack-base")
             git(repo, "branch", "merged")
-            git(repo, "remote", "add", "origin", repo)
             # As GitHub does, merge each pull request into the merge of the one below.
             for number, names in enumerate((below, changed)):
                 commit(repo, names, f"layer {number}")
@@ -46,6 +45,9 @@ class PlanTest(unittest.TestCase):
             git(repo, "checkout", "-q", "stack-base")
             commit(repo, moved, "moved")
             git(repo, "checkout", "-q", "merged")
+            # As actions/checkout does in ci.yml.
+            checkout = Path(repo, "checkout")
+            git(repo, "clone", "-q", "--depth=2", f"file://{repo}", checkout)
             env = {
                 "PATH": os.environ["PATH"],
                 "GITHUB_EVENT_NAME": event,
@@ -58,7 +60,7 @@ class PlanTest(unittest.TestCase):
                 "STACK_POSITION": str(position),
                 "STACK_SIZE": str(size),
             }
-            output = subprocess.run([SCRIPT], cwd=repo, env=env, check=True, capture_output=True, text=True).stdout
+            output = subprocess.run([SCRIPT], cwd=checkout, env=env, check=True, capture_output=True, text=True).stdout
         return dict(line.split("=", 1) for line in output.splitlines())
 
     def test_changed_files(self):
