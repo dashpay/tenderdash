@@ -50,7 +50,7 @@ jobs:
           vars.DASH_LIGHT_RUNNER || 'ubuntu-slim' }}
     timeout-minutes: 5
     outputs:
-      # full, or checks for a stacked draft; empty when an earlier run covers it.
+      # full, or checks for a stacked draft; empty when another run covers it.
       tier: ${{ steps.plan.outputs.tier }}
       gate: ${{ steps.plan.outputs.gate }}
       go: ${{ steps.plan.outputs.go }}
@@ -66,6 +66,10 @@ jobs:
         env:
           ACTION: ${{ github.event.action }}
           DRAFT: ${{ github.event.pull_request.draft }}
+          PARENT: ${{ github.event.pull_request.base.ref }}
+          STACK_BASE: ${{ github.event.pull_request.stack.base.ref }}
+          STACK_POSITION: ${{ github.event.pull_request.stack.position }}
+          STACK_SIZE: ${{ github.event.pull_request.stack.size }}
         run: scripts/ci-plan.sh >> "$GITHUB_OUTPUT"
 
   select-runner:

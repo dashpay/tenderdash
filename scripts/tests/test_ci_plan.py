@@ -19,22 +19,31 @@ def git(repo, *args):
 
 
 class PlanTest(unittest.TestCase):
-    def plan(self, *changed, event="pull_request", base="dev", action="synchronize", draft=False):
+    def plan(self, *changed, event="pull_request", base="dev", action="synchronize", draft=False,
+             below=(), parent="", position="", size="", attempt=1):
         with tempfile.TemporaryDirectory() as repo:
             git(repo, "init", "-q")
             git(repo, "commit", "-q", "--allow-empty", "-m", "base")
-            for name in changed:
-                path = Path(repo, name)
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text("changed\n")
-            git(repo, "add", "--all", "--force")
-            git(repo, "commit", "-q", "--allow-empty", "-m", "change")
+            git(repo, "branch", "-f", "stack-base")
+            git(repo, "remote", "add", "origin", repo)
+            for names in (below, changed):
+                for name in names:
+                    path = Path(repo, name)
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("changed\n")
+                git(repo, "add", "--all", "--force")
+                git(repo, "commit", "-q", "--allow-empty", "-m", "change")
             env = {
                 "PATH": os.environ["PATH"],
                 "GITHUB_EVENT_NAME": event,
                 "GITHUB_BASE_REF": base,
                 "ACTION": action,
                 "DRAFT": str(draft).lower(),
+                "GITHUB_RUN_ATTEMPT": str(attempt),
+                "PARENT": parent or base,
+                "STACK_BASE": "stack-base" if size else "",
+                "STACK_POSITION": str(position),
+                "STACK_SIZE": str(size),
             }
             output = subprocess.run([SCRIPT], cwd=repo, env=env, check=True, capture_output=True, text=True).stdout
         return dict(line.split("=", 1) for line in output.splitlines())
@@ -85,6 +94,26 @@ class PlanTest(unittest.TestCase):
             with self.subTest(base=base):
                 self.assertEqual(self.plan("types/vote.go", base=base, draft=True), NODE)
                 self.assertEqual(self.plan("types/vote.go", base=base, action="ready_for_review"), {})
+
+    def test_stack_runs_its_bottom_and_top(self):
+        node, docs = ["types/vote.go"], ["README.md"]
+        bottom = {"parent": "stack-base", "size": 3}
+        for position in (1, 2):  # 2 once the first has merged
+            with self.subTest(bottom=position):
+                self.assertEqual(self.plan(*node, position=position, **bottom), NODE)
+        middle = {"parent": "feat/below", "position": 2, "size": 3}
+        for action in ("opened", "synchronize", "ready_for_review"):
+            for draft in (False, True):
+                with self.subTest(action=action, draft=draft):
+                    self.assertEqual(self.plan(*node, action=action, draft=draft, **middle), {})
+            with self.subTest(rerun=action):
+                self.assertEqual(self.plan(*node, action=action, attempt=2, **middle), NODE)
+        top = {"parent": "feat/below", "position": 3, "size": 3}
+        self.assertEqual(self.plan(*docs, below=node, **top), NODE)
+        self.assertEqual(self.plan(*docs, below=docs, **top), FULL)
+        for attempt in (1, 2):
+            with self.subTest(ready_top=attempt):
+                self.assertEqual(self.plan(*node, action="ready_for_review", attempt=attempt, **top), NODE)
 
     def test_push_checks_the_whole_tree(self):
         self.assertEqual(

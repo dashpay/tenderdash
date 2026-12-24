@@ -2,7 +2,7 @@
 # Prints what a CI run has to do, as GitHub Actions outputs. See .github/workflows/README.md.
 #
 #   tier      full; checks for a stacked draft; empty when an earlier run of
-#             the same commit covers this event
+#             the same commit covers this event, and in the middle of a stack
 #   gate      name of the job that sums up the run. Only release lines use the one
 #             that branch protection requires: a pull request that moves to
 #             another base keeps the results it already has
@@ -20,20 +20,39 @@ if [ "$GITHUB_EVENT_NAME" != pull_request ]; then
 	exit
 fi
 
+# Re-running a run by hand always runs it in full.
+if [ "$GITHUB_RUN_ATTEMPT" != 1 ]; then ACTION=rerun; fi
+
+# GitHub reports the stack's base as the base of every pull request in a GitHub
+# stack. Only the lowest open one merges into it directly.
+above_bottom=
+if [ -n "${STACK_BASE:-}" ] && [ "$STACK_BASE" != "$PARENT" ]; then above_bottom=true; fi
+if [ -n "$above_bottom" ] && [ "$STACK_POSITION" != "$STACK_SIZE" ] && [ "$ACTION" != rerun ]; then
+	# The top contains this change, and it runs in full once it is the bottom.
+	exit
+fi
+
 tier=full
 gate='CI gate'
 if [[ ! $GITHUB_BASE_REF =~ ^(dev|master|v[0-9]+\.[0-9]+-dev)$ ]]; then
 	gate='CI gate (stacked)'
 	# A draft stacked on another pull request runs the rest once it is ready.
 	if [ "$DRAFT" = true ]; then tier=checks; fi
-elif [ "$ACTION" = ready_for_review ]; then
-	# The draft already ran everything.
+elif [ "$ACTION" = ready_for_review ] && [ -z "$above_bottom" ]; then
+	# The draft already ran everything. A stack's top may have been a middle one,
+	# or not yet part of the stack, when it last ran.
 	exit
 fi
 echo "tier=$tier"
 echo "gate=$gate"
 
-changed=$(git diff --name-only --no-renames HEAD^1 HEAD)
+base=HEAD^1
+if [ -n "$above_bottom" ]; then
+	# Cover the pull requests below as well: the middle ones did not run.
+	git fetch --quiet --depth=1 origin "refs/heads/$STACK_BASE"
+	base=FETCH_HEAD
+fi
+changed=$(git diff --name-only --no-renames "$base" HEAD)
 
 # Files that decide how CI runs; a change to them runs everything.
 ci='^(\.github/(actions/|workflows/(ci|select-runner)\.yml$)|scripts/ci-plan\.sh$)'

@@ -31,6 +31,19 @@ and nothing cheaper there finds. It belongs in the daily run if it can start
 failing without a commit, such as advisories and external links, or if it rarely
 finds anything.
 
+## Stacks
+
+In a [GitHub stack](https://docs.github.com/en/pull-requests/reference/stacked-pull-requests),
+`ci.yml` runs only for the lowest open pull request and for the top one, whose
+run covers the changes of the whole stack. Each one in between runs in full when
+the ones below it have merged. Until then it has no `CI gate` and cannot merge.
+
+To merge several at once, re-run the latest CI run of each one in between that
+is not named "Edit": a re-run always runs in full. Do the same if the top of a
+stack was removed, because the new top has not run. A re-run repeats the original
+event, so a pull request that joined the stack after its last run needs a push
+instead.
+
 ## The test cache
 
 Go stores the result of each package's tests and reuses it while the package, its
