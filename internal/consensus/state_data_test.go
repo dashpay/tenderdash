@@ -9,12 +9,14 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/dashpay/tenderdash/crypto"
 	cstypes "github.com/dashpay/tenderdash/internal/consensus/types"
 	"github.com/dashpay/tenderdash/internal/consensus/versioned/selectproposer"
 	sm "github.com/dashpay/tenderdash/internal/state"
 	"github.com/dashpay/tenderdash/internal/test/factory"
 	tmrequire "github.com/dashpay/tenderdash/internal/test/require"
 	"github.com/dashpay/tenderdash/libs/log"
+	tmrand "github.com/dashpay/tenderdash/libs/rand"
 	tmtime "github.com/dashpay/tenderdash/libs/time"
 	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	"github.com/dashpay/tenderdash/types"
@@ -154,6 +156,7 @@ func TestIsValidForPrevote(t *testing.T) {
 // round. A block sharing its header hash but not its bytes is another block and
 // must be timely on its own.
 func TestIsValidForPrevoteExemptsOnlyTheValidBlockFromTimeliness(t *testing.T) {
+	valSet, _ := factory.MockValidatorSet()
 	proposed := time.Now().Add(-time.Hour)
 	header := *factory.MakeHeader(t, &types.Header{Height: 10, CoreChainLockedHeight: 1, Time: proposed})
 	valid := &types.Block{Header: header, LastCommit: &types.Commit{}}
@@ -193,6 +196,7 @@ func TestIsValidForPrevoteExemptsOnlyTheValidBlockFromTimeliness(t *testing.T) {
 					ValidBlock:          tc.validBlock,
 					ValidBlockParts:     tc.validParts,
 					LockedRound:         -1,
+					Votes:               cstypes.NewHeightVoteSet("test-chain", 10, valSet),
 				},
 			}
 
@@ -203,6 +207,106 @@ func TestIsValidForPrevoteExemptsOnlyTheValidBlockFromTimeliness(t *testing.T) {
 				return
 			}
 			require.ErrorIs(t, err, tc.wantErr)
+		})
+	}
+}
+
+// TestIsValidForPrevoteReproposalTimeliness pins when an untimely re-proposal of a
+// block that is not this node's valid block skips the timeliness check: only when the
+// node holds +2/3 prevotes for exactly that block in the POL round, an earlier round
+// of this height. Skipping it does not release a lock on another block.
+func TestIsValidForPrevoteReproposalTimeliness(t *testing.T) {
+	const (
+		chainID = "test-chain"
+		height  = int64(10)
+		round   = int32(3)
+	)
+	ctx := context.Background()
+	valSet, privVals := factory.MockValidatorSet()
+	proposed := time.Now().Add(-time.Hour)
+	block := &types.Block{
+		Header:     *factory.MakeHeader(t, &types.Header{Height: height, CoreChainLockedHeight: 1, Time: proposed}),
+		LastCommit: &types.Commit{},
+	}
+	parts, err := block.MakePartSet(types.BlockPartSizeBytes)
+	require.NoError(t, err)
+	blockID := block.BlockID(parts)
+
+	otherParts, otherState := blockID, blockID
+	otherParts.PartSetHeader.Hash = tmrand.Bytes(crypto.HashSize)
+	otherState.StateID = tmrand.Bytes(crypto.HashSize)
+
+	for name, tc := range map[string]struct {
+		polRound  int32
+		voteRound int32
+		voted     types.BlockID
+		voters    int
+		early     bool // received before the timestamp instead of an hour after it
+		initial   bool // at the initial height, with another genesis time
+		locked    bool // on another block, in a round after the POL round
+		wantErr   error
+	}{
+		"polka for the block in the POL round":        {polRound: 1, voteRound: 1, voted: blockID, voters: len(privVals)},
+		"received too early":                          {polRound: 1, voteRound: 1, voted: blockID, voters: len(privVals), early: true},
+		"received too early without a polka":          {polRound: 1, early: true, wantErr: errPrevoteProposalNotTimely},
+		"initial height":                              {polRound: 1, voteRound: 1, voted: blockID, voters: len(privVals), initial: true},
+		"initial height without a polka":              {polRound: 1, initial: true, wantErr: errPrevoteProposalNotTimely},
+		"locked on another block since":               {polRound: 1, voteRound: 1, voted: blockID, voters: len(privVals), locked: true},
+		"no prevotes in the POL round":                {polRound: 1, wantErr: errPrevoteProposalNotTimely},
+		"prevotes short of a majority":                {polRound: 1, voteRound: 1, voted: blockID, voters: 1, wantErr: errPrevoteProposalNotTimely},
+		"polka for nil":                               {polRound: 1, voteRound: 1, voters: len(privVals), wantErr: errPrevoteProposalNotTimely},
+		"polka for another part set":                  {polRound: 1, voteRound: 1, voted: otherParts, voters: len(privVals), wantErr: errPrevoteProposalNotTimely},
+		"polka for another state ID":                  {polRound: 1, voteRound: 1, voted: otherState, voters: len(privVals), wantErr: errPrevoteProposalNotTimely},
+		"polka in a round other than the POL round":   {polRound: 1, voteRound: 2, voted: blockID, voters: len(privVals), wantErr: errPrevoteProposalNotTimely},
+		"polka in the current round as the POL round": {polRound: round, voteRound: round, voted: blockID, voters: len(privVals), wantErr: errPrevoteProposalNotTimely},
+		"no POL round despite a polka":                {polRound: -1, voteRound: 1, voted: blockID, voters: len(privVals), wantErr: errPrevoteProposalNotTimely},
+	} {
+		t.Run(name, func(t *testing.T) {
+			votes := cstypes.NewHeightVoteSet(chainID, height, valSet)
+			votes.SetRound(round)
+			for i, privVal := range privVals[:tc.voters] {
+				vote, err := factory.MakeVote(ctx, privVal, valSet, chainID, int32(i), height, tc.voteRound,
+					int(tmproto.PrevoteType), tc.voted)
+				require.NoError(t, err)
+				added, err := votes.AddVote(vote)
+				require.NoError(t, err)
+				require.True(t, added)
+			}
+			stateData := StateData{
+				state: sm.State{InitialHeight: 1, LastCoreChainLockedBlockHeight: 1},
+				RoundState: cstypes.RoundState{
+					Height:              height,
+					Round:               round,
+					ProposalBlock:       block,
+					ProposalBlockParts:  parts,
+					Proposal:            &types.Proposal{Height: height, Round: round, POLRound: tc.polRound, BlockID: blockID, Timestamp: proposed},
+					ProposalReceiveTime: time.Now(),
+					ValidRound:          -1,
+					LockedRound:         -1,
+					Votes:               votes,
+				},
+			}
+			if tc.early {
+				stateData.ProposalReceiveTime = proposed.Add(-time.Hour)
+			}
+			if tc.initial {
+				stateData.state.InitialHeight = height
+				stateData.state.LastBlockTime = proposed.Add(-time.Hour)
+			}
+			if tc.locked {
+				stateData.LockedRound = tc.polRound + 1
+				stateData.LockedBlock = &types.Block{Header: *factory.MakeHeader(t, &types.Header{Height: height}), LastCommit: &types.Commit{}}
+			}
+
+			err := stateData.isValidForPrevote()
+
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			p := prevoter{logger: log.NewNopLogger()}
+			require.Equal(t, !tc.locked, p.shouldVoteBeSent(stateData.RoundState))
 		})
 	}
 }

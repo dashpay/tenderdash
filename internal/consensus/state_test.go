@@ -2044,6 +2044,124 @@ func TestProposeNewBlockOverUntimelyValidBlock(t *testing.T) {
 	assert.EqualValues(t, -1, rs.Proposal.POLRound)
 }
 
+// TestStatePrevoteLateReproposalWithPOL tests that a validator that missed block B
+// in round 0, and so never held it as its valid block, prevotes B when it is
+// proposed again in round 1 with POL round 0, however late that proposal arrives,
+// once it holds +2/3 prevotes for B in round 0.
+func TestStatePrevoteLateReproposalWithPOL(t *testing.T) {
+	const lateHeight = 2 // the initial height checks the genesis time, not timeliness
+
+	for name, tc := range map[string]struct {
+		// prevotes for B in round 0 that arrive before and after the re-proposal
+		before, after int
+		wantPrevote   bool
+	}{
+		"polka held before the proposal":     {before: 3, wantPrevote: true},
+		"polka completed after the proposal": {before: 2, after: 1, wantPrevote: true},
+		"polka never completed":              {before: 2},
+	} {
+		t.Run(name, func(t *testing.T) {
+			config := configSetup(t)
+			consensusParams := factory.ConsensusParams()
+			if tc.wantPrevote {
+				// The polka must lead to the prevote, not round 1's propose timeout.
+				consensusParams.Timeout.ProposeDelta = time.Minute
+			}
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+
+			// Round 1's proposal is dated as received an hour after its timestamp.
+			delayProposal := func(cs *State) {
+				cs.msgMiddlewares = append(cs.msgMiddlewares, func(hd msgHandlerFunc) msgHandlerFunc {
+					return func(ctx context.Context, stateData *StateData, msg msgEnvelope) error {
+						if m, ok := msg.Msg.(*ProposalMessage); ok &&
+							m.Proposal.Height == lateHeight && m.Proposal.Round == 1 {
+							msg.ReceiveTime = m.Proposal.Timestamp.Add(time.Hour)
+						}
+						return hd(ctx, stateData, msg)
+					}
+				})
+			}
+			cs1, vss := makeState(ctx, t, makeStateArgs{config: config, consensusParams: consensusParams, stateOpts: []StateOption{delayProposal}})
+			others := vss[1:]
+			stateData := cs1.GetStateData()
+			height, round := stateData.Height, stateData.Round
+			require.EqualValues(t, lateHeight-1, height)
+
+			proposalCh := subscribe(ctx, t, cs1.eventBus, types.EventQueryCompleteProposal)
+			newRoundCh := subscribe(ctx, t, cs1.eventBus, types.EventQueryNewRound)
+			newBlockHeaderCh := subscribe(ctx, t, cs1.eventBus, types.EventQueryNewBlockHeader)
+			proTxHash, err := cs1.privValidator.GetProTxHash(ctx)
+			require.NoError(t, err)
+			voteCh := subscribeToVoter(ctx, t, cs1, proTxHash)
+
+			// Height 1: P0 proposes and everyone commits its block.
+			startTestRound(ctx, cs1, height, round)
+			ensureNewRound(t, newRoundCh, height, round)
+			ensureNewProposal(t, proposalCh, height, round)
+			rs := cs1.GetRoundState()
+			blockID := rs.BlockID()
+			ensurePrevoteMatch(t, voteCh, height, round, blockID.Hash)
+			signAddVotes(ctx, t, cs1, tmproto.PrevoteType, config.ChainID(), blockID, others...)
+			ensurePrecommitMatch(t, voteCh, height, round, blockID.Hash)
+			signAddVotes(ctx, t, cs1, tmproto.PrecommitType, config.ChainID(), blockID, others...)
+			ensureNewBlockHeader(t, newBlockHeaderCh, height, blockID.Hash)
+
+			// Height 2, round 0: P0 misses B and prevotes nil.
+			height++
+			incrementHeight(others...)
+			ensureNewRound(t, newRoundCh, height, round)
+			ensurePrevoteMatch(t, voteCh, height, round, nil)
+			_, block := decideProposal(ctx, t, cs1, vss[1], height, round)
+			parts, err := block.MakePartSet(types.BlockPartSizeBytes)
+			require.NoError(t, err)
+			blockID = block.BlockID(parts)
+			stateData = cs1.GetStateData()
+			prevotes := signVotes(ctx, t, tmproto.PrevoteType, config.ChainID(), blockID, stateData.AppHash,
+				stateData.Validators.QuorumType, stateData.Validators.QuorumHash, others...)
+			addVotes(cs1, prevotes[:tc.before]...)
+			ensurePrecommitMatch(t, voteCh, height, round, nil)
+			signAddVotes(ctx, t, cs1, tmproto.PrecommitType, config.ChainID(), types.BlockID{}, others...)
+
+			// Round 1: B is proposed again.
+			round++
+			ensureNewRound(t, newRoundCh, height, round)
+			rs = cs1.GetRoundState()
+			require.Nil(t, rs.ValidBlock, "precondition: P0 must not hold a valid block")
+			proposer, err := rs.ProposerSelector.Copy().GetProposer(height, round)
+			require.NoError(t, err)
+			proposal := types.NewProposal(height, 1, round, 0, blockID, block.Time)
+			protoProposal := proposal.ToProto()
+			signed := false
+			for _, vs := range others {
+				vsProTxHash, err := vs.GetProTxHash(ctx)
+				require.NoError(t, err)
+				if bytes.Equal(vsProTxHash, proposer.ProTxHash) {
+					_, err = vs.SignProposal(ctx, config.ChainID(), stateData.Validators.QuorumType,
+						stateData.Validators.QuorumHash, protoProposal)
+					require.NoError(t, err)
+					signed = true
+				}
+			}
+			require.True(t, signed, "precondition: P0 must not propose in round 1")
+			proposal.Signature = protoProposal.Signature
+			require.NoError(t, cs1.SetProposalAndBlock(ctx, proposal, parts, "some peer"))
+			ensureNewProposal(t, proposalCh, height, round)
+			addVotes(cs1, prevotes[tc.before:tc.before+tc.after]...)
+
+			var want types.BlockID
+			if tc.wantPrevote {
+				want = blockID
+			}
+			event, ok := ensureMessageBeforeTimeout(t, voteCh, ensureTimeout).Data().(types.EventDataVote)
+			require.True(t, ok)
+			require.Equal(t, tmproto.PrevoteType, event.Vote.Type)
+			require.Equal(t, round, event.Vote.Round)
+			require.True(t, want.Equals(event.Vote.BlockID), "want prevote for %v, got %v", want, event.Vote.BlockID)
+		})
+	}
+}
+
 // What we want:
 // P0 miss to lock B but set valid block to B after receiving delayed prevote.
 func TestSetValidBlockOnDelayedPrevote(t *testing.T) {

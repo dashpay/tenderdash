@@ -352,7 +352,7 @@ flowchart TD
     B -- no --> NIL
     B -- yes --> C{Proposal.Timestamp == block.Time?}
     C -- no --> NIL
-    C -- yes --> D{block == ValidBlock?}
+    C -- yes --> D{block == ValidBlock, or maj23 of Prevotes POLRound == block with 0 <= POLRound < r?}
     D -- yes --> F
     D -- no --> E{timely? InitialHeight: timestamp == genesis time; else receive time within window for round r, in replay only too early fails}
     E -- no --> NIL
@@ -384,7 +384,9 @@ Rules, in evaluation order:
    (`errPrevoteProposalBlockNil`, `errPrevoteProposalNil`). This is the path
    taken on `timeoutPropose`. No ABCI call is made.
 2. **P-Timestamp.** `Proposal.Timestamp ≠ ProposalBlock.Time` → nil.
-3. **P-Timely.** Skipped when the block is already `ValidBlock`. At
+3. **P-Timely.** Skipped when the block is already `ValidBlock`, or when
+   `0 ≤ POLRound < r` and the node holds a polka for exactly this block in
+   `POLRound` (`StateData.proposalHasPOL`). At
    `InitialHeight` the timestamp must equal the genesis time;
    otherwise `Proposal.CheckTimely(ProposalReceiveTime, SynchronyParams, r)`
    must be 0 (`checkTimely` in `types/validation.go`):
@@ -503,7 +505,7 @@ that checks each is given.
 | Proposal `BlockID` hash and part-set header equal the assembled block's | `AddProposalBlockPartAction.addProposalBlockPart` |
 | Parts' Merkle proofs valid; total size `≤ Block.MaxBytes` | `PartSet.AddPart`, `addProposalBlockPart` |
 | `Proposal.Timestamp == Header.Time` | `isValidForPrevote`, `EnterPrecommitAction.Execute` |
-| Timely (PBTS window; in replay, not too early), unless `ValidBlock` | `StateData.proposalIsTimely` |
+| Timely (PBTS window; in replay, not too early), unless `ValidBlock` or polka'd in `POLRound` | `StateData.proposalIsTimely`, `StateData.proposalHasPOL` |
 | Core chain lock consistent with state | `sm.ValidateBlockChainLock`, `validateBlock` |
 | `Header.ProposerProTxHash == proposer(h, r)` when `POLRound == -1` | `isValidForPrevote` |
 | `Block.ValidateBasic`; version, chain id, height, `LastBlockID`, `ConsensusHash`, `ValidatorsHash`, `LastCommit` threshold signature, proposer is a validator, `Time > LastBlockTime` (`≥ genesis` at initial height), evidence size | `validateBlock` in `internal/state/validation.go` |
