@@ -33,11 +33,10 @@ message BlockParams {
   reserved 3;
   reserved "time_iota_ms";
   // Max length of the segregated witness sidecar of one block, in bytes.
-  // 0 forbids witnesses. Draft, not implemented yet; see
-  // spec/consensus/consensus-params-commitment.md.
+  // 0 forbids witnesses.
   int64 max_witness_bytes = 4;
   // Minimum number of the latest blocks whose witness sidecars a node keeps.
-  // A node may keep more. Draft, not implemented yet.
+  // A node may keep more.
   int64 witness_retention = 5;
 }
 
@@ -106,9 +105,8 @@ message VersionParams {
     // CONSENSUS_VERSION_2 adds proposer liveness: the proposer of a round that waits for transactions
     // sends heartbeats, so validators can tell a live proposer from a silent one.
     CONSENSUS_VERSION_2 = 2;
-    // CONSENSUS_VERSION_3 keeps CONSENSUS_VERSION_2 and commits the complete HashedParamsV2 snapshot (draft;
-    // runtime support is deferred, see spec/consensus/consensus-params-commitment.md). Segregated witness
-    // activates at the same version. Proposer selection is the same as in CONSENSUS_VERSION_1.
+    // CONSENSUS_VERSION_3 keeps proposer liveness, commits the complete HashedParamsV2 snapshot,
+    // and enables segregated witnesses. Proposer selection is the same as in CONSENSUS_VERSION_1.
     CONSENSUS_VERSION_3 = 3;
   }
 }
@@ -126,9 +124,8 @@ message HashedParams {
   int64 proposer_silence_ns   = 5;
 }
 
-// HashedParamsV2 is the draft complete effective-parameter snapshot for consensus version >= 3.
-// Freeze this mapping and its encoding before activation; do not hash ABCI patches.
-// See spec/consensus/consensus-params-commitment.md for canonical bytes and domain separation.
+// HashedParamsV2 is the complete effective-parameter snapshot for consensus version >= 3.
+// The commitment hashes the snapshot after merging ABCI parameter updates.
 message HashedParamsV2 {
   option (gogoproto.stable_marshaler) = true;
 

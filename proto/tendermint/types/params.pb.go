@@ -37,9 +37,8 @@ const (
 	// CONSENSUS_VERSION_2 adds proposer liveness: the proposer of a round that waits for transactions
 	// sends heartbeats, so validators can tell a live proposer from a silent one.
 	VersionParams_CONSENSUS_VERSION_2 VersionParams_ConsensusVersion = 2
-	// CONSENSUS_VERSION_3 keeps CONSENSUS_VERSION_2 and commits the complete HashedParamsV2 snapshot (draft;
-	// runtime support is deferred, see spec/consensus/consensus-params-commitment.md). Segregated witness
-	// activates at the same version. Proposer selection is the same as in CONSENSUS_VERSION_1.
+	// CONSENSUS_VERSION_3 keeps proposer liveness, commits the complete HashedParamsV2 snapshot,
+	// and enables segregated witnesses. Proposer selection is the same as in CONSENSUS_VERSION_1.
 	VersionParams_CONSENSUS_VERSION_3 VersionParams_ConsensusVersion = 3
 )
 
@@ -169,11 +168,10 @@ type BlockParams struct {
 	// Note: must be greater or equal to -1
 	MaxGas int64 `protobuf:"varint,2,opt,name=max_gas,json=maxGas,proto3" json:"max_gas,omitempty"`
 	// Max length of the segregated witness sidecar of one block, in bytes.
-	// 0 forbids witnesses. Draft, not implemented yet; see
-	// spec/consensus/consensus-params-commitment.md.
+	// 0 forbids witnesses.
 	MaxWitnessBytes int64 `protobuf:"varint,4,opt,name=max_witness_bytes,json=maxWitnessBytes,proto3" json:"max_witness_bytes,omitempty"`
 	// Minimum number of the latest blocks whose witness sidecars a node keeps.
-	// A node may keep more. Draft, not implemented yet.
+	// A node may keep more.
 	WitnessRetention int64 `protobuf:"varint,5,opt,name=witness_retention,json=witnessRetention,proto3" json:"witness_retention,omitempty"`
 }
 
@@ -521,9 +519,8 @@ func (m *HashedParams) GetProposerSilenceNs() int64 {
 	return 0
 }
 
-// HashedParamsV2 is the draft complete effective-parameter snapshot for consensus version >= 3.
-// Freeze this mapping and its encoding before activation; do not hash ABCI patches.
-// See spec/consensus/consensus-params-commitment.md for canonical bytes and domain separation.
+// HashedParamsV2 is the complete effective-parameter snapshot for consensus version >= 3.
+// The commitment hashes the snapshot after merging ABCI parameter updates.
 type HashedParamsV2 struct {
 	ConsensusVersion              int32    `protobuf:"varint,1,opt,name=consensus_version,json=consensusVersion,proto3" json:"consensus_version,omitempty"`
 	BlockMaxBytes                 int64    `protobuf:"varint,2,opt,name=block_max_bytes,json=blockMaxBytes,proto3" json:"block_max_bytes,omitempty"`

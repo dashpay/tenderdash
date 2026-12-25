@@ -3,6 +3,7 @@ package types
 
 import (
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -19,6 +20,7 @@ import (
 	"github.com/dashpay/tenderdash/crypto"
 	"github.com/dashpay/tenderdash/crypto/bls12381"
 	tmtime "github.com/dashpay/tenderdash/libs/time"
+	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 )
 
 func TestGenesisBad(t *testing.T) {
@@ -845,14 +847,17 @@ func TestGenesisDocDashmateConsensusParams(t *testing.T) {
 	wantTestnet.Timeout = TimeoutParams{Propose: 30 * time.Second, ProposeDelta: time.Second, Vote: 2 * time.Second, VoteDelta: 500 * time.Millisecond}
 
 	for _, tc := range []struct {
-		chainID    string
-		quorumType btcjson.LLMQType
-		params     string
-		want       ConsensusParams
+		chainID        string
+		quorumType     btcjson.LLMQType
+		params         string
+		want           ConsensusParams
+		activationHash string
 	}{
-		{"evo1", btcjson.LLMQType_100_67, base + `, "version": {"app_version": "1"}`, wantBase},
-		{"dash-testnet-51", btcjson.LLMQType_25_67, testnet, wantTestnet},
-		{"dashmate_local_1", btcjson.LLMQType_TEST_PLATFORM, base, wantBase},
+		{"evo1", btcjson.LLMQType_100_67, base + `, "version": {"app_version": "1"}`, wantBase,
+			"b70bc006b06c08313954c2d19cc8e748b86d6e70cdae419ccdbec2f9cfd29e37"},
+		{"dash-testnet-51", btcjson.LLMQType_25_67, testnet, wantTestnet,
+			"5ed2b564420605f0159f08f75679e210366a13c2767048881de78bc58bf17930"},
+		{"dashmate_local_1", btcjson.LLMQType_TEST_PLATFORM, base, wantBase, ""},
 	} {
 		t.Run(tc.chainID, func(t *testing.T) {
 			genDoc, err := GenesisDocFromJSON(fmt.Appendf(nil,
@@ -863,6 +868,43 @@ func TestGenesisDocDashmateConsensusParams(t *testing.T) {
 			// are the same on every network.
 			assert.Equal(t, "B4D0A9E84951CADD77E296448003737176B25948ADF668AC6EC06926C81FAC86",
 				genDoc.ConsensusParams.HashConsensusParams().String())
+
+			if tc.activationHash == "" {
+				return
+			}
+			t.Run("DrivePV16Activation", func(t *testing.T) {
+				// Platform v15 raises the consensus version above the genesis value.
+				current := *genDoc.ConsensusParams
+				current.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_2)
+
+				// Drive's PV16 activation snapshot uses the network's Dashmate timings.
+				activation := ConsensusParams{
+					Block: BlockParams{
+						MaxBytes: 1_048_576, MaxGas: 57_631_392_000,
+						MaxWitnessBytes: 1_048_576, WitnessRetention: 100_000,
+					},
+					Evidence:  EvidenceParams{MaxAgeNumBlocks: 100_000, MaxAgeDuration: 48 * time.Hour, MaxBytes: 0},
+					Validator: ValidatorParams{PubKeyTypes: []string{"bls12381"}, VotingPowerThreshold: new(uint64)},
+					Version:   VersionParams{ConsensusVersion: int32(tmproto.VersionParams_CONSENSUS_VERSION_3)},
+					Synchrony: tc.want.Synchrony,
+					Timeout:   tc.want.Timeout,
+					ABCI:      ABCIParams{RecheckTx: true},
+				}
+				activation.Timeout.ProposerHeartbeat = time.Second
+				activation.Timeout.ProposerSilence = 5 * time.Second
+				update := activation.ToProto()
+
+				require.NoError(t, current.ValidateActivation(&update))
+				next := current.UpdateConsensusParams(&update)
+				require.NoError(t, next.ValidateConsensusParams())
+				require.NoError(t, current.ValidateUpdate(next))
+				hash := hex.EncodeToString(next.HashConsensusParams())
+				require.Equal(t, tc.activationHash, hash)
+				t.Logf("FullHash: %s", hash)
+
+				update.Abci = nil
+				require.ErrorContains(t, current.ValidateActivation(&update), "missing: abci")
+			})
 		})
 	}
 }
