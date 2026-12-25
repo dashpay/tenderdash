@@ -25,6 +25,8 @@ implementation in `internal/consensus`.
   a given height and round.
 - [Signing](./signing.md) — sign bytes, request IDs and double-signing rules
   for proposals and votes.
+- [Full Consensus Parameter Commitment](./consensus-params-commitment.md)
+  (draft) — proposed authentication of every consensus parameter.
 - [Write Ahead Log](./wal.md) — the log the consensus state machine uses to
   recover from crashes.
 - [Evidence](./evidence.md) — detection and handling of misbehaviour.
