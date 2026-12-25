@@ -986,7 +986,7 @@
     },
     {
       "name": "unknown consensus version",
-      "encoding": "0804",
+      "encoding": "0805",
       "reason": "consensus_version not defined"
     },
     {
