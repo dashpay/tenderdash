@@ -38,7 +38,7 @@ terraform.tfstate.backup
 terraform.tfstate.d
 profile\.out
 
-third_party/bls-signatures/build
+third_party/dash-pkc
 test/app/grpc_client
 test/e2e/build
 test/e2e/networks/*/

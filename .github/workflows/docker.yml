@@ -61,6 +61,8 @@ jobs:
         with:
           ref: ${{ steps.source.outputs.source_sha }}
           fetch-depth: 0
+          # The image builds the BLS library from the base-sdk submodule.
+          submodules: true
 
       - name: Set up QEMU
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0

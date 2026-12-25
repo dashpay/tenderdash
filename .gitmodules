@@ -1,3 +1,3 @@
-[submodule "third_party/bls-signatures/src"]
-	path = third_party/bls-signatures/src
-	url = https://github.com/dashpay/bls-signatures
+[submodule "third_party/base-sdk"]
+	path = third_party/base-sdk
+	url = https://github.com/dashpay/base-sdk

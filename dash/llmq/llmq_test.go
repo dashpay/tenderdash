@@ -6,7 +6,7 @@ import (
 	"math/rand"
 	"testing"
 
-	bls "github.com/dashpay/bls-signatures/go-bindings"
+	bls "github.com/dashpay/base-sdk/pkgs/pkc/ffi/go/pkgs/bls12"
 	"github.com/stretchr/testify/require"
 
 	"github.com/dashpay/tenderdash/crypto"
@@ -70,33 +70,33 @@ func TestLLMQFailed(t *testing.T) {
 	llmqData := llmqTestDataGetter(4, 4, signHash)()
 	testCases := []struct {
 		i, j    int
-		wantErr string
+		wantErr error
 	}{
 		{
 			i: 0, j: 0,
-			wantErr: "At least 2 shares required",
+			wantErr: bls.ErrInsufficientShares,
 		},
 		{
 			i: 0, j: 2,
-			wantErr: "At least 2 shares required",
+			wantErr: bls.ErrCountMismatch,
 		},
 		{
 			i: 2, j: 0,
-			wantErr: "Numbers of shares and ids must be equal",
+			wantErr: bls.ErrCountMismatch,
 		},
 		{
 			i: 2, j: 4,
-			wantErr: "Numbers of shares and ids must be equal",
+			wantErr: bls.ErrCountMismatch,
 		},
 		{
 			i: 4, j: 2,
-			wantErr: "Numbers of shares and ids must be equal",
+			wantErr: bls.ErrCountMismatch,
 		},
 	}
 	for i, tc := range testCases {
 		t.Run(fmt.Sprintf("test-cadse #%d", i), func(t *testing.T) {
 			_, err := bls.ThresholdSignatureRecover(llmqData.sigShares[0:tc.i], llmqData.ids[0:tc.j])
-			require.Contains(t, err.Error(), tc.wantErr)
+			require.ErrorIs(t, err, tc.wantErr)
 		})
 	}
 }
@@ -106,7 +106,7 @@ func TestLLMQ(t *testing.T) {
 	signID := mustHashFromString("0000000000000000000000000000000000000000000000000000000000000001")
 	msgHash := mustHashFromString("0000000000000000000000000000000000000000000000000000000000000002")
 	signHash := mustHashFromString("b6d8ee31bbd375dfd55d5fb4b02cfccc68709e64f4c5ffcd3895ceb46540311d")
-	require.Equal(t, signHash, bls.BuildSignHash(100, quorumHash, signID, msgHash))
+	require.Equal(t, signHash, BuildSignHash(100, quorumHash, signID, msgHash))
 	testCases := []struct {
 		llmqDataGetter    func() llmqTestCaseData
 		recoveryTestCases []recoveryTestCase

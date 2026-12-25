@@ -2,18 +2,30 @@ package llmq
 
 import (
 	cryptorand "crypto/rand"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"io"
 	"math/rand"
 	"sort"
 
-	bls "github.com/dashpay/bls-signatures/go-bindings"
+	bls "github.com/dashpay/base-sdk/pkgs/pkc/ffi/go/pkgs/bls12"
 	"github.com/dashpay/dashd-go/btcjson"
 
 	"github.com/dashpay/tenderdash/crypto"
 	"github.com/dashpay/tenderdash/crypto/bls12381"
 )
+
+// BuildSignHash returns the LLMQ sign hash, the double SHA-256 of the quorum
+// type, the quorum hash, the request id and the message hash, in that order.
+func BuildSignHash(llmqType uint8, quorumHash, requestID, msgHash bls.Hash) bls.Hash {
+	hasher := sha256.New()
+	hasher.Write([]byte{llmqType})
+	hasher.Write(quorumHash[:])
+	hasher.Write(requestID[:])
+	hasher.Write(msgHash[:])
+	return sha256.Sum256(hasher.Sum(nil))
+}
 
 var (
 	errThresholdInvalid      = errors.New("threshold must be greater than 0")

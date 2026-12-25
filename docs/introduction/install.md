@@ -23,20 +23,20 @@ Install official go into the standard location with standard PATH updates:
   source ~/.config/envman/PATH.env
   ```
 
-Install git, cmake, and build-essential (apt) or build-base (apk) and other libs.
+Install git, build-essential, LLVM and pkg-config.
 
 For Debian-based (eg. Ubuntu):
   
   ```bash
   sudo apt update
-  sudo apt install -y git build-essential cmake libgmp-dev
+  sudo apt install -y git build-essential llvm pkg-config python3
   ```
 
-For Alpine Linux:
-
-  ```bash
-  apk add --no-cache git build-base cmake gmp-dev gmp-static
-  ```
+The BLS library, dash-pkc from the [Dash Base SDK](https://github.com/dashpay/base-sdk),
+is built from Rust with Bazel. Install [rustup](https://rustup.rs) and
+[Bazelisk](https://github.com/bazelbuild/bazelisk) (as `bazel` or `bazelisk`);
+the build installs the Rust toolchain the SDK pins. Bazel does not run on
+Alpine Linux; see `DOCKER/Dockerfile` for building there.
 
 Get the source code:
 
@@ -77,7 +77,7 @@ tenderdash version
 To cross-compile for ARM platform, you need to install required compilers. On Ubuntu 20.04+:
 
 ```bash
-sudo apt-get install gcc-10-arm-linux-gnueabi g++-10-arm-linux-gnueabi
+sudo apt-get install gcc-arm-linux-gnueabihf g++-arm-linux-gnueabihf
 ```
 
 To start the build process, execute:

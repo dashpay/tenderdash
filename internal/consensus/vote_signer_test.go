@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
 
-	bls "github.com/dashpay/bls-signatures/go-bindings"
+	bls "github.com/dashpay/base-sdk/pkgs/pkc/ffi/go/pkgs/bls12"
 
 	cstypes "github.com/dashpay/tenderdash/internal/consensus/types"
 	sm "github.com/dashpay/tenderdash/internal/state"

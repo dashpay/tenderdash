@@ -7,7 +7,7 @@ import (
 	"testing"
 
 	"github.com/cosmos/gogoproto/proto"
-	bls "github.com/dashpay/bls-signatures/go-bindings"
+	bls "github.com/dashpay/base-sdk/pkgs/pkc/ffi/go/pkgs/bls12"
 	"github.com/dashpay/dashd-go/btcjson"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"

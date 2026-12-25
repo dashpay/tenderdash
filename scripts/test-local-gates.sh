@@ -16,15 +16,14 @@ cat >bin/go <<'EOF'
 #!/bin/sh
 set -eu
 test "$CGO_ENABLED" = 1
-case "$CGO_CXXFLAGS" in *bls-signatures/src/include*) ;; *) exit 1 ;; esac
-case "$CGO_LDFLAGS" in *-ldashbls*) ;; *) exit 1 ;; esac
+case "$PKG_CONFIG_PATH" in */third_party/dash-pkc/lib/pkgconfig*) ;; *) exit 1 ;; esac
 printf '%s\n' "$*" >> "$GATE_LOG"
 EOF
 chmod +x bin/go
 PATH="$fixture/bin:$PATH"
 GATE_LOG="$fixture/gates.log"
 export PATH GATE_LOG
-unset LINT_BASE CGO_ENABLED CGO_CXXFLAGS CGO_LDFLAGS
+unset LINT_BASE CGO_ENABLED PKG_CONFIG_PATH DASHPKC_PREFIX
 
 expect_lint_base() {
 	: > "$GATE_LOG"

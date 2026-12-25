@@ -3,7 +3,7 @@ name: Prepare runner
 description: >-
   Installs what a Go job needs that a GitHub-hosted image already ships. The
   self-hosted dash-x64-build VMs carry little beyond the runner, so there it
-  adds a C and C++ toolchain, CMake and GMP for cgo and the BLS library. With `libpcap: true` it adds the libpcap headers
+  adds a C toolchain for cgo, and LLVM and pkg-config for the BLS library. With `libpcap: true` it adds the libpcap headers
   that cmd/abcidump needs, on any runner.
 inputs:
   libpcap:
@@ -21,7 +21,7 @@ runs:
         set -euo pipefail
         packages=()
         if [ "$SELF_HOSTED" = true ]; then
-          packages+=(build-essential cmake libgmp-dev)
+          packages+=(build-essential curl llvm pkg-config)
         fi
         if [ "$LIBPCAP" = true ]; then
           packages+=(libpcap-dev)
