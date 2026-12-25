@@ -150,11 +150,12 @@ For a new version, create the release tag explicitly at that reviewed merge SHA
 that tag using the authorized release workflow. If the tag already exists,
 compare its peeled commit to the reviewed SHA and reuse it only on an exact
 match; a mismatch stops the release. Never force-update or delete a release tag.
-Create a draft GitHub release with `gh release create TAG --verify-tag --draft
+Create a draft GitHub release with `gh release create TAG --target dev --verify-tag --draft
 --notes-file NOTES` (add `--prerelease` for `-dev.N`). Existing drafts must match
 the same tag/SHA; inspect and reuse rather than deleting/recreating them. Look
-drafts up by tag name: a draft's URL shows `untagged-…`, and its
-`targetCommitish` (the default branch) is irrelevant once the tag exists.
+drafts up by tag name. A draft's URL shows `untagged-…`. Check that its
+`targetCommitish` is `dev` for GitHub's release update permission check.
+The existing tag pins the reviewed commit independently.
 
 When signed binaries are required, run from a checkout with that exact tag:
 
@@ -169,16 +170,29 @@ uploading to the matching draft. Compare existing assets rather than overwriting
 them with `--clobber`. When no binaries are built, state which artifacts are
 omitted in the release notes.
 
-Publishing the draft triggers `.github/workflows/docker.yml` (tag and alias rules
-in [RELEASES.md](../../../RELEASES.md#validation-and-artifacts)). Check that the
-Platform rollout and release request authorize this publication. Before
-publishing, record the digests of the stable aliases (`latest`, `X`, `X.Y`) and
-the current stable version tag, e.g. with
-`docker buildx imagetools inspect dashpay/tenderdash:TAG --format '{{.Manifest.Digest}}'`,
-so you can compare them afterwards. After
-publication, verify the remote tag SHA, release assets, image tags, labels,
-digests and binary version, and that no stable alias moved unexpectedly. If asynchronous publishing fails, report the partial state and resume
-only the missing step; do not move tags or repeat a completed release blindly.
+Check that the release request and Platform rollout authorize publication.
+Verify the [environment protections](../../../RELEASES.md#docker-and-github-publication)
+and draft contents before dispatch. Record the current digests of the stable
+version and aliases (`latest`, `X`, `X.Y`) for comparison after publication.
+Before replacing a run, have the release owner reject its pending deployment
+or cancel the abandoned run waiting for approval to unblock the publish queue.
+Leave the release in draft and dispatch from `dev` with the exact tag.
+
+```sh
+gh workflow run docker.yml --ref dev -f tag=TAG
+```
+
+Check the build summary's commit, tag and GHCR digest. Have the designated
+reviewer approve the `release` deployment. The publisher verifies the matching
+draft and image, copies the digest to Docker Hub, checks the destination and
+eligible aliases, then publishes that draft. Verify the remote tag SHA, release
+assets, image tags, labels, digests and binary version. Report any partial state
+before retrying. Rerun only the failed publish job if the draft and build still
+match. If GitHub rejects the update, leave the draft unpublished and report
+the draft ID and verified digest to the release owner. Never publish by hand
+or substitute a personal token. Older tags, including those from `master`,
+can still trigger a second Docker build that overwrites the approved image.
+Never repeat a completed publication or move a release tag.
 
 Forward-port stable fixes and release metadata to dev with a reviewed merge or
 focused equivalent changes, preserving next-version metadata and resolving

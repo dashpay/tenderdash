@@ -1,192 +1,141 @@
----
 name: Docker
-# Build & Push rebuilds the Tenderdash docker image every time a release is
-# published and pushes the image to https://hub.docker.com/r/dashpay/tenderdash
+
 on:
+  pull_request:
+    paths:
+      - '.github/workflows/docker.yml'
+      - 'scripts/docker-metadata.py'
+      - 'DOCKER/**'
   workflow_dispatch:
     inputs:
       tag:
         type: string
-        description: "Existing release tag to build (empty uses the selected branch/tag)"
+        description: "Existing tag of the draft release (leave empty for the dev image only)"
         required: false
 
-      platforms:
-        type: choice
-        description: "Image architecture to build"
-        default: "linux/amd64,linux/arm64"
-        options:
-          - "linux/amd64,linux/arm64"
-          - "linux/amd64"
-          - "linux/arm64"
-  release:
-    types:
-      - published
-
-# Docker Hub auth uses an OIDC connection, so no Docker credential is stored.
-# Docker issues a short-lived token to a job that runs in the `release`
-# environment of this repository and asks for `id-token: write`. The connection
-# ID is a variable of that environment and is not a secret. GITHUB_TOKEN only
-# needs to read the repo.
-permissions:
-  contents: read
+permissions: {}
 
 jobs:
-  build:
+  smoke:
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-26.04
-    environment: release
     permissions:
       contents: read
-      id-token: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
+        with:
+          context: .
+          file: ./DOCKER/Dockerfile
+          platforms: linux/amd64
+          push: false
+          build-args: |
+            TENDERMINT_BUILD_OPTIONS=tenderdash,dev
+            VERSION=unreleased-pr-${{ github.sha }}
+
+  build:
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'dashpay/tenderdash' && github.ref == 'refs/heads/dev'
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      packages: write
     outputs:
       source_sha: ${{ steps.source.outputs.source_sha }}
-      digest: ${{ steps.docker_build.outputs.digest }}
-    env:
-      PLATFORMS: ${{ github.event_name == 'release' && 'linux/amd64,linux/arm64' || github.event.inputs.platforms }}
+      digest: ${{ steps.image.outputs.digest }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           fetch-depth: 0
-
+          persist-credentials: false
       - name: Validate Docker publication contract
         run: python3 -B -m unittest discover -s scripts/tests -p test_docker_metadata.py
-
-      - name: Resolve exact build source and version
+      - name: Resolve exact source and version
         id: source
-        env:
-          LATEST_RELEASE_TAG: pending
-        run: python3 scripts/docker-metadata.py
-
-      - name: Checkout resolved source
+        run: python3 scripts/docker-metadata.py plan
+      - name: Checkout build context separately from workflow tooling
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           ref: ${{ steps.source.outputs.source_sha }}
-          fetch-depth: 0
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
+          path: build-source
+          persist-credentials: false
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4.4.0
         with:
-          platforms: all
-
-      - name: Set up Docker Build
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
-
-      - name: Login to DockerHub
-        if: ${{ github.event_name != 'pull_request' }}
-        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+          platforms: arm64
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
-          username: dashpay
-        env:
-          DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
-          # The token is issued here and the image is pushed at the end of the
-          # build, which has taken up to an hour. The default lifetime is one
-          # hour, so ask for two.
-          DOCKERHUB_OIDC_EXPIREIN: 7200
-
-      - name: Set Docker tags and labels
-        id: docker_meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302  # v6.2.0
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Build and push both platforms to GHCR
+        id: image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
         with:
-          images: dashpay/tenderdash
-          tags: ${{ steps.source.outputs.tags }}
+          context: ./build-source
+          file: ./build-source/DOCKER/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ghcr.io/dashpay/tenderdash:run-${{ github.run_id }}-${{ github.run_attempt }}
           labels: |
-            org.opencontainers.image.version=${{ steps.source.outputs.version }}
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ steps.source.outputs.source_sha }}
-          flavor: latest=false
-
-      # We build some dependencies and libraries separately. Layers are cached
-      # on Docker Hub, as Github caches are not available for other branches.
-      - name: Build and cache image with dependencies
-        id: docker_bls
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
-        with:
-          context: .
-          file: ./DOCKER/Dockerfile
-          platforms: ${{ env.PLATFORMS }}
-          target: base
-          push: false
-          cache-from: |
-            type=registry,ref=dashpay/tenderdash:buildcache-deps
-          cache-to: |
-            type=registry,ref=dashpay/tenderdash:buildcache-deps,mode=max
+            org.opencontainers.image.version=${{ steps.source.outputs.version }}
+            org.dashpay.tenderdash.build-options=${{ steps.source.outputs.build_options }}
+          cache-from: type=gha,scope=docker-stage
+          cache-to: type=gha,scope=docker-stage,mode=max
           build-args: |
             TENDERMINT_BUILD_OPTIONS=${{ steps.source.outputs.build_options }}
             VERSION=${{ steps.source.outputs.version }}
+      - name: Verify the image and record it for review
+        env:
+          DIGEST: ${{ steps.image.outputs.digest }}
+        run: python3 scripts/docker-metadata.py verify
 
-      - name: Publish to Docker Hub
-        id: docker_build
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7.4.0
-        with:
-          context: .
-          file: ./DOCKER/Dockerfile
-          platforms: ${{ env.PLATFORMS }}
-          push: ${{ github.event_name != 'pull_request' }}
-          tags: ${{ steps.docker_meta.outputs.tags }}
-          labels: ${{ steps.docker_meta.outputs.labels }}
-          cache-from: |
-            type=gha
-            type=registry,ref=dashpay/tenderdash:buildcache-deps
-          cache-to: type=gha,mode=max
-          build-args: |
-            TENDERMINT_BUILD_OPTIONS=${{ steps.source.outputs.build_options }}
-            VERSION=${{ steps.source.outputs.version }}
-      - name: Show Docker image digest
-        run: echo ${{ steps.docker_build.outputs.digest }}
-
-  # Serialize alias checks/writes without replacing pending release promotions.
-  promote-aliases:
-    if: github.event_name == 'release'
+  publish:
     needs: build
+    if: >-
+      github.event_name == 'workflow_dispatch' &&
+      github.repository == 'dashpay/tenderdash' && github.ref == 'refs/heads/dev'
     runs-on: ubuntu-26.04
     environment: release
     permissions:
-      contents: read
+      contents: write
+      packages: read
       id-token: write
+    # Keep every approved publisher, including the final GitHub release update.
     concurrency:
       group: docker-stable-aliases
       cancel-in-progress: false
       queue: max
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+      - name: Checkout trusted workflow tooling
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          ref: ${{ needs.build.outputs.source_sha }}
+          ref: ${{ github.sha }}
           fetch-depth: 0
+          persist-credentials: false
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+        with:
+          driver: docker
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Login to Docker Hub with OIDC
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
         with:
           username: dashpay
         env:
           DOCKERHUB_OIDC_CONNECTIONID: ${{ vars.DOCKERHUB_OIDC_CONNECTIONID }}
-
-      - name: Read current latest release after building
-        if: github.event_name == 'release'
-        id: latest
-        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3  # v9.0.0
-        with:
-          result-encoding: string
-          script: |
-            try {
-              const {data} = await github.rest.repos.getLatestRelease(context.repo);
-              return data.tag_name;
-            } catch (error) {
-              if (error.status === 404) return '';
-              throw error;
-            }
-
-      - name: Resolve stable aliases
-        if: github.event_name == 'release'
-        id: aliases
+      - name: Promote and verify the image, then publish the matching draft
         env:
-          LATEST_RELEASE_TAG: ${{ steps.latest.outputs.result }}
-        run: python3 scripts/docker-metadata.py
-
-      - name: Promote current stable aliases
-        if: github.event_name == 'release' && steps.aliases.outputs.aliases != ''
-        env:
-          ALIASES: ${{ steps.aliases.outputs.aliases }}
-          SOURCE_IMAGE: dashpay/tenderdash@${{ needs.build.outputs.digest }}
-        run: |
-          set --
-          while IFS= read -r alias; do
-            set -- "$@" --tag "dashpay/tenderdash:$alias"
-          done <<< "$ALIASES"
-          docker buildx imagetools create "$@" "$SOURCE_IMAGE"
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SOURCE_SHA: ${{ needs.build.outputs.source_sha }}
+          DIGEST: ${{ needs.build.outputs.digest }}
+        run: python3 scripts/docker-metadata.py publish
