@@ -6,8 +6,8 @@ signatures, and validator rotation. It is developed and supported as part of
 Dash Platform, rather than as an independent general-purpose consensus product.
 
 [![version](https://img.shields.io/github/tag/dashpay/tenderdash.svg)](https://github.com/dashpay/tenderdash/releases/latest)
-[![Tests](https://github.com/dashpay/tenderdash/actions/workflows/tests.yml/badge.svg)](https://github.com/dashpay/tenderdash/actions/workflows/tests.yml)
-[![Golang Linter](https://github.com/dashpay/tenderdash/actions/workflows/lint.yml/badge.svg)](https://github.com/dashpay/tenderdash/actions/workflows/lint.yml)
+[![CI](https://github.com/dashpay/tenderdash/actions/workflows/ci.yml/badge.svg?branch=dev)](https://github.com/dashpay/tenderdash/actions/workflows/ci.yml?query=branch%3Adev)
+[![Daily](https://github.com/dashpay/tenderdash/actions/workflows/daily.yml/badge.svg)](https://github.com/dashpay/tenderdash/actions/workflows/daily.yml)
 
 ## Dash Platform integration and support
 

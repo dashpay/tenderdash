@@ -88,10 +88,11 @@ go test -race -count=1 -run 'TestName' ./internal/p2p/
   another checkout that already built the same BLS revision.
 - macOS: append `-L$(brew --prefix gmp)/lib` to `CGO_LDFLAGS` and
   `-I$(brew --prefix gmp)/include` to `CGO_CXXFLAGS`, as the Makefile does.
-- CI (`.github/workflows/tests.yml`) builds BLS into the job's temp directory,
-  exports the cgo flags for it (`.github/actions/bls`) and runs
-  `go test -race -timeout=5m` over package groups (`make test-group-N
-  NUM_SPLIT=6`).
+- CI (`.github/workflows/ci.yml`) builds BLS into the job's temp directory,
+  exports the cgo flags for it (`.github/actions/go-env`) and runs
+  `make test_ci`. Go reuses cached results of packages that did not change.
+  `.github/workflows/README.md` explains what runs on pull requests, on pushes
+  and daily.
 - `cmd/abcidump` needs `libpcap-dev`.
 - `-count=1` bypasses the Go test cache when re-running unchanged tests.
 

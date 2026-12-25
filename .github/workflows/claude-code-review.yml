@@ -20,12 +20,12 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Gate: wait for the "Test" workflow (tests.yml) on the PR head commit and
+  # Gate: wait for the "CI" workflow (ci.yml) on the PR head commit and
   # only let the review run when it concluded successfully. Red/cancelled
   # tests skip the review (no extra failing check); a timeout fails the gate.
   wait-for-tests:
     # A labelled draft that skipped tests gets another chance when marked
-    # ready or retargeted. The Test workflow decides whether to run its matrix.
+    # ready or retargeted. The CI workflow decides what to run.
     if: >
       (github.event.action == 'labeled' && github.event.label.name == 'claudius-review') ||
       (github.event.action != 'labeled' &&
@@ -49,7 +49,7 @@ jobs:
     outputs:
       green: ${{ steps.wait.outputs.green }}
     steps:
-      - name: Wait for tests.yml to finish on PR head
+      - name: Wait for ci.yml to finish on PR head
         id: wait
         env:
           GH_TOKEN: ${{ github.token }}
@@ -81,14 +81,14 @@ jobs:
 
 
           def matches(run):
-              # tests.yml sets a stable run name even for forks, where pull_requests
+              # ci.yml sets a stable run name even for forks, where pull_requests
               # can be empty. For older runs require an explicit PR and base match.
               refs = run["pull_requests"]
               if refs and not any(p["number"] == pr and p["base"]["ref"] == base for p in refs):
                   return False
               name = run["display_title"]
               # Match the triggering PR event, even when the head SHA was tested
-              # earlier. Adding a label may reuse an existing matrix.
+              # earlier. Adding a label may reuse an existing run.
               if event:
                   return name == f"{title} {event}"
               if protected and name.startswith(f"{title} ready_for_review "):
@@ -101,10 +101,10 @@ jobs:
           def latest_result():
               filters = ["event=pull_request", f"head_sha={sha}", f"branch={env['HEAD_REF']}", "per_page=100"]
               args = [arg for field in filters for arg in ("-f", field)]
-              pages = api("workflows/tests.yml/runs", "--paginate", "--slurp", *args)
+              pages = api("workflows/ci.yml/runs", "--paginate", "--slurp", *args)
               runs = [r for page in pages for r in page["workflow_runs"] if matches(r)]
               for run in sorted(runs, key=lambda r: r["run_number"], reverse=True):
-                  # Wait even before matrix expansion. Never use an older green run
+                  # Never use an older green run
                   # while a newer one is pending, failed or cancelled.
                   if run["status"] != "completed":
                       return "pending"
@@ -113,15 +113,12 @@ jobs:
                       continue
                   if result != "success":
                       return result
-                  # A successful draft-base job alone can turn a skipped run green.
-                  # Check this attempt only, including single-job reruns.
+                  # A run that only checked a stacked draft is green without its
+                  # gate. Check this attempt only, including single-job reruns.
                   path = f"runs/{run['id']}/attempts/{run['run_attempt']}/jobs"
                   jobs = api(path)["jobs"]
-                  matrix = [job["conclusion"] for job in jobs if re.fullmatch(r"tests \([0-9]+\)", job["name"])]
-                  if matrix and all(status == "success" for status in matrix):
+                  if any(job["name"] in ("CI gate", "CI gate (stacked)") and job["conclusion"] == "success" for job in jobs):
                       return "success"
-                  if not any(job["name"] == "tests" and job["conclusion"] == "skipped" for job in jobs):
-                      return "unverified matrix"
               return "tests skipped" if runs else "missing"
 
 
@@ -136,22 +133,22 @@ jobs:
                   result = latest_result()
                   seen = seen or result != "missing"
               except (subprocess.CalledProcessError, json.JSONDecodeError):
-                  print("::warning::Could not query tests.yml, retrying")
+                  print("::warning::Could not query ci.yml, retrying")
                   result = "API error"
               if result not in ("pending", "missing", "API error"):
-                  print(f"tests.yml for {sha} returned {result}")
+                  print(f"ci.yml for {sha} returned {result}")
                   with open(env["GITHUB_OUTPUT"], "a") as out:
                       print("green=true" if result == "success" else "green=false", file=out)
                   if result != "success":
                       with open(env["GITHUB_STEP_SUMMARY"], "a") as summary:
                           print(
-                              f"⚠️ Claudius review skipped for {sha} because tests.yml returned {result}.",
+                              f"⚠️ Claudius review skipped for {sha} because ci.yml returned {result}.",
                               file=summary,
                           )
                   break
               elapsed = time.monotonic() - start
               if elapsed >= 110 * 60 or (not seen and elapsed >= 15 * 60):
-                  raise SystemExit(f"Timed out waiting for tests.yml on {sha} ({result})")
+                  raise SystemExit(f"Timed out waiting for ci.yml on {sha} ({result})")
               time.sleep(30)
 
   review:

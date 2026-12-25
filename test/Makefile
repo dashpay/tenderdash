@@ -86,3 +86,14 @@ test_deadlock:
 	@echo "--> Running go test --deadlock"
 	$(GO) test -p 1 -v  $(PACKAGES) -tags deadlock
 .PHONY: test_race
+
+# Runs the suite the way CI does. internal/consensus runs alone, after the rest:
+# it takes the longest and has the most timing-sensitive tests.
+# Force cached tests to run again with TEST_FLAGS=-count=1.
+CONSENSUS_PACKAGE := github.com/dashpay/tenderdash/internal/consensus
+test_ci:
+	@status=0; \
+	$(GO) test -race -timeout=5m $(TEST_FLAGS) $(filter-out $(CONSENSUS_PACKAGE),$(PACKAGES)) || status=1; \
+	$(GO) test -race -timeout=5m $(TEST_FLAGS) $(CONSENSUS_PACKAGE) || status=1; \
+	exit $$status
+.PHONY: test_ci

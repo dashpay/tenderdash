@@ -1,0 +1,92 @@
+---
+name: Go environment
+description: >-
+  Install Go, a C++ toolchain, the BLS library and libpcap, and restore the Go
+  module, build, test-result and lint caches. Works on GitHub-hosted runners and
+  on the self-hosted dash-x64-build pool. Expects the repository to be checked
+  out. Only pushes save these caches, in the calling job; pull requests restore
+  them from their base branch.
+inputs:
+  cache:
+    description: "Go cache to restore: race for race-detector builds, plain for all others"
+    required: true
+  go-version:
+    description: "Go toolchain version"
+    default: "1.27.5"
+outputs:
+  cache-key:
+    description: "Key to save the Go cache under"
+    value: ${{ steps.keys.outputs.go }}-${{ github.run_id }}
+runs:
+  using: composite
+  steps:
+    - name: Install missing packages
+      # The pool's machines carry little beyond the runner.
+      run: |
+        missing=()
+        for package in build-essential cmake libgmp-dev libpcap-dev; do
+          dpkg -s "$package" > /dev/null 2>&1 || missing+=("$package")
+        done
+        if [ "${#missing[@]}" -gt 0 ]; then
+          apt=(sudo DEBIAN_FRONTEND=noninteractive apt-get -qq
+            -o DPkg::Lock::Timeout=300 -o Acquire::Retries=3)
+          "${apt[@]}" update
+          "${apt[@]}" install --yes --no-install-recommends "${missing[@]}"
+        fi
+      shell: bash
+    - uses: actions/setup-go@v7.1.0
+      with:
+        go-version: ${{ inputs.go-version }}
+        cache: false # restored below, with the test results of the base branch
+    - name: Compute cache keys
+      id: keys
+      env:
+        BUILD_FILES: ${{ hashFiles('third_party/bls-signatures/build.sh', '.github/actions/go-env/action.yml') }}
+        GO_SUM: ${{ hashFiles('go.sum') }}
+      run: |
+        # The Go cache does not track the C++ headers cgo compiles against, so
+        # its key includes the BLS key. ImageOS exists only on GitHub-hosted
+        # runners; elsewhere the key names the distribution.
+        os="${ImageOS:-$(. /etc/os-release && echo "$ID$VERSION_ID")}"
+        bls="$RUNNER_OS-$os-$RUNNER_ARCH-bls-$(git rev-parse HEAD:third_party/bls-signatures/src)-$BUILD_FILES"
+        {
+          echo "bls=$bls"
+          echo "go-any-deps=go-${{ inputs.cache }}-${{ inputs.go-version }}-$bls"
+          echo "go=go-${{ inputs.cache }}-${{ inputs.go-version }}-$bls-$GO_SUM"
+        } >> "$GITHUB_OUTPUT"
+      shell: bash
+    - uses: actions/cache/restore@v4
+      with:
+        path: |
+          ~/go/pkg/mod
+          ~/.cache/go-build
+          ~/.cache/golangci-lint
+        key: ${{ steps.keys.outputs.go }}-${{ github.run_id }}
+        restore-keys: |
+          ${{ steps.keys.outputs.go }}-
+          ${{ steps.keys.outputs.go-any-deps }}-
+    - uses: actions/cache@v4
+      id: bls
+      with:
+        path: ${{ runner.temp }}/bls-cache
+        key: ${{ steps.keys.outputs.bls }}
+    - name: Build BLS library
+      if: steps.bls.outputs.cache-hit != 'true'
+      run: |
+        # Without the submodule, build.sh would build another version of it.
+        git submodule update --init --depth 1 third_party/bls-signatures/src
+        make build-bls
+        bls="$RUNNER_TEMP/bls-cache"
+        mkdir -p "$bls/include/bls-dash" "$bls/lib"
+        cd third_party/bls-signatures
+        cp build/depends/mimalloc/libmimalloc-secure.a build/depends/relic/lib/librelic_s.a build/src/libdashbls.a "$bls/lib"
+        cp -r build/depends/relic/include/* src/depends/mimalloc/include/* src/depends/relic/include/* src/include/* "$bls/include"
+      shell: bash
+    - name: Point cgo at the BLS library
+      run: |
+        bls="$RUNNER_TEMP/bls-cache"
+        {
+          echo "CGO_LDFLAGS=-L$bls/lib -ldashbls -lrelic_s -lmimalloc-secure -lgmp"
+          echo "CGO_CXXFLAGS=-I$bls/include"
+        } >> "$GITHUB_ENV"
+      shell: bash

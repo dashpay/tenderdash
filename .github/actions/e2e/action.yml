@@ -1,0 +1,64 @@
+---
+name: End-to-end networks
+description: Build the node image and run networks from test/e2e/networks one after another.
+inputs:
+  networks:
+    description: "Space-separated network names, without .toml"
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: docker/setup-buildx-action@v4.4.1
+    - uses: ./.github/actions/go-env
+      with:
+        cache: plain
+    - name: Build runner and tests
+      working-directory: test/e2e
+      run: make -j2 runner tests
+      shell: bash
+    - name: Fetch the BLS source
+      # Without the submodule, the image would build another version of it.
+      run: git submodule update --init --depth 1 third_party/bls-signatures/src
+      shell: bash
+    - name: Build node image
+      uses: docker/build-push-action@v7.4.0
+      with:
+        context: .
+        file: test/e2e/docker/Dockerfile
+        push: false
+        load: true
+        tags: tenderdash/e2e-node
+        cache-from: type=gha
+        # Pull requests read the base branch's cache; saving their own would
+        # push it out of the repository's cache quota.
+        cache-to: ${{ github.event_name != 'pull_request' && 'type=gha,mode=max' || '' }}
+    - name: Run networks
+      working-directory: test/e2e
+      env:
+        FULLNODE_PUBKEY_KEEP: "false"
+        NETWORKS: ${{ inputs.networks }}
+      run: |
+        mkdir -p logs
+        failed=()
+        for network in $NETWORKS; do
+          echo "::group::$network"
+          if ! ./build/runner -f "networks/$network.toml"; then
+            failed+=("$network")
+            ./build/runner -f "networks/$network.toml" logs > "logs/$network.log" || true
+          fi
+          ./build/runner -f "networks/$network.toml" cleanup || true
+          echo "::endgroup::"
+        done
+        if [ "${#failed[@]}" -gt 0 ]; then
+          echo "::error::Failed networks: ${failed[*]}"
+          exit 1
+        fi
+      shell: bash
+    - name: Upload node logs
+      if: failure()
+      uses: actions/upload-artifact@v7
+      with:
+        name: e2e-logs
+        path: test/e2e/logs
+        retention-days: 7
+        if-no-files-found: ignore

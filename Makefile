@@ -254,7 +254,7 @@ format:
 	find . -name '*.go' -type f -not -path "*.git*"  -not -name '*.pb.go' -not -name '*pb_test.go' | xargs goimports -w -local ${REPO_NAME}
 .PHONY: format
 
-# Exact version, kept identical to the `version:` in .github/workflows/lint.yml
+# Exact version, kept identical to the `version:` in .github/workflows/ci.yml
 # and to the golangci-lint requirement in go.mod, so local and CI lint agree
 # (a floating minor lets the two drift onto different formatter builds).
 GOLANGCI_LINT_VERSION ?= v2.15.0
@@ -287,7 +287,7 @@ lint-all:
 	$(GOLANGCI_LINT) run --timeout 10m
 .PHONY: lint-all
 
-# Covers every package, including those the Test workflow skips for having no
+# Covers every package, including those the tests skip for having no
 # tests: `go test` vets only what it builds, so those are otherwise unchecked.
 # `go build` is deliberately absent -- vet typechecks in order to analyse, so it
 # reports compile errors too and adding build would only advertise coverage this
@@ -423,25 +423,3 @@ build-reproducible:
 		--name latest-build cosmossdk/rbuilder:latest
 	docker cp -a latest-build:/home/builder/artifacts/ $(CURDIR)/
 .PHONY: build-reproducible
-
-# Implements test splitting and running. This is pulled directly from
-# the github action workflows for better local reproducibility.
-
-GO_TEST_FILES != find $(CURDIR) -name "*_test.go"
-
-# default to four splits by default
-NUM_SPLIT ?= 4
-
-$(BUILDDIR):
-	mkdir -p $@
-
-# The format statement filters out all packages that don't have tests.
-# Note we need to check for both in-package tests (.TestGoFiles) and
-# out-of-package tests (.XTestGoFiles).
-$(BUILDDIR)/packages.txt:$(GO_TEST_FILES) $(BUILDDIR)
-	go list -f "{{ if (or .TestGoFiles .XTestGoFiles) }}{{ .ImportPath }}{{ end }}" ./... | sort > $@
-
-split-test-packages:$(BUILDDIR)/packages.txt
-	split -d -n l/$(NUM_SPLIT) $< $<.
-test-group-%:split-test-packages
-	cat $(BUILDDIR)/packages.txt.$* | xargs go test -mod=readonly -timeout=5m -race -coverprofile=$(BUILDDIR)/$*.profile.out

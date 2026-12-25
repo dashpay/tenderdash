@@ -103,12 +103,13 @@ Format changed Go files according to the style guide. The repository-wide
 `make format` target also uses `golines` and `goimports`; inspect its diff before
 including formatting changes outside your work.
 
-CI also checks builds, tests, lint, generated files and vulnerabilities, with
-path-based conditions for some jobs. Read the failed check and its
-[workflow](.github/workflows) before choosing a local reproduction. For network
+CI also checks builds, tests, lint, generated files and vulnerabilities. Pull
+requests run what their changes can affect; the rest runs after the merge or once
+a day. Read [what runs when](.github/workflows/README.md) and the failed check's
+workflow before choosing a local reproduction. For network
 or application integration work, use the
 [end-to-end test guide](test/e2e/README.md) and
-[actual E2E workflow](.github/workflows/e2e.yml) to select the relevant scenario.
+[networks CI runs](.github/workflows/README.md) to select the relevant scenario.
 Record what you ran and any checks you could not perform in the PR.
 
 ### Protobuf and generated files
@@ -130,7 +131,7 @@ make proto-lint
 `make proto-check-breaking` compares uncommitted schema changes with the local
 Git revision; use an explicit reviewed baseline for committed changes. See the
 [protobuf build configuration](buf.gen.yaml) and
-[generated-code CI](.github/workflows/check-generated.yml) for tool versions and
+[generated-code CI](.github/workflows/ci.yml) for tool versions and
 verification. For mock changes, run `make mockery` with the version used by that
 workflow and review the generated diff.
 
@@ -193,7 +194,7 @@ resolve. Discuss disagreements with evidence from the code or tests.
 
 An additional Claudius review is opt-in: ask a maintainer to apply
 `claudius-review`. The current [workflow](.github/workflows/claude-code-review.yml)
-waits for the PR's Test workflow to succeed and can review drafts too. Follow its
+waits for the PR's CI workflow to succeed and can review drafts too. Follow its
 reported result, address verified findings and follow the maintainer review policy.
 
 Keep the PR target current and satisfy the required checks and review policy.
