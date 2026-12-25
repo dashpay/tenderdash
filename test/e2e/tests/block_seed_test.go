@@ -69,7 +69,7 @@ func TestBlockSeeds(t *testing.T) {
 			if resp.Block == nil {
 				continue // a node that state synced holds only the header of older blocks
 			}
-			require.True(t, next.LastBlockSeed.Equals(resp.Block.LastBlockSeed), "block %d", next.Height)
+			require.Equal(t, next.LastBlockSeed, resp.Block.LastBlockSeed, "block %d", next.Height)
 
 			var got coretypes.ResultBlockSeed
 			err = rpcClient.Call(ctx, "block_seed", map[string]any{"height": height}, &got)
