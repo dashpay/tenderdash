@@ -305,7 +305,7 @@ type seedNode struct {
 	signer *stoppableSeedSigner
 }
 
-func newSeedNode(ctx context.Context, t *testing.T, name string) *seedNode {
+func newSeedNode(t *testing.T, name string) *seedNode {
 	t.Helper()
 	genDoc, privVals := factory.RandGenesisDoc(1, seedParams())
 	state, err := sm.MakeGenesisState(genDoc)
@@ -409,7 +409,7 @@ func (n *seedNode) requireSeeds(t *testing.T) {
 func TestStateBlockSeedAcrossRestarts(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	node := newSeedNode(ctx, t, "block_seed_restart_test")
+	node := newSeedNode(t, "block_seed_restart_test")
 	atGate := func(height int64) func(*StateData) bool {
 		return func(s *StateData) bool { return s.Height == height && s.Step == cstypes.RoundStepNewRound }
 	}
@@ -457,7 +457,7 @@ func sealSeed(ctx context.Context, t *testing.T, node *seedNode, height int64) *
 func TestStateBlockSeedSurvivesACrashAtEveryWALRecord(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
-	node := newSeedNode(ctx, t, "block_seed_crash_test")
+	node := newSeedNode(t, "block_seed_crash_test")
 	died := make(chan error, 1)
 	wal := &crashingWAL{panicCh: died, heightToStop: 6}
 	starts := 0
@@ -486,7 +486,7 @@ func TestStateBlockSeedSurvivesACrashAtEveryWALRecord(t *testing.T) {
 func TestHandshakeReplaysBlockSeeds(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
-	node := newSeedNode(ctx, t, "block_seed_handshake_test")
+	node := newSeedNode(t, "block_seed_handshake_test")
 	node.signer.stopped.Store(false)
 	stopAt := func(height int64) sm.State {
 		cs, stop := node.start(ctx, t, nil, WithStopFunc(stopConsensusAtHeight(height+1, 0)))
@@ -683,7 +683,7 @@ func TestStateProposesLateOnceTheSeedIsKnown(t *testing.T) {
 // 1, and its consensus state, not started.
 func nodeAtGate(ctx context.Context, t *testing.T, name string) (*seedNode, *State) {
 	t.Helper()
-	node := newSeedNode(ctx, t, name)
+	node := newSeedNode(t, name)
 	node.signer.stopped.Store(true)
 	node.run(ctx, t, func(s *StateData) bool { return s.Height == 2 && s.Step == cstypes.RoundStepNewRound })
 	proTxHash, err := node.signer.GetProTxHash(ctx)

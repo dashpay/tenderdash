@@ -82,7 +82,8 @@ func TestBlockSeedVectors(t *testing.T) {
 			require.Equal(t, v.RequestID, hex.EncodeToString(BlockSeedRequestID(v.Height)))
 			require.Equal(t, v.SignHash, hex.EncodeToString(item.SignHash))
 
-			var signatures, proTxHashes [][]byte
+			signatures := make([][]byte, 0, len(v.Shares))
+			proTxHashes := make([][]byte, 0, len(v.Shares))
 			for _, share := range v.Shares {
 				signature := unhex(t, share.Signature)
 				require.True(t, bls12381.PubKey(unhex(t, share.PublicKey)).VerifySignatureDigest(item.SignHash, signature))
@@ -91,7 +92,8 @@ func TestBlockSeedVectors(t *testing.T) {
 			// Any threshold-many shares give the same seed
 			quorumKey := bls12381.PubKey(unhex(t, v.QuorumPublicKey))
 			for start := range signatures {
-				var sigs, ids [][]byte
+				sigs := make([][]byte, 0, v.Threshold)
+				ids := make([][]byte, 0, v.Threshold)
 				for i := range v.Threshold {
 					at := (start + i) % len(signatures)
 					sigs, ids = append(sigs, signatures[at]), append(ids, proTxHashes[at])

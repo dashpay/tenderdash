@@ -143,11 +143,11 @@ func (c *ApplyCommitAction) Execute(ctx context.Context, stateEvent StateEvent) 
 // collectSeed starts collecting the seed of the block just saved, if the next
 // block must carry it, without waiting for the application to finalize this one.
 func (c *ApplyCommitAction) collectSeed(stateData *StateData, height int64) {
-	if !stateData.CurrentRoundState.SeedRequired {
+	if !stateData.SeedRequired {
 		return
 	}
 	target, err := newSeedTarget(c.blockStore, stateData.state.ChainID, height, stateData.Validators,
-		stateData.CurrentRoundState.NextValidators, stateData.state.ConsensusParams.Timeout)
+		stateData.NextValidators, stateData.state.ConsensusParams.Timeout)
 	if err != nil {
 		// Tried again once the height is done (see State.followSeed).
 		c.logger.Error("cannot collect the block's seed yet", "height", height, "err", err)

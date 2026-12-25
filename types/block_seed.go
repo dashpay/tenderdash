@@ -238,7 +238,7 @@ func BlockSeedSignBytes(chainID string, height int64, blockID BlockID) []byte {
 	if err != nil {
 		panic(fmt.Errorf("block seed sign bytes: %w", err))
 	}
-	bz := binary.LittleEndian.AppendUint64([]byte(blockSeedDomain), uint64(height))
+	bz := binary.LittleEndian.AppendUint64([]byte(blockSeedDomain), uint64(height)) //nolint:gosec
 	bz = append(bz, blockIDHash...)
 	return append(bz, chainID...)
 }
@@ -246,7 +246,7 @@ func BlockSeedSignBytes(chainID string, height int64, blockID BlockID) []byte {
 // BlockSeedRequestID returns the quorum signing request ID of the seed shares
 // for a height.
 func BlockSeedRequestID(height int64) []byte {
-	return crypto.Checksum(binary.LittleEndian.AppendUint64([]byte(blockSeedRequestIDPrefix), uint64(height)))
+	return crypto.Checksum(binary.LittleEndian.AppendUint64([]byte(blockSeedRequestIDPrefix), uint64(height))) //nolint:gosec
 }
 
 // BlockSeedSignItem returns what a validator signs with its quorum key share for
