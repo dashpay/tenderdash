@@ -9,29 +9,6 @@ diverges from the Tendermint algorithm, or is otherwise surprising. Each
 entry describes and cites; none is fixed here. "Inferred" marks conclusions
 drawn from reading the code without a reproducing test.
 
-## An untimely `ValidBlock` is never re-proposed
-
-`Proposaler.Create` (`internal/consensus/state_proposaler.go`) re-proposes
-`ValidBlock` only when `checkValidBlock` finds it timely for `ValidRound`
-(`ValidBlock.IsTimely(ValidBlockRecvTime, SynchronyParams, ValidRound)`);
-otherwise it builds a fresh block and proposes it with `POLRound = -1`. The
-PBTS algorithm checks timeliness only for proposals without a POL round, so a
-block that already gathered a polka would be re-proposed regardless of its
-timestamp.
-
-A proposer sees its `ValidBlock` as untimely when it learned the block late.
-`updateValidBlock` dates a block with `tmtime.Now()` when the node learned it
-without a matching proposal, which puts the receive time well after
-`block.Time`. The proposer logs `proposal block is not timely` at ERROR level
-when this happens.
-
-Effect: validators locked on `ValidBlock` prevote nil for the fresh block,
-since a lock is cleared only at a new height (see
-[No unlock within a height](#no-unlock-within-a-height)). If the voting power
-locked on that block exceeds `TotalVotingPower - QuorumVotingThresholdPower`
-and every subsequent proposer sees it as untimely, no block can gather a
-polka and the height stalls (inferred; no reproducing test).
-
 ## `PrecommitWait` step is never entered
 
 `RoundStepPrecommitWait` exists in `RoundStepType`

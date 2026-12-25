@@ -152,8 +152,8 @@ func TestIsValidForPrevote(t *testing.T) {
 }
 
 // TestIsValidForPrevoteExemptsOnlyTheValidBlockFromTimeliness pins which proposal
-// skips the timeliness check: the valid block itself, found timely in an earlier
-// round. A block sharing its header hash but not its bytes is another block and
+// skips the timeliness check: the valid block itself, which already has a POL
+// majority. A block sharing its header hash but not its bytes is another block and
 // must be timely on its own.
 func TestIsValidForPrevoteExemptsOnlyTheValidBlockFromTimeliness(t *testing.T) {
 	valSet, _ := factory.MockValidatorSet()
@@ -726,9 +726,7 @@ func TestUpdateValidBlockWitnessPreference(t *testing.T) {
 // out of the proposal state rather than deriving. ProposalReceiveTime is cleared
 // whenever a proposal stops describing the block the round is collecting, so it
 // is zero whenever no live proposal dates the block the round holds. A zero
-// reaching ValidBlockRecvTime is not a neutral value: the proposal timeliness
-// rule reads it, and a block dated to the zero time is not timely, so this node
-// would refuse to propose the very block it holds as valid.
+// reaching ValidBlockRecvTime would report a receive time that never was.
 func TestValidBlockRecvTimeIsNeverZero(t *testing.T) {
 	block := &types.Block{
 		Header:     *factory.MakeHeader(t, &types.Header{Height: 10}),

@@ -200,6 +200,58 @@ func TestReplayJudgesProposalTimelinessByWALTime(t *testing.T) {
 	}
 }
 
+// TestReplayRebuildsTheValidBlockToRepropose checks that a proposer proposes the
+// valid block again when it learned that block from its WAL, whose entries can
+// date it past the timeliness window.
+func TestReplayRebuildsTheValidBlockToRepropose(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	const name = "consensus_replay_valid_block_test"
+	live := newRoundSkipTest(ctx, t, name, nil)
+	config, err := ResetConfig(t, name)
+	require.NoError(t, err)
+	cs := newStateWithConfigAndBlockStore(ctx, t, log.NewNopLogger(), config, live.cs.GetStateData().state,
+		live.cs.privValidator.PrivValidator, NewCounterApplication(), live.cs.blockStore)
+
+	sd := cs.GetStateData()
+	require.Equal(t, sd.state.InitialHeight+1, sd.Height, "the initial height checks the genesis time, not timeliness")
+	scheduled, err := sd.ProposerSelector.GetProposer(sd.Height, 0)
+	require.NoError(t, err)
+	index, _ := sd.Validators.GetByProTxHash(scheduled.ProTxHash)
+	require.Positive(t, index, "the test needs a proposal from a peer")
+	proposal, block := decideProposal(ctx, t, cs, live.vss[index], sd.Height, 0)
+	parts, err := block.MakePartSet(types.BlockPartSizeBytes)
+	require.NoError(t, err)
+
+	walTime := proposal.Timestamp.Add(time.Hour)
+	replayProposal(ctx, t, cs, proposal, parts, walTime)
+	incrementHeight(live.vss[1:]...)
+	replayCtx := dash.ContextWithProTxHash(ctx, cs.privValidator.ProTxHash)
+	for _, vote := range signVotes(ctx, t, tmproto.PrevoteType, live.chainID, proposal.BlockID, sd.AppHash,
+		sd.Validators.QuorumType, sd.Validators.QuorumHash, live.vss[1:]...) {
+		require.NoError(t, cs.readReplayMessage(replayCtx,
+			&TimedWALMessage{Time: walTime, Msg: msgInfo{Msg: &VoteMessage{Vote: vote}, PeerID: "peer"}}, nil))
+	}
+
+	sd = cs.GetStateData()
+	require.True(t, sd.ValidBlockHasID(proposal.BlockID), "replay must rebuild the valid block")
+	require.EqualValues(t, 0, sd.ValidRound)
+	require.Equal(t, walTime, sd.ValidBlockRecvTime)
+
+	queue := newMsgInfoQueue()
+	proposer := NewProposaler(cs.logger, cs.metrics, cs.privValidator, queue, cs.blockExecutor)
+	proposer.committedState = sd.state
+	require.NoError(t, proposer.Create(ctx, sd.Height, 1, &sd.RoundState))
+	recvCtx, cancelRecv := context.WithTimeout(ctx, time.Second)
+	defer cancelRecv()
+	mi, ok := queue.sender.internalQueue.recv(recvCtx)
+	require.True(t, ok, "no proposal was queued")
+	reproposal := mi.Msg.(*ProposalMessage).Proposal
+	require.Equal(t, proposal.BlockID, reproposal.BlockID)
+	require.EqualValues(t, 0, reproposal.POLRound)
+}
+
 // requireOwnNilPrevote checks that cs, not running, is at the prevote step and
 // has queued its own prevote, for nil.
 func requireOwnNilPrevote(ctx context.Context, t *testing.T, cs *State) {

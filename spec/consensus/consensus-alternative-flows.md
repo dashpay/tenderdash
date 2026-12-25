@@ -175,18 +175,17 @@ proposal names this block, else `now`. It is called from:
 `ValidRound/ValidBlock` are never reset within a height and survive
 `EnterNewRound`.
 
-**Re-proposal.** `Proposaler.Create` reuses `ValidBlock` iff
-`checkValidBlock`: at `InitialHeight` its time equals the genesis time;
-otherwise `ValidBlock.IsTimely(ValidBlockRecvTime, SynchronyParams, ValidRound)`.
+**Re-proposal.** `Proposaler.Create` reuses `ValidBlock` whenever the node
+holds one, however late it learned the block, unless its sidecar is verified
+invalid (`checkValidBlock`, consensus version 3).
 A re-proposal keeps the original header (proposer, time) and carries
 `POLRound = ValidRound`. Receivers skip the timeliness check for a block that
 is their own `ValidBlock`, or for which they hold a polka in the proposal's
 `POLRound` (`isValidForPrevote`), and skip the proposer check when
-`POLRound ≥ 0`. When `ValidBlock` is **not** timely a fresh block is
+`POLRound ≥ 0`. Without a usable `ValidBlock` a fresh block is
 built and proposed with `POLRound = -1`, so receivers judge it like any new
 proposal (timeliness, proposer check, rule P-Lock-NoPOL). A validator locked
-on another block prevotes nil for it; see
-[Known issues](./consensus-known-issues.md#an-untimely-validblock-is-never-re-proposed).
+on another block prevotes nil for it.
 
 ## Round skipping and nil rounds
 
@@ -301,10 +300,10 @@ and `addVoteErrorMw` (`internal/consensus/state_add_vote.go`).
   In replay mode the receive time is the time of the proposal's WAL entry, and only a proposal received too early fails. The entry is never
   earlier than the receipt, so replay refuses only what the node refused when
   it received the proposal, not always all of it. That time also becomes
-  `ValidBlockRecvTime` for a block made valid during replay, which decides
-  whether the node re-proposes it after a restart
-  (`Proposaler.checkValidBlock`), and feeds `ProposalTimestampDifference`.
-- Timeliness governs re-proposal (`Proposaler.checkValidBlock`).
+  `ValidBlockRecvTime` for a block made valid during replay, and feeds
+  `ProposalTimestampDifference`.
+- Timeliness does not govern re-proposal: the proposer proposes its
+  `ValidBlock` with the original time (`Proposaler.checkValidBlock`).
 - Metric `ProposalTimestampDifference{is_timely}` is recorded for proposals
   with `POLRound = -1` (`Proposaler.proposalTimestampDifferenceMetric`).
 

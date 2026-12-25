@@ -339,7 +339,7 @@ func TestProposalCompleteNeedsSidecar(t *testing.T) {
 	require.Empty(t, h.app.requests())
 }
 
-// A timely recorded valid block is proposed again even while its sidecar is
+// A recorded valid block is proposed again even while its sidecar is
 // still collecting, shares the sidecar once validated, and is refused when its
 // sidecar is verified invalid.
 func TestReproposalSidecarVerdicts(t *testing.T) {
@@ -350,9 +350,8 @@ func TestReproposalSidecarVerdicts(t *testing.T) {
 	h.recvProposal(p.proposal)
 	h.recvBlock(p.parts)
 	h.sd.updateValidBlock()
-	h.sd.ValidBlockRecvTime = time.Now()
 	proposer := h.proposaler()
-	require.True(t, proposer.checkValidBlock(&h.sd.RoundState), "timely valid block is re-proposed while sidecar is collecting")
+	require.True(t, proposer.checkValidBlock(&h.sd.RoundState), "valid block is re-proposed while sidecar is collecting")
 
 	h.recvWitness(p.witnessParts)
 	require.Equal(t, cstypes.WitnessValid, h.sd.ValidWitness.Verdict, "the valid slot shares the sidecar")

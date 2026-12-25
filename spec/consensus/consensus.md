@@ -131,7 +131,7 @@ Throughout, `rs` denotes the node's `RoundState` and `state` the committed
 | `Validators, LastValidators, ProposerSelector` | Validator set for this height, for the previous height, and the proposer-selection strategy. |
 | `Proposal, ProposalReceiveTime, ProposalBlock, ProposalBlockParts` | The accepted proposal of the current round, when it was received, and the block being assembled from parts. |
 | `LockedRound, LockedBlock, LockedBlockParts` | Lock. |
-| `ValidRound, ValidBlock, ValidBlockParts, ValidBlockRecvTime` | Valid block. `ValidBlockRecvTime` is the receive time used when re-proposing. |
+| `ValidRound, ValidBlock, ValidBlockParts, ValidBlockRecvTime` | Valid block. `ValidBlockRecvTime` is when the node received it; informational only. |
 | `Commit` | Parked commit (see [Commit handling](./consensus-commit.md)). |
 | `Votes` | `HeightVoteSet`: prevote and precommit `VoteSet`s for rounds `0..Round+1` plus up to two catch-up rounds per validator. |
 | `LastCommit` | The commit of height `h − 1`, included in the next proposed block. There is no `LastCommit` vote set: late precommits for `h − 1` are dropped. |
