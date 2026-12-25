@@ -99,6 +99,53 @@ func TestReactorBlockSeeds(t *testing.T) {
 	require.Len(t, seeds, 3)
 }
 
+// commitCheckingSigner counts the seed shares it is asked for, and those asked
+// for before the node stored the commit of the block they name.
+type commitCheckingSigner struct {
+	types.PrivValidator
+	blocks        sm.BlockStore
+	signed, early *atomic.Int32
+}
+
+func (s *commitCheckingSigner) SignSeedShare(
+	ctx context.Context,
+	chainID string,
+	quorumType btcjson.LLMQType,
+	quorumHash crypto.QuorumHash,
+	blockID types.BlockID,
+	share *tmproto.SeedShare,
+) error {
+	s.signed.Add(1)
+	commit := s.blocks.LoadSeenCommitAt(share.Height)
+	if commit == nil || !commit.BlockID.Equals(blockID) || s.blocks.LoadBlock(share.Height) == nil {
+		s.early.Add(1)
+	}
+	return s.PrivValidator.SignSeedShare(ctx, chainID, quorumType, quorumHash, blockID, share)
+}
+
+// No validator signs its share before it has stored the block and its commit:
+// until then another block could still be chosen, knowing the value.
+func TestReactorSignsNoSeedShareBeforeTheCommitIsStored(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	const nodes = 4
+	states := makeConsensusStateWithApp(ctx, t, nodes, "consensus_seed_order_test", newTickerFunc(), seedParams(),
+		[]kvstore.OptFunc{kvstore.WithBlockSeeds(1)})
+	var signed, early atomic.Int32
+	for _, cs := range states {
+		cs.SetPrivValidator(ctx, &commitCheckingSigner{cs.privValidator.PrivValidator, cs.blockStore, &signed, &early})
+	}
+	rts := setup(ctx, t, nodes, states, 100)
+	rts.switchToConsensus(ctx)
+	for _, sub := range rts.subs {
+		for height := int64(1); height <= 5; height++ {
+			require.Equal(t, height, nextBlock(ctx, t, sub).Height)
+		}
+	}
+	require.GreaterOrEqual(t, signed.Load(), int32(nodes*3))
+	require.Zero(t, early.Load(), "of %d shares", signed.Load())
+}
+
 func valueOr(values map[int64]string, key int64, value string) string {
 	if v, ok := values[key]; ok {
 		return v
@@ -278,6 +325,9 @@ func TestReactorBlockSeedActivation(t *testing.T) {
 type stoppableSeedSigner struct {
 	types.PrivValidator
 	stopped atomic.Bool
+	// replaying is set while the node replays its WAL, and signedInReplay once
+	// it asked for a share meanwhile.
+	replaying, signedInReplay atomic.Bool
 }
 
 func (s *stoppableSeedSigner) SignSeedShare(
@@ -288,6 +338,9 @@ func (s *stoppableSeedSigner) SignSeedShare(
 	blockID types.BlockID,
 	share *tmproto.SeedShare,
 ) error {
+	if s.replaying.Load() {
+		s.signedInReplay.Store(true)
+	}
 	if s.stopped.Load() {
 		return errors.New("signer stopped")
 	}
@@ -374,6 +427,14 @@ func (n *seedNode) start(ctx context.Context, t *testing.T, wrap func(WAL) WAL, 
 		require.NoError(t, err)
 		cs.wal = wrap(wal)
 	}
+	cs.emitter.AddListener(setReplayModeEventName, func(data eventemitter.EventData) error {
+		if replaying := data.(bool); !replaying {
+			// Time for a goroutine that should not run yet to show itself
+			time.Sleep(20 * time.Millisecond)
+		}
+		n.signer.replaying.Store(data.(bool))
+		return nil
+	})
 	require.NoError(t, cs.Start(ctx))
 	return cs, func() {
 		cs.Stop()
@@ -478,6 +539,7 @@ func TestStateBlockSeedSurvivesACrashAtEveryWALRecord(t *testing.T) {
 		}
 	}
 	require.Greater(t, starts, 6)
+	require.False(t, node.signer.signedInReplay.Load(), "a share was signed while the WAL was replayed")
 	node.requireSeeds(t)
 }
 
@@ -645,6 +707,38 @@ func TestStateSeedGateYieldsToVotes(t *testing.T) {
 	}
 }
 
+// A proposer whose clock is behind the last block waits for it, also when
+// transactions reported early have used up a timeout of the new round step.
+func TestStateSeedGateThenProposerClock(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	test := newSeedGateTest(ctx, t)
+	me := test.cs.privValidator.ProTxHash
+	var blockTime time.Time
+	// The node saves its state too, and a save over a newer one is refused.
+	require.Eventually(t, func() bool {
+		stateData := test.stateData()
+		if err := stateData.Validators.SetProposer(me); err != nil {
+			return false
+		}
+		if err := stateData.ProposerSelector.UpdateHeightRound(2, 0); err != nil || !stateData.isProposer(me) {
+			return false
+		}
+		blockTime = time.Now().Add(time.Second)
+		stateData.state.LastBlockTime = blockTime
+		stateData.updateRoundStep(0, cstypes.RoundStepNewHeight)
+		return stateData.Save() == nil
+	}, 10*time.Second, time.Millisecond)
+	require.True(t, test.stateData().isProposer(me))
+	test.cs.roundScheduler.ScheduleTimeout(time.Millisecond, 2, 0, cstypes.RoundStepNewRound)
+	test.eventually(t, cstypes.RoundStepNewRound, "the node starts the round")
+	for _, member := range []int{1, 2} {
+		require.NoError(t, test.cs.seeds.offerShare(test.share(t, member), "peer", 0, func() bool { return true }))
+	}
+	test.eventually(t, cstypes.RoundStepPropose, "the proposer goes on once its clock has caught up")
+	require.False(t, time.Now().Before(blockTime))
+}
+
 // A proposer that reaches its round before the seed proposes once it has it.
 func TestStateProposesLateOnceTheSeedIsKnown(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -735,6 +829,36 @@ func TestStateCollectsNoSeedForAnotherBlock(t *testing.T) {
 	require.NoError(t, stateData.Save())
 	cs.followSeed(ctx)
 	require.True(t, cs.seeds.collecting(1))
+}
+
+// The seed a proposal carries counts as checked only once the block passed
+// validation. The node then announces it like one it recovered.
+func TestStateTakesTheSeedOfAValidatedProposalOnly(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	node, cs := nodeAtGate(ctx, t, "block_seed_proposal_test")
+	var announced []*types.BlockSeed
+	cs.emitter.AddListener(blockSeedEventName, func(data eventemitter.EventData) error {
+		announced = append(announced, data.(*BlockSeedMessage).Seed)
+		return nil
+	})
+	seed := sealSeed(ctx, t, node, 1)
+	stateData := cs.GetStateData()
+	block := stateData.state.MakeBlock(2, nil, node.blocks.LoadSeenCommitAt(1), nil, cs.privValidator.ProTxHash, 0)
+	block.LastBlockSeed = seed
+	parts, err := block.MakePartSet(types.BlockPartSizeBytes)
+	require.NoError(t, err)
+	stateData.ProposalBlock, stateData.ProposalBlockParts = block, parts
+	require.NoError(t, stateData.Save())
+	cs.followSeed(ctx)
+	require.Nil(t, cs.GetStateData().LastBlockSeed)
+	require.Empty(t, announced)
+
+	stateData.ProcessedBlockID = block.BlockID(parts)
+	require.NoError(t, stateData.Save())
+	cs.followSeed(ctx)
+	require.Equal(t, seed, cs.GetStateData().LastBlockSeed)
+	require.Equal(t, []*types.BlockSeed{seed}, announced)
 }
 
 // A seed can be stored while the node catches up, after its consensus state was
