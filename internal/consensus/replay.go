@@ -72,7 +72,7 @@ func (cs *State) applyReplayMessage(
 			if m.Round > stateData.Round {
 				_ = cs.ctrl.Dispatch(ctx, &EnterNewRoundEvent{Height: m.Height, Round: m.Round}, &stateData)
 			}
-			if m.Round == stateData.Round && (waitingForTxs(&stateData) || waitingForSeed(&stateData)) {
+			if m.Round == stateData.Round && waitingForTxs(&stateData) {
 				_ = cs.ctrl.Dispatch(ctx, &EnterProposeEvent{Height: m.Height, Round: m.Round}, &stateData)
 			}
 		}

@@ -96,7 +96,7 @@ func TestProposalCarriesLastBlockSeed(t *testing.T) {
 	f := newSeedFixture(t, version4)
 	block, crs, req, err := f.propose(t, f.seed, &abci.ResponsePrepareProposal{SeedRequired: true})
 	require.NoError(t, err)
-	require.True(t, f.seed.Equals(block.LastBlockSeed))
+	require.Equal(t, f.seed, block.LastBlockSeed)
 	require.Equal(t, []byte(f.seed.Signature), req.LastBlockSeed)
 	require.True(t, crs.SeedRequired)
 	require.NoError(t, f.blockExec.ValidateBlock(f.ctx, f.state, block, types.VerifiedCommit{}))
@@ -139,12 +139,14 @@ func TestValidateBlockRefusesAnyOtherSeed(t *testing.T) {
 		"wrong height": {Height: 2, Signature: f.seed.Signature},
 		"too long":     {Height: 1, Signature: append(f.seed.Signature[:96:96], 0)},
 	} {
-		changed := *block
-		changed.LastBlockSeed = seed
+		changed := &types.Block{
+			Header: block.Header, Data: block.Data, Evidence: block.Evidence, LastCommit: block.LastCommit,
+			CoreChainLock: block.CoreChainLock, WitnessPartSetHeader: block.WitnessPartSetHeader, LastBlockSeed: seed,
+		}
 		require.Equal(t, block.Hash(), changed.Hash(), name)
 		require.NotEqual(t, blockID, changed.BlockID(nil), "the part set covers the seed: %s", name)
 		require.False(t, changed.IsIdentifiedBy(nil, blockID), name)
-		require.ErrorIs(t, f.blockExec.ValidateBlock(f.ctx, f.state, &changed, types.VerifiedCommit{}),
+		require.ErrorIs(t, f.blockExec.ValidateBlock(f.ctx, f.state, changed, types.VerifiedCommit{}),
 			types.ErrInvalidLastBlockSeed, name)
 	}
 
@@ -263,7 +265,7 @@ func TestBlockStoreKeepsOneSeed(t *testing.T) {
 	for height := int64(1); height <= 3; height++ {
 		seed := &types.BlockSeed{Height: height, Signature: make([]byte, types.SignatureSize)}
 		require.NoError(t, blocks.SaveBlockSeed(seed))
-		require.True(t, seed.Equals(blocks.LoadBlockSeed(height)))
+		require.Equal(t, seed, blocks.LoadBlockSeed(height))
 		require.Nil(t, blocks.LoadBlockSeed(height-1), "the block after it carries it")
 	}
 }

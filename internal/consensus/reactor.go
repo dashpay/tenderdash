@@ -686,8 +686,7 @@ func (r *Reactor) subscribeToBroadcastEvents() {
 	r.state.emitter.AddListener(
 		blockSeedEventName,
 		func(data eventemitter.EventData) error {
-			known := data.(seedAnnouncement)
-			r.queueLiveness(livenessSend{msg: known.toProto()})
+			r.queueLiveness(livenessSend{msg: data.(*BlockSeedMessage).toProto()})
 			return nil
 		},
 	)
@@ -1158,8 +1157,8 @@ func (r *Reactor) handleStateMessage(ctx context.Context, envelope *p2p.Envelope
 		// As for a round skip certificate, the claim decides only what this
 		// node sends to the peer.
 		ps.SetHasBlockSeed(seedMsg.Seed.Height)
-		r.state.seeds.offerSeed(seedAnnouncement{seed: seedMsg.Seed, quorumHash: seedMsg.QuorumHash},
-			envelope.From, envelope.ConnID, func() bool { return r.chargeLivenessNews(ctx, envelope) })
+		r.state.seeds.offerSeed(seedMsg, envelope.From, envelope.ConnID,
+			func() bool { return r.chargeLivenessNews(ctx, envelope) })
 
 	case *tmcons.HasVote:
 		if err := ps.ApplyHasVoteMessage(msgI.(*HasVoteMessage)); err != nil {

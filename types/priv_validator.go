@@ -392,7 +392,7 @@ func (pv *MockPV) SignSeedShare(
 ) error {
 	sig, err := pv.signWithQuorumKey(quorumHash, BlockSeedSignItem(chainID, share.Height, blockID, quorumType, quorumHash))
 	if err != nil {
-		return fmt.Errorf("mock private validator could not sign round skip vote: %w", err)
+		return fmt.Errorf("mock private validator could not sign seed share: %w", err)
 	}
 	share.Signature = sig
 	return nil

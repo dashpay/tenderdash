@@ -120,7 +120,7 @@ func blockSeedGossipHandler(
 		if prs.Height != stateData.Height && !committing {
 			return
 		}
-		msg := seedAnnouncement{seed: seed, quorumHash: stateData.LastValidators.QuorumHash}.toProto()
+		msg := (&BlockSeedMessage{Seed: seed, QuorumHash: stateData.LastValidators.QuorumHash}).toProto()
 		if err := send(ctx, msg); err != nil {
 			logger.Debug("cannot send block seed to a peer", "height", seed.Height, "err", err)
 		}

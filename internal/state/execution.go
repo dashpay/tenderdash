@@ -987,10 +987,13 @@ func execBlock(
 	if err != nil {
 		return nil, err
 	}
-	// A stored block can carry the field before activation; the request is
+	// A stored block can carry these fields before activation; the request is
 	// sent as earlier releases send it.
 	if !params.Version.SegregatedWitnessEnabled() {
 		protoBlock.WitnessPartSetHeader = nil
+	}
+	if !params.Version.BlockSeedEnabled() {
+		protoBlock.LastBlockSeed = nil
 	}
 	// The commit's block ID, not block.BlockID(nil): the block may have been
 	// committed with parts that re-encoding it does not reproduce.

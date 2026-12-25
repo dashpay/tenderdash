@@ -2305,7 +2305,10 @@ type ResponseInfo struct {
 	LastBlockHeight  int64  `protobuf:"varint,4,opt,name=last_block_height,json=lastBlockHeight,proto3" json:"last_block_height,omitempty"`
 	LastBlockAppHash []byte `protobuf:"bytes,5,opt,name=last_block_app_hash,json=lastBlockAppHash,proto3" json:"last_block_app_hash,omitempty"`
 	// Whether the application needs the seed of the block at last_block_height,
-	// as seed_required said when it was processed.
+	// as seed_required said when it was processed. MUST be false for a block that
+	// ran below CONSENSUS_VERSION_4, the one that activates it included, whatever
+	// seed_required said: Tenderdash ignored it there. A node that restarts or
+	// state syncs at such a block and is told otherwise stops.
 	LastBlockSeedRequired bool `protobuf:"varint,6,opt,name=last_block_seed_required,json=lastBlockSeedRequired,proto3" json:"last_block_seed_required,omitempty"`
 }
 

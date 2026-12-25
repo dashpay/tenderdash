@@ -53,3 +53,33 @@ func TestUnmarshalAtTakesOneSeedEncoding(t *testing.T) {
 		})
 	}
 }
+
+// Before the version of its height is known, junk in the field of one version
+// must not cost a block the field of the other.
+func TestUnmarshalLenientDropsEachFieldOnItsOwn(t *testing.T) {
+	seed := &BlockSeed{Height: 7, Signature: make([]byte, 96)}
+	header := &PartSetHeader{Total: 1, Hash: make([]byte, 32)}
+	junk := func(field uint64) []byte { return append(proto.EncodeVarint(field<<3|2), 2, 0xff, 0xff) }
+
+	withSeed, err := proto.Marshal(&Block{Header: Header{Height: 8}, LastBlockSeed: seed})
+	require.NoError(t, err)
+	var block Block
+	ok, strictErr := block.UnmarshalLenient(append(withSeed, junk(blockWitnessPartSetHeaderField)...))
+	require.True(t, ok)
+	require.Error(t, strictErr)
+	require.Equal(t, seed, block.LastBlockSeed)
+	require.Nil(t, block.WitnessPartSetHeader)
+
+	withHeader, err := proto.Marshal(&Block{Header: Header{Height: 8}, WitnessPartSetHeader: header})
+	require.NoError(t, err)
+	ok, strictErr = block.UnmarshalLenient(append(withHeader, junk(blockLastBlockSeedField)...))
+	require.True(t, ok)
+	require.Error(t, strictErr)
+	require.Equal(t, header, block.WitnessPartSetHeader)
+	require.Nil(t, block.LastBlockSeed)
+
+	ok, _ = block.UnmarshalLenient(append(junk(blockWitnessPartSetHeaderField), junk(blockLastBlockSeedField)...))
+	require.True(t, ok)
+	require.Nil(t, block.WitnessPartSetHeader)
+	require.Nil(t, block.LastBlockSeed)
+}

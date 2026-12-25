@@ -454,7 +454,10 @@ message ResponseInfo {
   int64  last_block_height   = 4;  // Last height persisted by FinalizeBlock.
   bytes  last_block_app_hash = 5;  // Application hash at the last persisted height. 32 bytes.
   // Whether the application needs the seed of the block at last_block_height,
-  // as seed_required said when it was processed.
+  // as seed_required said when it was processed. MUST be false for a block that
+  // ran below CONSENSUS_VERSION_4, the one that activates it included, whatever
+  // seed_required said: Tenderdash ignored it there. A node that restarts or
+  // state syncs at such a block and is told otherwise stops.
   bool last_block_seed_required = 6;
 }
 

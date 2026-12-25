@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
@@ -13,7 +15,6 @@ import (
 	sm "github.com/dashpay/tenderdash/internal/state"
 	"github.com/dashpay/tenderdash/libs/eventemitter"
 	"github.com/dashpay/tenderdash/libs/log"
-	tmcons "github.com/dashpay/tenderdash/proto/tendermint/consensus"
 	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	"github.com/dashpay/tenderdash/types"
 )
@@ -22,7 +23,7 @@ const (
 	// seedShareEventName is emitted with a *types.SeedShare the reactor is to
 	// send to the members of the quorum: this validator's own, or one it counted.
 	seedShareEventName = "seedShare"
-	// blockSeedEventName is emitted with the seedAnnouncement of a seed this node
+	// blockSeedEventName is emitted with the BlockSeedMessage of a seed this node
 	// just learned, for the reactor to broadcast.
 	blockSeedEventName = "blockSeed"
 
@@ -42,6 +43,9 @@ const (
 	seedShareMinInterval     = 250 * time.Millisecond
 	seedShareMaxInterval     = time.Second
 	seedShareIntervalDivisor = 8
+	// maxSeedRelayIntervals bounds the time after which a counted share may be
+	// passed on again, in such intervals.
+	maxSeedRelayIntervals = 16
 
 	seedSignFirstRetry = 250 * time.Millisecond
 	seedSignMaxRetry   = 2 * time.Second
@@ -51,16 +55,6 @@ const (
 // errSeedShareWrongValidator is returned for a seed share in the name of a
 // validator that is not in the quorum of the block.
 var errSeedShareWrongValidator = errors.New("seed share names a validator that is not in the quorum")
-
-// seedAnnouncement is a seed with the quorum that signed it.
-type seedAnnouncement struct {
-	seed       *types.BlockSeed
-	quorumHash []byte
-}
-
-func (a seedAnnouncement) toProto() *tmcons.BlockSeed {
-	return &tmcons.BlockSeed{Seed: *a.seed.ToProto(), QuorumHash: a.quorumHash}
-}
 
 // seedTarget is the committed block whose seed the node collects.
 type seedTarget struct {
@@ -92,7 +86,7 @@ type seedTarget struct {
 }
 
 // seedRelay is when a counted share may be passed on again: once gap has passed
-// since at. gap doubles each time.
+// since at. gap doubles each time, up to maxSeedRelayIntervals.
 type seedRelay struct {
 	at  time.Time
 	gap time.Duration
@@ -116,6 +110,11 @@ func seedMember(proTxHash types.ProTxHash, a, b *types.ValidatorSet) *types.Vali
 		return val
 	}
 	return nil
+}
+
+func seedShareInterval(timeouts types.TimeoutParams) time.Duration {
+	interval := timeouts.TimeoutParamsOrDefaults().Propose / seedShareIntervalDivisor
+	return min(max(interval, seedShareMinInterval), seedShareMaxInterval)
 }
 
 // newSeedTarget returns the target for the block at height, whose commit the
@@ -144,7 +143,7 @@ func newSeedTarget(
 		blockID:  commit.BlockID,
 		quorum:   quorum,
 		next:     next,
-		interval: min(max(timeouts.TimeoutParamsOrDefaults().Propose/seedShareIntervalDivisor, seedShareMinInterval), seedShareMaxInterval),
+		interval: seedShareInterval(timeouts),
 		shares:   make(map[string]*types.SeedShare),
 		relays:   make(map[string]seedRelay),
 		struck:   make(map[types.NodeID]struct{}),
@@ -317,7 +316,7 @@ func (w *seedWave) learn(seed *types.BlockSeed) {
 
 	w.metrics.BlockSeedSeconds.Observe(elapsed.Seconds())
 	w.logger.Debug("block seed known", "height", seed.Height, "took", elapsed)
-	w.emitter.Emit(blockSeedEventName, seedAnnouncement{seed: seed, quorumHash: t.quorum.QuorumHash})
+	w.emitter.Emit(blockSeedEventName, &BlockSeedMessage{Seed: seed, QuorumHash: t.quorum.QuorumHash})
 	wake(w.knownCh)
 }
 
@@ -326,42 +325,34 @@ func (w *seedWave) learn(seed *types.BlockSeed) {
 // error only for a share no honest peer would have sent. charge is asked right
 // before the share is taken and may refuse it.
 func (w *seedWave) offerShare(share *types.SeedShare, from types.NodeID, connID uint64, charge func() bool) error {
-	w.mtx.Lock()
 	input := seedInput{share: share, from: from, connID: connID}
-	switch t := w.target; {
-	case t != nil && share.Height == t.height:
-		wanted, again, err := w.screenLocked(t, input)
-		w.mtx.Unlock()
-		if again != nil {
-			w.emitter.Emit(seedShareEventName, again)
-		}
-		if err == nil && wanted && charge() {
-			w.enqueue(input)
-		}
-		return err
-	case share.Height == w.deciding && w.validators != nil:
-		defer w.mtx.Unlock()
-		if seedMember(share.ValidatorProTxHash, w.validators, nil) == nil || !charge() {
-			return nil
-		}
-		w.keepEarlyLocked(input)
-		return nil
-	default:
-		// The sender may be a height behind or ahead.
+	w.mtx.Lock()
+	t := w.target
+	if t == nil || share.Height != t.height {
+		w.keepEarlyLocked(input, charge)
 		w.mtx.Unlock()
 		return nil
 	}
+	wanted, again, err := w.screenLocked(t, input)
+	w.mtx.Unlock()
+	if again != nil {
+		w.emitter.Emit(seedShareEventName, again)
+	}
+	if err == nil && wanted && charge() {
+		w.enqueue(input)
+	}
+	return err
 }
 
 // offerSeed is offerShare for a seed another node recovered.
-func (w *seedWave) offerSeed(a seedAnnouncement, from types.NodeID, connID uint64, charge func() bool) {
+func (w *seedWave) offerSeed(msg *BlockSeedMessage, from types.NodeID, connID uint64, charge func() bool) {
 	w.mtx.Lock()
 	t := w.target
-	wanted := t != nil && t.height == a.seed.Height && t.seed == nil && t.quorum.QuorumHash.Equal(a.quorumHash) &&
+	wanted := t != nil && t.height == msg.Seed.Height && t.seed == nil && t.quorum.QuorumHash.Equal(msg.QuorumHash) &&
 		!t.hasStruckLocked(from)
 	w.mtx.Unlock()
 	if wanted && charge() {
-		w.enqueue(seedInput{seed: a.seed, from: from, connID: connID})
+		w.enqueue(seedInput{seed: msg.Seed, from: from, connID: connID})
 	}
 }
 
@@ -374,14 +365,12 @@ func (t *seedTarget) hasStruckLocked(peer types.NodeID) bool {
 // verification. For a share the wave has counted it returns the counted one if
 // it is due to be passed on again.
 //
-// A node passes a share on as it counts it, and that can be lost on its way
-// out. A validator sends its own share again every interval until the seed is
-// known, but to a node that counted it those copies are not news. So a copy
-// that arrives at least half an interval after the share was passed on has it
-// passed on once more. Every copy a node passes on can set off others, so the
-// time doubles with each: a wave that takes long, because the nodes are
-// overloaded, does not feed itself. No signature check is needed: what goes out
-// is the share this node verified, not the copy.
+// What a node passes on can be lost, so a copy that arrives at least half an
+// interval later has the counted share passed on once more. Each of those can
+// set off others, so the time doubles: a wave that is slow because the nodes
+// are overloaded must not feed itself. It is bounded, or a quorum whose members
+// reach each other only through this node would stay split long after the
+// connection is back.
 func (w *seedWave) screenLocked(t *seedTarget, input seedInput) (bool, *types.SeedShare, error) {
 	share := input.share
 	val := t.member(share.ValidatorProTxHash)
@@ -397,7 +386,7 @@ func (w *seedWave) screenLocked(t *seedTarget, input seedInput) (bool, *types.Se
 		if now.Sub(last.at) < last.gap {
 			return false, nil, nil
 		}
-		t.relays[key] = seedRelay{at: now, gap: 2 * last.gap}
+		t.relays[key] = seedRelay{at: now, gap: min(2*last.gap, maxSeedRelayIntervals*t.interval)}
 		return false, counted, nil
 	}
 	// A node outside the quorum does not hold the members' key shares. It takes
@@ -405,12 +394,16 @@ func (w *seedWave) screenLocked(t *seedTarget, input seedInput) (bool, *types.Se
 	return val.PubKey != nil, nil, nil
 }
 
-// keepEarlyLocked keeps a share for the block the node is deciding. The sender
-// stored the commit before this node did, which is the normal case for every
-// node but the first. Two different shares can name one member, of which one is
-// forged; both are kept, so whoever sends the forged one first gains nothing. A
-// peer gets one of the two places only, so it cannot take both with forgeries.
-func (w *seedWave) keepEarlyLocked(input seedInput) {
+// keepEarlyLocked keeps a share for the block the node is deciding, whose
+// commit the sender has stored already. Two different shares can name one
+// member, of which one is forged; both are kept, so whoever sends the forged
+// one first gains nothing. A peer gets one of the two places only, so it cannot
+// take both with forgeries. A share of any other height is ignored: the sender
+// may be behind or ahead.
+func (w *seedWave) keepEarlyLocked(input seedInput, charge func() bool) {
+	if input.share.Height != w.deciding || seedMember(input.share.ValidatorProTxHash, w.validators, nil) == nil {
+		return
+	}
 	key := string(input.share.ValidatorProTxHash)
 	kept := w.early[key]
 	if len(kept) >= maxEarlySeedSharesPerMember {
@@ -420,6 +413,9 @@ func (w *seedWave) keepEarlyLocked(input seedInput) {
 		if other.from == input.from || other.share.Signature.Equal(input.share.Signature) {
 			return
 		}
+	}
+	if !charge() {
+		return
 	}
 	if w.early == nil {
 		w.early = make(map[string][]seedInput)
@@ -523,11 +519,13 @@ func (w *seedWave) count(t *seedTarget, share *types.SeedShare) {
 	t.relays[key] = seedRelay{at: w.clock.Now(), gap: t.interval / 2}
 	enough := !t.recovering && len(t.shares) >= t.quorum.QuorumTypeThresholdCount()
 	t.recovering = t.recovering || enough
-	collected := t.collectLocked()
 	w.mtx.Unlock()
 
 	w.emitter.Emit(seedShareEventName, share)
 	for enough {
+		w.mtx.Lock()
+		collected := slices.Collect(maps.Values(t.shares))
+		w.mtx.Unlock()
 		seed, err := types.RecoverBlockSeed(t.chainID, t.blockID, t.quorum, collected)
 		if err == nil {
 			w.learn(seed)
@@ -539,17 +537,8 @@ func (w *seedWave) count(t *seedTarget, share *types.SeedShare) {
 		w.mtx.Lock()
 		enough = len(t.shares) > len(collected)
 		t.recovering = enough
-		collected = t.collectLocked()
 		w.mtx.Unlock()
 	}
-}
-
-func (t *seedTarget) collectLocked() []*types.SeedShare {
-	shares := make([]*types.SeedShare, 0, len(t.shares))
-	for _, share := range t.shares {
-		shares = append(shares, share)
-	}
-	return shares
 }
 
 // shareOwn signs this validator's share for each block the wave is pointed at,

@@ -466,6 +466,10 @@ func (m *BlockSeedMessage) ValidateBasic() error {
 // String returns a string representation.
 func (m *BlockSeedMessage) String() string { return fmt.Sprintf("[BlockSeed %v]", m.Seed) }
 
+func (m *BlockSeedMessage) toProto() *tmcons.BlockSeed {
+	return &tmcons.BlockSeed{Seed: *m.Seed.ToProto(), QuorumHash: m.QuorumHash}
+}
+
 // VoteSetMaj23Message is sent to indicate that a given BlockID has seen +2/3 votes.
 type VoteSetMaj23Message struct {
 	Height  int64 `json:",string"`
@@ -731,9 +735,7 @@ func MsgToProto(msg Message) (*tmcons.Message, error) {
 
 	case *BlockSeedMessage:
 		pb = tmcons.Message{
-			Sum: &tmcons.Message_BlockSeed{
-				BlockSeed: &tmcons.BlockSeed{Seed: *msg.Seed.ToProto(), QuorumHash: msg.QuorumHash},
-			},
+			Sum: &tmcons.Message_BlockSeed{BlockSeed: msg.toProto()},
 		}
 
 	default:
@@ -991,9 +993,9 @@ func MsgFromProto(msg proto.Message) (Message, error) {
 }
 
 // errMalformedLivenessMessage is returned for a proposer heartbeat, round skip
-// vote or certificate, seed share or block seed from a peer that cannot be decoded or fails
-// its basic checks. Any peer can send one for nothing, so it is floodable (see
-// isPeerFloodableError).
+// vote or certificate, seed share or block seed from a peer that cannot be
+// decoded or fails its basic checks. Any peer can send one for nothing, so it is
+// floodable (see isPeerFloodableError).
 var errMalformedLivenessMessage = errors.New("malformed liveness message")
 
 // WALToProto takes a WAL message and return a proto walMessage and error.

@@ -17,11 +17,11 @@ type RPCBlockSeed interface {
 // BlockSeed gets the seed of a committed block, with everything needed to check
 // it. The node holds the seed of the latest block as soon as the quorum has
 // signed it, and any other in the block after. It returns
-// ErrBlockSeedNotAvailable for a block without a seed, or while the seed is not
-// known. If no height is provided, it gets the seed of the latest block.
+// ErrBlockSeedNotAvailable for a block without a seed, or while the seed or the
+// block is not known. If no height is provided, it gets the seed of the latest block.
 func (env *Environment) BlockSeed(_ context.Context, req *coretypes.RequestBlockInfo) (*coretypes.ResultBlockSeed, error) {
 	height, err := env.getHeight(env.BlockStore.Height(), (*int64)(req.Height))
-	if errors.Is(err, coretypes.ErrHeightNotAvailable) {
+	if errors.Is(err, coretypes.ErrHeightNotAvailable) || errors.Is(err, coretypes.ErrHeightExceedsChainHead) {
 		return nil, fmt.Errorf("%w: %w", coretypes.ErrBlockSeedNotAvailable, err)
 	}
 	if err != nil {

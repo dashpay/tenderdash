@@ -149,7 +149,7 @@ func TestRecoverBlockSeed(t *testing.T) {
 	require.NoError(t, err)
 	fewer, err := RecoverBlockSeed(chainID, blockID, valSet, shares[len(shares)-threshold:])
 	require.NoError(t, err)
-	require.True(t, seed.Equals(fewer), "a block has one seed, whoever's shares it is recovered from")
+	require.Equal(t, seed, fewer, "a block has one seed, whoever's shares it is recovered from")
 
 	_, err = RecoverBlockSeed(chainID, blockID, valSet, shares[:threshold-1])
 	require.Error(t, err)
@@ -212,4 +212,13 @@ func TestValidateLastBlockSeed(t *testing.T) {
 func TestMaxBlockSeedBytes(t *testing.T) {
 	full := &tmproto.Block{LastBlockSeed: &tmproto.BlockSeed{Height: 1<<63 - 1, Signature: make([]byte, SignatureSize)}}
 	require.LessOrEqual(t, int64(full.Size()-(&tmproto.Block{}).Size()), MaxBlockSeedBytes)
+}
+
+func TestMaxDataBytesLeavesRoomForTheSeed(t *testing.T) {
+	const maxBytes = 10000
+	without, err := MaxDataBytes(maxBytes, nil, 0, 0, false)
+	require.NoError(t, err)
+	with, err := MaxDataBytes(maxBytes, nil, 0, 0, true)
+	require.NoError(t, err)
+	require.Equal(t, without-MaxBlockSeedBytes, with)
 }

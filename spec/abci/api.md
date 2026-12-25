@@ -831,7 +831,7 @@ nondeterministic
 | app_version | [uint64](#uint64) |  | The application protocol version. |
 | last_block_height | [int64](#int64) |  | Last height persisted by FinalizeBlock. |
 | last_block_app_hash | [bytes](#bytes) |  | Application hash at the last persisted height. 32 bytes. |
-| last_block_seed_required | [bool](#bool) |  | Whether the application needs the seed of the block at last_block_height, as seed_required said when it was processed. |
+| last_block_seed_required | [bool](#bool) |  | Whether the application needs the seed of the block at last_block_height, as seed_required said when it was processed. MUST be false for a block that ran below CONSENSUS_VERSION_4, the one that activates it included, whatever seed_required said: Tenderdash ignored it there. A node that restarts or state syncs at such a block and is told otherwise stops. |
 
 
 

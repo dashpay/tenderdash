@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -29,6 +30,7 @@ import (
 	sm "github.com/dashpay/tenderdash/internal/state"
 	"github.com/dashpay/tenderdash/internal/store"
 	"github.com/dashpay/tenderdash/internal/test/factory"
+	"github.com/dashpay/tenderdash/libs/eventemitter"
 	"github.com/dashpay/tenderdash/libs/log"
 	tmcons "github.com/dashpay/tenderdash/proto/tendermint/consensus"
 	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
@@ -435,7 +437,7 @@ func TestStateBlockSeedAcrossRestarts(t *testing.T) {
 	require.NoError(t, node.blocks.SaveBlockSeed(seed))
 	node.signer.stopped.Store(true)
 	node.run(ctx, t, func(s *StateData) bool { return s.Height == last+2 })
-	require.True(t, seed.Equals(node.blocks.LoadBlock(last+1).LastBlockSeed))
+	require.Equal(t, seed, node.blocks.LoadBlock(last+1).LastBlockSeed)
 }
 
 // sealSeed is the seed of the node's block at height, whether or not it signed.
@@ -580,18 +582,24 @@ func TestStateSeedGateHoldsTheRound(t *testing.T) {
 		c.Timeout.Propose, c.Timeout.Vote = 200*time.Millisecond, 100*time.Millisecond
 		c.Timeout.ProposerHeartbeat, c.Timeout.ProposerSilence = 100*time.Millisecond, 300*time.Millisecond
 	})
+	var skipVotes atomic.Int32
+	test.cs.emitter.AddListener(roundSkipVoteEventName, func(eventemitter.EventData) error {
+		skipVotes.Add(1)
+		return nil
+	})
 	require.Never(t, func() bool {
 		s := test.stateData()
 		return s.Round != 0 || s.Step != cstypes.RoundStepNewRound || s.LastBlockSeed != nil || s.RoundSkip != nil
 	}, 1200*time.Millisecond, 10*time.Millisecond)
 	require.True(t, seedGateClosed(test.stateData()))
+	require.Zero(t, skipVotes.Load(), "the proposer is silent for want of the seed, which is nobody's fault")
 
 	require.NoError(t, test.cs.seeds.offerShare(test.share(t, 1), "peer", 0, func() bool { return true }))
 	require.NoError(t, test.cs.seeds.offerShare(test.share(t, 2), "peer", 0, func() bool { return true }))
 	test.eventually(t, cstypes.RoundStepPropose, "its own share and two more are enough")
 	seed := test.stateData().LastBlockSeed
 	require.NoError(t, seed.Verify(test.chainID, test.lastID, test.stateData().Validators))
-	require.True(t, seed.Equals(test.cs.blockStore.LoadBlockSeed(1)))
+	require.Equal(t, seed, test.cs.blockStore.LoadBlockSeed(1))
 }
 
 // Transactions reported before the height starts schedule the propose step from
@@ -669,4 +677,117 @@ func TestStateProposesLateOnceTheSeedIsKnown(t *testing.T) {
 	}
 	ensureNewProposal(t, test.proposalCh, 2, round)
 	require.NotNil(t, test.stateData().ProposalBlock.LastBlockSeed)
+}
+
+// nodeAtGate is a stopped node at height 2 that never signed the seed of block
+// 1, and its consensus state, not started.
+func nodeAtGate(ctx context.Context, t *testing.T, name string) (*seedNode, *State) {
+	t.Helper()
+	node := newSeedNode(ctx, t, name)
+	node.signer.stopped.Store(true)
+	node.run(ctx, t, func(s *StateData) bool { return s.Height == 2 && s.Step == cstypes.RoundStepNewRound })
+	proTxHash, err := node.signer.GetProTxHash(ctx)
+	require.NoError(t, err)
+	cs := newStateWithStores(dash.ContextWithProTxHash(ctx, proTxHash), t, log.NewNopLogger(), node.cfg, node.states,
+		node.signer, node.app, node.blocks)
+	return node, cs
+}
+
+// A seed from the store or the WAL is checked like one from a peer.
+func TestStateVerifiesASeedItDidNotCollect(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	node, cs := nodeAtGate(ctx, t, "block_seed_unverified_test")
+	seed := sealSeed(ctx, t, node, 1)
+	forged := &types.BlockSeed{Height: 1, Signature: slices.Clone(seed.Signature)}
+	forged.Signature[5] ^= 1
+
+	for _, tc := range []struct {
+		seed *types.BlockSeed
+		want *types.BlockSeed
+	}{{forged, nil}, {seed, seed}} {
+		require.NoError(t, node.blocks.SaveBlockSeed(tc.seed))
+		stateData := cs.GetStateData()
+		cs.adoptStoredSeed(&stateData)
+		require.Equal(t, tc.want, stateData.LastBlockSeed)
+
+		stateData = cs.GetStateData()
+		err := cs.ctrl.Dispatch(ctx, &AddBlockSeedEvent{Seed: tc.seed}, &stateData)
+		require.Equal(t, tc.want == nil, err != nil, "%v", err)
+		require.Equal(t, tc.want, stateData.LastBlockSeed)
+	}
+}
+
+// What the wave signs is the block of the stored commit, which must be the one
+// the state names.
+func TestStateCollectsNoSeedForAnotherBlock(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	_, cs := nodeAtGate(ctx, t, "block_seed_other_block_test")
+	stateData := cs.GetStateData()
+	lastBlockID := stateData.state.LastBlockID
+	stateData.state.LastBlockID.StateID = crypto.Checksum([]byte("another"))
+	require.NoError(t, stateData.Save())
+	cs.followSeed(ctx)
+	require.False(t, cs.seeds.collecting(1))
+
+	stateData.state.LastBlockID = lastBlockID
+	require.NoError(t, stateData.Save())
+	cs.followSeed(ctx)
+	require.True(t, cs.seeds.collecting(1))
+}
+
+// A seed can be stored while the node catches up, after its consensus state was
+// made.
+func TestReactorAdoptsStoredSeedWhenItSwitches(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	node, cs := nodeAtGate(ctx, t, "block_seed_switch_test")
+	require.Nil(t, cs.GetStateData().LastBlockSeed)
+	require.NoError(t, node.blocks.SaveBlockSeed(sealSeed(ctx, t, node, 1)))
+	setup(ctx, t, 1, []*State{cs}, 10).switchToConsensus(ctx)
+	require.Eventually(t, func() bool { return cs.GetStateData().Height > 2 }, 20*time.Second, time.Millisecond,
+		"nobody signs, so only the stored seed lets the node go on")
+}
+
+// recipientChannel keeps the peers it is asked to send to.
+type recipientChannel struct {
+	p2p.Channel
+	to chan types.NodeID
+}
+
+func (ch *recipientChannel) Send(_ context.Context, envelope p2p.Envelope) error {
+	ch.to <- envelope.To
+	return nil
+}
+
+func TestSeedSharesGoToMembersOnly(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, cs := nodeAtGate(ctx, t, "block_seed_members_test")
+	member, stranger := NewPeerState(log.NewNopLogger(), "member"), NewPeerState(log.NewNopLogger(), "stranger")
+	member.SetProTxHash(cs.GetStateData().Validators.Validators[0].ProTxHash)
+	stranger.SetProTxHash(crypto.RandProTxHash())
+	r := &Reactor{
+		logger:         log.NewNopLogger(),
+		state:          cs,
+		livenessOutbox: make(chan livenessSend, 2),
+		peers:          map[types.NodeID]*PeerState{"member": member, "stranger": stranger},
+	}
+	r.queueLiveness(livenessSend{msg: &tmcons.SeedShare{}, members: true})
+	r.queueLiveness(livenessSend{msg: &tmcons.BlockSeed{}})
+	ch := &recipientChannel{to: make(chan types.NodeID, 3)}
+	go r.sendLiveness(ctx, ch)
+	require.Equal(t, types.NodeID("member"), <-ch.to)
+	require.Empty(t, <-ch.to, "the seed is broadcast, and nothing was sent to the stranger")
+}
+
+func TestReplayedBlocksLoseFieldsOfLaterVersions(t *testing.T) {
+	for version, want := range map[int32][2]bool{2: {}, 3: {true, false}, 4: {true, true}} {
+		block := &types.Block{WitnessPartSetHeader: &types.PartSetHeader{}, LastBlockSeed: &types.BlockSeed{}}
+		params := *types.DefaultConsensusParams()
+		params.Version.ConsensusVersion = version
+		filterVersionedFields(block, params)
+		require.Equal(t, want, [2]bool{block.WitnessPartSetHeader != nil, block.LastBlockSeed != nil}, "version %d", version)
+	}
 }

@@ -3,6 +3,8 @@ package consensus
 import (
 	"context"
 	"errors"
+	"fmt"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -30,8 +32,9 @@ type seedWaveFixture struct {
 	privVals  []types.PrivValidator
 	blockID   types.BlockID
 	peerErrs  *chanQueue[peerErrorMsg]
+	mtx       sync.Mutex // guards the two below
 	sent      []*types.SeedShare
-	announced []seedAnnouncement
+	announced []*BlockSeedMessage
 }
 
 func newSeedWaveFixture(t *testing.T, members int) *seedWaveFixture {
@@ -49,11 +52,15 @@ func newSeedWaveFixture(t *testing.T, members int) *seedWaveFixture {
 	}
 	emitter := eventemitter.New()
 	emitter.AddListener(seedShareEventName, func(data eventemitter.EventData) error {
+		f.mtx.Lock()
+		defer f.mtx.Unlock()
 		f.sent = append(f.sent, data.(*types.SeedShare))
 		return nil
 	})
 	emitter.AddListener(blockSeedEventName, func(data eventemitter.EventData) error {
-		f.announced = append(f.announced, data.(seedAnnouncement))
+		f.mtx.Lock()
+		defer f.mtx.Unlock()
+		f.announced = append(f.announced, data.(*BlockSeedMessage))
 		return nil
 	})
 	f.seedWave = newSeedWave(log.NewNopLogger(), NopMetrics(), emitter, f.peerErrs)
@@ -129,7 +136,7 @@ func TestSeedWaveRecoversTheSeedFromSharesOfPeers(t *testing.T) {
 	require.NotNil(t, seed)
 	require.NoError(t, seed.Verify(seedTestChainID, f.blockID, f.valSet))
 	require.Len(t, f.announced, 1)
-	require.Equal(t, []byte(f.valSet.QuorumHash), f.announced[0].quorumHash)
+	require.Equal(t, f.valSet.QuorumHash, f.announced[0].QuorumHash)
 	require.Len(t, f.known(), 1, "the consensus goroutine is woken")
 	require.Nil(t, f.seedOf(9))
 
@@ -226,14 +233,14 @@ func TestSeedWaveRefusesForgedInput(t *testing.T) {
 	require.EqualValues(t, len(forgeries), charged.Load())
 	require.Empty(t, f.sent, "nothing forged is passed on")
 
-	forgedSeed := seedAnnouncement{
-		seed:       &types.BlockSeed{Height: 8, Signature: f.share(t, 0, 8).Signature},
-		quorumHash: f.valSet.QuorumHash,
+	forgedSeed := &BlockSeedMessage{
+		Seed:       &types.BlockSeed{Height: 8, Signature: f.share(t, 0, 8).Signature},
+		QuorumHash: f.valSet.QuorumHash,
 	}
 	f.offerSeed(forgedSeed, "seed forger", 1, func() bool { return true })
 	require.ErrorIs(t, f.verifyAll(), types.ErrBlockSeedInvalidSignature)
 	require.Nil(t, f.seedOf(8))
-	f.offerSeed(seedAnnouncement{seed: forgedSeed.seed, quorumHash: stranger.valSet.QuorumHash}, "peer", 1,
+	f.offerSeed(&BlockSeedMessage{Seed: forgedSeed.Seed, QuorumHash: stranger.valSet.QuorumHash}, "peer", 1,
 		func() bool { return true })
 	require.Empty(t, f.inbox, "a seed of another quorum is not checked")
 }
@@ -265,9 +272,9 @@ func TestSeedWaveWithoutKeySharesTakesTheSeed(t *testing.T) {
 	require.NoError(t, f.offer(shares[0], "peer"))
 	require.Empty(t, f.sent)
 
-	f.offerSeed(seedAnnouncement{seed: seed, quorumHash: f.valSet.QuorumHash}, "peer", 1, func() bool { return true })
+	f.offerSeed(&BlockSeedMessage{Seed: seed, QuorumHash: f.valSet.QuorumHash}, "peer", 1, func() bool { return true })
 	require.NoError(t, f.verifyAll())
-	require.True(t, seed.Equals(f.seedOf(8)))
+	require.Equal(t, seed, f.seedOf(8))
 	require.Len(t, f.announced, 1, "and passes it on")
 }
 
@@ -296,6 +303,38 @@ func TestSeedWavePassesAShareOnAgain(t *testing.T) {
 	clock.Advance(time.Millisecond)
 	require.NoError(t, f.offer(f.share(t, 0, 8), "peer"))
 	require.Len(t, f.sent, 3)
+
+	// However long the seed takes, a share is due again within a bounded time.
+	for range 10 {
+		clock.Advance(maxSeedRelayIntervals * target.interval)
+		sent := len(f.sent)
+		require.NoError(t, f.offer(f.share(t, 0, 8), "peer"))
+		require.Len(t, f.sent, sent+1)
+	}
+}
+
+// Every peer passes on every share, so a node behind them gets many copies. A
+// peer pays only for a share this node keeps.
+func TestSeedWaveChargesForNewSharesOnly(t *testing.T) {
+	f := newSeedWaveFixture(t, 4)
+	f.follow(8, f.valSet)
+	share := f.share(t, 0, 8)
+	var charged int
+	charge := func() bool { charged++; return true }
+	for i := range 20 {
+		require.NoError(t, f.offerShare(share, types.NodeID(fmt.Sprint(i)), 1, charge))
+	}
+	require.Equal(t, 1, charged)
+	require.Equal(t, 1, f.countEarly())
+	require.NoError(t, f.offerShare(f.share(t, 1, 8), "poor", 1, func() bool { return false }))
+	require.Equal(t, 1, f.countEarly(), "a peer that cannot pay has nothing kept")
+
+	f.start(f.newTarget(t, 8))
+	require.NoError(t, f.verifyAll())
+	for i := range 20 {
+		require.NoError(t, f.offerShare(share, types.NodeID(fmt.Sprint(i)), 1, charge))
+	}
+	require.Equal(t, 1, charged, "nor for a copy of a counted share")
 }
 
 // flakySeedSigner fails the first signatures it is asked for.
@@ -374,17 +413,12 @@ func TestSeedWaveOfALargeQuorumNeedsNoResend(t *testing.T) {
 }
 
 func TestSeedShareInterval(t *testing.T) {
-	f := newSeedWaveFixture(t, 1)
-	blocks := &statemocks.BlockStore{}
-	blocks.On("LoadSeenCommitAt", int64(8)).Return(types.NewCommit(8, 0, f.blockID, nil, nil))
 	for propose, want := range map[time.Duration]time.Duration{
 		40 * time.Millisecond: 250 * time.Millisecond,
 		4 * time.Second:       500 * time.Millisecond,
 		50 * time.Second:      time.Second,
 	} {
-		target, err := newSeedTarget(blocks, seedTestChainID, 8, f.valSet, f.valSet, types.TimeoutParams{Propose: propose})
-		require.NoError(t, err)
-		require.Equal(t, want, target.interval, "propose timeout %v", propose)
+		require.Equal(t, want, seedShareInterval(types.TimeoutParams{Propose: propose}), "propose timeout %v", propose)
 	}
 }
 

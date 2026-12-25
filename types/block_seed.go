@@ -1,7 +1,6 @@
 package types
 
 import (
-	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -160,14 +159,6 @@ func (s *BlockSeed) Verify(chainID string, blockID BlockID, valSet *ValidatorSet
 		return ErrBlockSeedInvalidSignature
 	}
 	return nil
-}
-
-// Equals reports whether both are the same seed, both absent included.
-func (s *BlockSeed) Equals(other *BlockSeed) bool {
-	if s == nil || other == nil {
-		return s == other
-	}
-	return s.Height == other.Height && bytes.Equal(s.Signature, other.Signature)
 }
 
 func (s *BlockSeed) String() string {
