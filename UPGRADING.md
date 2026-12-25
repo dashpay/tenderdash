@@ -352,22 +352,54 @@ limit and this assembly deadline.
 Each p2p channel also bounds the bytes the router accounts for inbound messages
 it holds for that channel, from receipt until the channel's reactor takes them.
 Each message is accounted, before it is decoded, as its receive buffer
-capacity plus its encoded length plus 1 KiB. These are accounted bytes, not a
-heap measurement. When a channel's cap is full, new messages on that channel
-are dropped and counted in `p2p_router_channel_recv_bytes_dropped_msgs`; other
-channels and the sender's connection are unaffected.
+capacity plus the larger of its encoded length plus 1 KiB and the
+estimated memory for decoding it. These are accounted bytes, not a
+heap measurement. One peer may hold at most two thirds of a channel's cap, or
+one maximum-size message plus 1 MiB if that is more (block sync: half of the
+cap), so that messages of other peers still fit in the cap. With the default
+`queue-type = "priority"`, one peer may also hold at most two thirds of the
+messages that a channel's queue has room for. The messages of a peer that
+disconnects count until they are taken, also if it reconnects. Messages that do not fit in what is left of a
+channel's cap, or of the sender's share, are dropped and counted in
+`p2p_router_channel_recv_bytes_dropped_msgs`; other channels and the sender's
+connection are unaffected.
 `p2p_router_channel_recv_bytes` reports the bytes accounted for each channel.
 
-The caps are fixed per channel and do not scale with `recv-budget-bytes`: one
-maximum-size response for block sync, 100 MiB for consensus block parts, 72 MiB
-for consensus votes, and room for two maximum-size messages (at least 16 MiB)
-on every other channel. The node logs each channel's cap at debug level when it opens.
+The block sync cap follows the consensus parameters in force at the next height
+to apply. It has room for two responses of the maximum size, one of them from
+one peer. That size is `block.max_bytes` plus 1 MiB for the commit, or
+`block.max_witness_bytes` if that is more. The cap is at least 64 MiB, which it
+is for blocks of up to about 9 MiB, for example with the 2 MiB blocks of Dash
+Platform. It is 134 MiB with the default `block.max_bytes` of 21 MiB and at most
+402 MiB. When the parameters lower it, messages already held stay, and new ones
+are dropped until they fit.
+
+When `block.max_bytes` is raised to more than about 9 MiB, a node that is block
+syncing across the change may drop larger blocks that it fetched ahead, until
+the change is applied. It requests them again after a timeout of 60 seconds. A
+peer with five failed requests in a row is removed from block sync and, if still
+connected, returns with its next status. With three or fewer peers serving
+blocks, the node can then switch to consensus before it has caught up; restart
+it to continue block sync. The 2 MiB blocks of Dash Platform are not affected.
+
+The byte limit of the `priority` queue, 20 MB, is separate and is not divided
+between peers. When one peer's messages reach it, for example on the consensus
+data and chunk channels, or on block sync with large blocks, the router stops
+reading from every peer that sends on that channel until the reactor takes some.
+It also drops any single response over 20 MB, so block sync needs
+`queue-type = "fifo"` to receive larger blocks.
+
+The other caps are fixed per channel and do not scale with `recv-budget-bytes`:
+100 MiB for consensus block parts, 96 MiB for consensus votes, room for three
+maximum-size messages (at least 24 MiB) for mempool, snapshots and chunks, and
+room for two (at least 16 MiB) on every other channel. The node logs each
+channel's cap and the share of one peer at debug level when it opens.
 The vote cap is sized for votes carrying `THRESHOLD_RECOVER_RAW` (signature
 request) extensions, which Dash Platform uses. An application whose vote
 extensions are larger, such as `THRESHOLD_RECOVER`, can raise
 `RecvQueueBytes` in the vote channel's descriptor
 (`internal/p2p/channel_params.go`) in its build.
-`recv-budget-bytes = 0` disables the caps as well.
+`recv-budget-bytes = 0` disables the caps and shares as well.
 
 ## v2.0.0
 

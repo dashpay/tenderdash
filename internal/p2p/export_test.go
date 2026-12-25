@@ -6,6 +6,8 @@ func (r *Router) RecvQueueBytesLimit(chID ChannelID) int64 {
 	r.channelMtx.RLock()
 	defer r.channelMtx.RUnlock()
 	if b := r.channelRecvBudgets[chID]; b != nil {
+		b.peerMtx.Lock()
+		defer b.peerMtx.Unlock()
 		return b.limit
 	}
 	return 0

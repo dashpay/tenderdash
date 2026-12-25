@@ -83,7 +83,7 @@ type Metrics struct {
 	// Bytes the router accounts for inbound messages a channel holds until its
 	// reactor takes them.
 	RouterChannelRecvBytes metrics.Gauge `metrics_labels:"ch_id"`
-	// Inbound messages dropped because the channel's inbound byte cap was full.
+	// Inbound messages dropped because they did not fit in the channel's inbound byte cap or the sender's share of the channel.
 	RouterChannelRecvBytesDroppedMsgs metrics.Counter `metrics_labels:"ch_id"`
 }
 

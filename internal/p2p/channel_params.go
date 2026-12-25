@@ -58,6 +58,10 @@ const (
 	blockSyncMsgSize = types.MaxBlockSizeBytes +
 		p2pproto.BlockResponseMessagePrefixSize +
 		p2pproto.BlockResponseMessageFieldKeySize
+	// decodeMargin covers what a message with a large payload takes once decoded
+	// beyond its encoded size: allocation rounding and the structures around the
+	// payload.
+	decodeMargin = 1 << 20
 )
 
 // ChannelDescriptors returns a map of all supported descriptors
@@ -76,8 +80,10 @@ func ChannelDescriptors(cfg *config.Config) map[ChannelID]*ChannelDescriptor {
 			SendQueueCapacity:   4,
 			RecvBufferCapacity:  1024,
 			RecvMessageCapacity: blockSyncMsgSize,
-			// Room for one maximum-size response; a dropped response is requested again.
-			RecvQueueBytes: recvChargeBytes(blockSyncMsgSize, blockSyncMsgSize),
+			// Used until block sync sets the size of the largest regular response (see
+			// Router.SetRecvResponseSize): room for one response of the maximum size,
+			// which is one peer's share, and for messages of other peers.
+			RecvQueueBytes: recvChargeBytes(blockSyncMsgSize, blockSyncMsgSize) + decodeMargin + minRecvQueueBytes,
 			Name:           "blockSync",
 		},
 		MempoolChannel: {
@@ -85,6 +91,7 @@ func ChannelDescriptors(cfg *config.Config) map[ChannelID]*ChannelDescriptor {
 			Priority:            2, // 5
 			RecvMessageCapacity: mempoolBatchSize(cfg.Mempool.MaxTxBytes),
 			RecvBufferCapacity:  1000,
+			RecvQueueBytes:      twoMessagesPerPeerRecvBytes(mempoolBatchSize(cfg.Mempool.MaxTxBytes)),
 			Name:                "mempool",
 			EnqueueTimeout:      cfg.Mempool.TxEnqueueTimeout,
 		},
@@ -109,6 +116,7 @@ func StatesyncChannelDescriptors() map[ChannelID]*ChannelDescriptor {
 			SendQueueCapacity:   10,
 			RecvMessageCapacity: snapshotMsgSize,
 			RecvBufferCapacity:  128,
+			RecvQueueBytes:      twoMessagesPerPeerRecvBytes(snapshotMsgSize),
 			Name:                "snapshot",
 		},
 		ChunkChannel: {
@@ -117,6 +125,7 @@ func StatesyncChannelDescriptors() map[ChannelID]*ChannelDescriptor {
 			SendQueueCapacity:   4,
 			RecvMessageCapacity: chunkMsgSize,
 			RecvBufferCapacity:  128,
+			RecvQueueBytes:      twoMessagesPerPeerRecvBytes(chunkMsgSize),
 			Name:                "chunk",
 		},
 		LightBlockChannel: {
@@ -175,7 +184,7 @@ func ConsensusChannelDescriptors() map[ChannelID]*ChannelDescriptor {
 			// THRESHOLD_RECOVER_RAW (signature request) extensions, the type Dash
 			// Platform uses. Applications with larger extensions, such as
 			// THRESHOLD_RECOVER, should raise this cap.
-			RecvQueueBytes: 72 << 20,
+			RecvQueueBytes: 96 << 20,
 			Name:           "vote",
 		},
 		VoteSetBitsChannel: {

@@ -660,7 +660,9 @@ type ChannelDescriptor struct {
 
 	// RecvQueueBytes bounds the bytes of inbound messages the router holds for
 	// the channel until its reactor takes them; messages over it are dropped.
-	// Zero selects room for two maximum-size messages, at least 16 MiB.
+	// Zero selects room for two maximum-size messages, at least 16 MiB. One peer
+	// may hold two thirds of it, or one maximum-size message plus 1 MiB if that
+	// is more. Router.SetRecvResponseSize replaces it.
 	RecvQueueBytes int64
 
 	// Human readable name of the channel, used in logging and
