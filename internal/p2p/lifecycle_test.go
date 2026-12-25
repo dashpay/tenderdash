@@ -60,8 +60,8 @@ func TestRouterWaitDrainsAcceptedConnection(t *testing.T) {
 }
 
 func TestPriorityQueueClosedDrainsDeliveryCallback(t *testing.T) {
-	// With no byte capacity, the queue drops every non-empty envelope.
-	q := newPQScheduler(NopMetrics(), newMetricsLabelCache(), testPQPriority, 0, 0, 0, 1, overflowDrop)
+	// With no room for an envelope, the queue drops every one.
+	q := newPQScheduler(NopMetrics(), newMetricsLabelCache(), testPQPriority, 0, 0, 0, 0, overflowDrop)
 	q.start(context.Background())
 	entered, release := make(chan struct{}), make(chan struct{})
 	defer func() { close(release); q.close(); <-q.closed() }()

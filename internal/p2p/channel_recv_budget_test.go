@@ -500,12 +500,11 @@ func chargedEnvelope(t *testing.T, b *channelRecvBudget, n int64) Envelope {
 
 func TestPQSchedulerDropsReleaseRecvCharge(t *testing.T) {
 	b := newChannelRecvBudget(1000, discard.NewGauge())
-	s := newPQScheduler(NopMetrics(), newMetricsLabelCache(), testPQPriority, 1, 1, 5, 1, overflowWait)
-	oversize := chargedEnvelope(t, b, 10)
-	oversize.Message = &testMessage{Value: "too large"}
-	s.admit(oversize)
-	require.Zero(t, b.used(), "an oversized message must release its charge")
+	full := newPQScheduler(NopMetrics(), newMetricsLabelCache(), testPQPriority, 0, 0, 5, 0, overflowDrop)
+	full.admit(chargedEnvelope(t, b, 10))
+	require.Zero(t, b.used(), "a dropped message must release its charge")
 
+	s := newPQScheduler(NopMetrics(), newMetricsLabelCache(), testPQPriority, 1, 1, 5, 1, overflowWait)
 	// Fill the output buffer, the queue, the pending slot and the input buffer.
 	s.admit(chargedEnvelope(t, b, 10))
 	s.admit(chargedEnvelope(t, b, 10))

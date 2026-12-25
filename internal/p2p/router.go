@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net"
 	"reflect"
 	"runtime"
@@ -256,7 +257,12 @@ func (r *Router) createQueueFactory(ctx context.Context) (func(size int, overflo
 			if size%2 != 0 {
 				size++
 			}
-			q := newPQScheduler(r.metrics, r.lc, r.channelPriority, uint(size)/2, uint(size)/2, defaultCapacity, maxLen, overflow)
+			capacity := defaultCapacity
+			if overflow == overflowWait && !r.options.RecvQueueBytesDisabled {
+				// An inbound queue: the channel's receive budget bounds its bytes.
+				capacity = math.MaxUint
+			}
+			q := newPQScheduler(r.metrics, r.lc, r.channelPriority, uint(size)/2, uint(size)/2, capacity, maxLen, overflow)
 			q.start(ctx)
 			return q
 		}, nil

@@ -310,20 +310,37 @@ func TestPQSchedulerGivesFreeOutputSlotToHigherPriorityArrival(t *testing.T) {
 	require.Equal(t, []string{"h", "l1", "l2"}, order)
 }
 
-// An Envelope larger than the byte capacity is dropped even when it outranks a
-// queued one and the output has a free slot.
-func TestPQSchedulerDropsOversizedHigherPriorityArrival(t *testing.T) {
-	// Not started: the test calls admit itself while the output has one free slot.
-	q := newPQScheduler(NopMetrics(), newMetricsLabelCache(), testPQPriority, 0, 1, 10, 2, overflowDrop)
-	q.admit(Envelope{ChannelID: 0x01, Message: &testMessage{Value: "l1"}})
-	q.admit(Envelope{ChannelID: 0x02, Message: &testMessage{Value: "larger than the capacity"}})
+// An Envelope larger than the queue's byte capacity is queued alone: it
+// replaces queued Envelopes of lower priority, and is dropped if one of its
+// priority or higher is queued.
+func TestPQSchedulerAdmitsOversizedEnvelopeAlone(t *testing.T) {
+	large := &testMessage{Value: "larger than the capacity"}
+	for _, tc := range []struct {
+		name   string
+		queued ChannelID
+		want   []string
+	}{
+		{"empty queue", 0, []string{large.Value}},
+		{"lower priority queued", 0x01, []string{large.Value}},
+		{"same priority queued", 0x02, []string{"a", "b"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Not started and without an output buffer: nothing is handed off.
+			q := newPQScheduler(NopMetrics(), newMetricsLabelCache(), testPQPriority, 0, 0, 10, 4, overflowDrop)
+			if tc.queued != 0 {
+				q.admit(Envelope{ChannelID: tc.queued, Message: &testMessage{Value: "a"}})
+				q.admit(Envelope{ChannelID: tc.queued, Message: &testMessage{Value: "b"}})
+			}
+			q.admit(Envelope{ChannelID: 0x02, Message: large})
+			q.admit(Envelope{ChannelID: 0x01, Message: &testMessage{Value: "too much"}})
 
-	require.Equal(t, "l1", receivePQ(t, q).Message.(*testMessage).Value)
-	require.Zero(t, q.length, "the oversized envelope must not be queued")
-	select {
-	case e := <-q.dequeue():
-		t.Fatalf("unexpected envelope %v", e.Message)
-	default:
+			held := heldPQ(q)
+			got := make([]string, 0, len(held))
+			for _, held := range held {
+				got = append(got, held.msg().Value)
+			}
+			require.Equal(t, tc.want, got)
+		})
 	}
 }
 
@@ -354,21 +371,33 @@ func TestPQSchedulerWaitStopsInputAndReleasesOnClose(t *testing.T) {
 	require.Len(t, released, held)
 }
 
-func TestPQSchedulerWaitDropsEnvelopeLargerThanCapacity(t *testing.T) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
+// With overflowWait, an Envelope larger than the byte capacity waits until the
+// queue is empty, and the next one waits for it.
+func TestPQSchedulerWaitQueuesOversizedEnvelopeAlone(t *testing.T) {
 	metrics, drops := metricsCountingDrops()
-	msg := &testMessage{Value: "too large"}
-	q := newPQScheduler(metrics, newMetricsLabelCache(), testPQPriority, 1, 0, uint(proto.Size(msg))-1, 4, overflowWait)
-	q.start(ctx)
-	defer q.close()
-
-	e := Envelope{ChannelID: 0x01, Message: msg}
-	dropped := e.EnableDeliveryNotification()
-	enqueuePQ(t, ctx, q, e)
-	waitPQAdmitted(t, ctx, q)
-	<-dropped
-	requireQueueDrops(t, drops, map[string]float64{"1": 1})
+	// Not started and without an output buffer: the test takes the next envelope.
+	q := newPQScheduler(metrics, newMetricsLabelCache(), testPQPriority, 0, 0, 10, 4, overflowWait)
+	take := func() string {
+		value := q.next().msg().Value
+		q.pop()
+		if pending := q.pending; pending != nil {
+			q.pending = nil
+			q.place(pending)
+		}
+		return value
+	}
+	const large = "larger than the capacity"
+	for _, value := range []string{"a", large} {
+		q.admit(Envelope{ChannelID: 0x01, Message: &testMessage{Value: value}})
+	}
+	require.NotNil(t, q.pending)
+	require.Equal(t, "a", take())
+	require.Nil(t, q.pending)
+	q.admit(Envelope{ChannelID: 0x01, Message: &testMessage{Value: "b"}})
+	require.NotNil(t, q.pending)
+	require.Equal(t, large, take())
+	require.Equal(t, "b", take())
+	requireQueueDrops(t, drops, map[string]float64{"1": 0})
 }
 
 func TestPQSchedulerEmptyQueueAdmitsStateSyncChunk(t *testing.T) {
