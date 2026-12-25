@@ -41,7 +41,7 @@ func TestTxFilter(t *testing.T) {
 			require.NoError(t, err)
 			tx := types.Tx(tmrand.Bytes(tc.bytes))
 			// Read MaxDataBytes, for debugging/logging only
-			maxDataBytes, err := types.MaxDataBytes(state.ConsensusParams.Block.MaxBytes, nil, 0, 0)
+			maxDataBytes, err := types.MaxDataBytes(state.ConsensusParams.Block.MaxBytes, nil, 0, 0, false)
 			require.NoError(t, err)
 
 			f := sm.TxPreCheckForState(state)
@@ -60,7 +60,7 @@ func TestTxFilterReservesWitnessHeader(t *testing.T) {
 	genDoc := factory.MinimalGenesisDoc()
 	state, err := sm.MakeGenesisState(&genDoc)
 	require.NoError(t, err)
-	legacyMax, err := types.MaxDataBytes(state.ConsensusParams.Block.MaxBytes, nil, 0, 0)
+	legacyMax, err := types.MaxDataBytes(state.ConsensusParams.Block.MaxBytes, nil, 0, 0, false)
 	require.NoError(t, err)
 
 	state.ConsensusParams.Version.ConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)

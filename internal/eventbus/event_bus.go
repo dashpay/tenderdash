@@ -201,6 +201,10 @@ func (b *EventBus) PublishEventEvidenceValidated(evidence types.EventDataEvidenc
 	return b.Publish(types.EventEvidenceValidatedValue, evidence)
 }
 
+func (b *EventBus) PublishEventBlockSeed(data types.EventDataBlockSeed) error {
+	return b.Publish(types.EventBlockSeedValue, data)
+}
+
 func (b *EventBus) PublishEventCommit(data types.EventDataCommit) error {
 	return b.Publish(types.EventCommitValue, data)
 }

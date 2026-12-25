@@ -26,6 +26,9 @@ type Config struct {
 	// ProposeNextBlockImmediately makes every FinalizeBlock response ask Tenderdash
 	// to propose the next height without waiting for transactions.
 	ProposeNextBlockImmediately bool `toml:"propose_next_block_immediately"`
+	// BlockSeedInterval makes the application ask for the seed of every block
+	// whose height is a multiple of it.
+	BlockSeedInterval int64 `toml:"block_seed_interval"`
 	// FinalizeHold holds the first FinalizeBlock call for this long while the
 	// node keeps networking; zero disables it. Requires the builtin protocol.
 	FinalizeHold time.Duration `toml:"finalize_hold"`
@@ -53,6 +56,7 @@ func (cfg *Config) App() *kvstore.Config {
 		PersistInterval:  cfg.PersistInterval,
 
 		ProposeNextBlockImmediately: cfg.ProposeNextBlockImmediately,
+		BlockSeedInterval:           cfg.BlockSeedInterval,
 		// dash params
 		ThesholdPublicKeyUpdate: cfg.ThesholdPublicKeyUpdate,
 		QuorumHashUpdate:        cfg.QuorumHashUpdate,

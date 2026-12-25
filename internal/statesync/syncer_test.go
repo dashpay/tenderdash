@@ -19,6 +19,7 @@ import (
 	tmbytes "github.com/dashpay/tenderdash/libs/bytes"
 	"github.com/dashpay/tenderdash/libs/log"
 	ssproto "github.com/dashpay/tenderdash/proto/tendermint/statesync"
+	tmproto "github.com/dashpay/tenderdash/proto/tendermint/types"
 	"github.com/dashpay/tenderdash/types"
 	"github.com/dashpay/tenderdash/version"
 )
@@ -67,6 +68,16 @@ func (suite *SyncerTestSuite) SetupTest() {
 }
 
 func (suite *SyncerTestSuite) TestSyncAny() {
+	suite.syncAny(types.MaxConsensusVersion, true)
+}
+
+// What the application says about the seed counts from the version that has
+// seeds.
+func (suite *SyncerTestSuite) TestSyncAnyBeforeBlockSeeds() {
+	suite.syncAny(int32(tmproto.VersionParams_CONSENSUS_VERSION_3), false)
+}
+
+func (suite *SyncerTestSuite) syncAny(consensusVersion int32, seedRequired bool) {
 	if testing.Short() {
 		suite.T().Skip("skipping test in short mode")
 	}
@@ -97,6 +108,7 @@ func (suite *SyncerTestSuite) TestSyncAny() {
 		ConsensusParams:                  *types.DefaultConsensusParams(),
 		LastHeightConsensusParamsChanged: 1,
 	}
+	state.ConsensusParams.Version.ConsensusVersion = consensusVersion
 	commit := &types.Commit{
 		Height:  1,
 		BlockID: types.BlockID{Hash: []byte("blockhash")},
@@ -266,6 +278,8 @@ func (suite *SyncerTestSuite) TestSyncAny() {
 			AppVersion:       testAppVersion,
 			LastBlockHeight:  1,
 			LastBlockAppHash: []byte("app_hash"),
+			// Nothing but the restored application knows this.
+			LastBlockSeedRequired: true,
 		}, nil)
 
 	newState, lastCommit, err := suite.syncer.SyncAny(ctx, 0, 0, func() error { return nil })
@@ -274,6 +288,7 @@ func (suite *SyncerTestSuite) TestSyncAny() {
 	suite.Require().Equal([]int{0: 2, 1: 1, 2: 1, 3: 1}, chunkRequests)
 
 	expectState := state
+	expectState.LastBlockSeedRequired = seedRequired
 	suite.Require().Equal(expectState, newState)
 	suite.Require().Equal(commit, lastCommit)
 
@@ -909,7 +924,7 @@ func (suite *SyncerTestSuite) TestSyncerVerifyApp() {
 				On("Info", mock.Anything, &proxy.RequestInfo).
 				Once().
 				Return(tc.response, tc.err)
-			err := suite.syncer.verifyApp(ctx, s, appVersion)
+			_, err := suite.syncer.verifyApp(ctx, s, appVersion)
 			unwrapped := errors.Unwrap(err)
 			if unwrapped != nil {
 				err = unwrapped

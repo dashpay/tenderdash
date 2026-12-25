@@ -99,6 +99,34 @@ func roundSkipGossipHandler(
 	}
 }
 
+// blockSeedGossipHandler sends the seed the block of this node's height must
+// carry to a peer at that height that is not known to hold it.
+//
+// A seed is broadcast once, by each node that learns it. A peer that missed
+// every broadcast, or connected later, would otherwise wait for it until the
+// block arrives, and a node outside the quorum cannot recover it from shares.
+func blockSeedGossipHandler(
+	ps *PeerState,
+	logger log.Logger,
+	send func(ctx context.Context, msg proto.Message) error,
+) gossipHandlerFunc {
+	return func(ctx context.Context, stateData StateData) {
+		seed := stateData.LastBlockSeed
+		if seed == nil || ps.HasBlockSeed(seed.Height) {
+			return
+		}
+		prs := ps.GetRoundState()
+		committing := prs.Height == seed.Height && prs.Step == cstypes.RoundStepApplyCommit
+		if prs.Height != stateData.Height && !committing {
+			return
+		}
+		msg := (&BlockSeedMessage{Seed: seed, QuorumHash: stateData.LastValidators.QuorumHash}).toProto()
+		if err := send(ctx, msg); err != nil {
+			logger.Debug("cannot send block seed to a peer", "height", seed.Height, "err", err)
+		}
+	}
+}
+
 // roundVoteResendGossipHandler sends a validator peer at this node's height
 // one vote of the peer's round at every pass, while the peer waits for
 // transactions in this node's round, which a skip certificate began, or is in

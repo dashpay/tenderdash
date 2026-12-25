@@ -14,6 +14,9 @@ import (
 
 const segregatedWitnessVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
 
+// blockSeedVersion is the consensus version that gives blocks a seed.
+const blockSeedVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_4)
+
 // witnessBasesAtStore is an optional block store interface that computes both
 // witness bases as of a given height from a single consistent snapshot.
 type witnessBasesAtStore interface {
@@ -28,25 +31,31 @@ type RPCWitness interface {
 }
 
 // checkWitnessesInForce reports whether the segregated witness rules are known
-// to apply at height. When the state store records the non-pruned consensus
-// version 3 activation height, height is compared directly against it, so
+// to apply at height (see checkVersionInForce).
+func (env *Environment) checkWitnessesInForce(height int64) (bool, error) {
+	return env.checkVersionInForce(height, segregatedWitnessVersion)
+}
+
+// checkVersionInForce reports whether consensus version, or a later one, is
+// known to apply at height. When the state store records the non-pruned
+// activation height of version, height is compared directly against it, so
 // pruning blocks and consensus parameters past activation never loses the
 // boundary. Otherwise, including if reading the activation record fails, it
 // checks the stored consensus parameters at height and, if those are absent,
-// any non-pruned post-v3 state-sync bootstrap lower bound, never inferring a
+// any non-pruned state-sync bootstrap lower bound of version, never inferring a
 // pruned height's version from later base or tip parameters and never
 // backdating a bootstrap bound to heights before bootstrap. When consensus
 // parameters for height are absent and reading activation or bootstrap history
 // fails without a bootstrap bound covering height, it returns a wrapped error
 // instead of treating the height as legacy.
-func (env *Environment) checkWitnessesInForce(height int64) (bool, error) {
+func (env *Environment) checkVersionInForce(height int64, version int32) (bool, error) {
 	if env.StateStore == nil {
 		return false, nil
 	}
 	as, hasActivationStore := env.StateStore.(sm.ConsensusVersionActivationStore)
 	var activationErr error
 	if hasActivationStore {
-		activationHeight, found, err := as.LoadConsensusVersionActivationHeight(segregatedWitnessVersion)
+		activationHeight, found, err := as.LoadConsensusVersionActivationHeight(version)
 		if err != nil {
 			activationErr = err
 		} else if found {
@@ -59,10 +68,10 @@ func (env *Environment) checkWitnessesInForce(height int64) (bool, error) {
 			env.Logger.Warn("failed to load consensus version activation height; using consensus params for height",
 				"height", height, "err", activationErr)
 		}
-		return params.Version.SegregatedWitnessEnabled(), nil
+		return params.Version.ConsensusVersion >= version, nil
 	}
 	if hasActivationStore {
-		knownFrom, found, knownErr := as.LoadConsensusVersionKnownFromHeight(segregatedWitnessVersion)
+		knownFrom, found, knownErr := as.LoadConsensusVersionKnownFromHeight(version)
 		if knownErr != nil {
 			if activationErr != nil {
 				return false, fmt.Errorf(
@@ -94,24 +103,35 @@ func (env *Environment) checkWitnessesInForce(height int64) (bool, error) {
 // apply at height for callers that degrade best-effort rather than failing the
 // request on activation-history read errors.
 func (env *Environment) witnessesInForce(height int64) bool {
-	inForce, err := env.checkWitnessesInForce(height)
+	return env.versionInForce(height, segregatedWitnessVersion)
+}
+
+// versionInForce is witnessesInForce for any consensus version.
+func (env *Environment) versionInForce(height int64, version int32) bool {
+	inForce, err := env.checkVersionInForce(height, version)
 	if err != nil {
 		if env.Logger != nil {
-			env.Logger.Error("witness fields hidden: failed to determine segregated witness applicability",
-				"height", height, "err", err)
+			env.Logger.Error("block fields hidden: failed to determine whether a consensus version applies",
+				"height", height, "version", version, "err", err)
 		}
 		return false
 	}
 	return inForce
 }
 
-// blockView returns block without the witness fields that the rules in force
-// at its height do not define. Stored block bytes from before activation may
-// carry a commitment sent by a peer, which releases without segregated witness
-// ignore. block must not be shared: it is changed in place.
+// blockView returns block without the fields that the rules in force at its
+// height do not define. Stored block bytes from before activation may carry
+// what a peer sent there, which releases without the field ignore. block must
+// not be shared: it is changed in place.
 func (env *Environment) blockView(block *types.Block) *types.Block {
-	if block != nil && block.WitnessPartSetHeader != nil && !env.witnessesInForce(block.Height) {
+	if block == nil {
+		return nil
+	}
+	if block.WitnessPartSetHeader != nil && !env.witnessesInForce(block.Height) {
 		block.WitnessPartSetHeader = nil
+	}
+	if block.LastBlockSeed != nil && !env.versionInForce(block.Height, blockSeedVersion) {
+		block.LastBlockSeed = nil
 	}
 	return block
 }

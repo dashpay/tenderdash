@@ -66,6 +66,7 @@ func isPeerFloodableError(err error) bool {
 		errors.Is(err, errMalformedLivenessMessage) ||
 		errors.Is(err, types.ErrRoundSkipCertificateInvalidSignature) ||
 		errors.Is(err, errRoundSkipVoteWrongValidator) ||
+		errors.Is(err, errSeedShareWrongValidator) ||
 		// A certificate naming another quorum is refused before any signature
 		// is read, as a commit for another quorum is below.
 		errors.Is(err, types.ErrRoundSkipCertificateWrongQuorum) ||
@@ -96,6 +97,7 @@ type msgInfoDispatcher struct {
 	commitHandler    msgHandlerFunc
 	roundSkipHandler msgHandlerFunc
 	livenessHandler  msgHandlerFunc
+	seedHandler      msgHandlerFunc
 }
 
 // livenessMessageFunc takes a proposer heartbeat or round skip vote from a peer.
@@ -117,6 +119,8 @@ func (c *msgInfoDispatcher) match(m Message) (msgHandlerFunc, error) {
 		return c.roundSkipHandler, nil
 	case *ProposerHeartbeatMessage, *RoundSkipVoteMessage:
 		return c.livenessHandler, nil
+	case *BlockSeedMessage:
+		return c.seedHandler, nil
 	}
 	return nil, fmt.Errorf("got unknown %T type", m)
 }
@@ -180,6 +184,7 @@ func newMsgInfoDispatcher(
 		commitHandler:    commitHandler,
 		roundSkipHandler: roundSkipHandler,
 		livenessHandler:  livenessHandler,
+		seedHandler:      withMiddleware(blockSeedMessageHandler(ctrl), mws...),
 	}
 }
 
@@ -230,6 +235,19 @@ func roundSkipCertificateMessageHandler(ctrl *Controller, budget types.Verificat
 		msg := envelope.Msg.(*RoundSkipCertificateMessage)
 		ctx = ctxWithPeerVerificationBudget(ctx, envelope.PeerID, envelope.fromReplay, budget)
 		event := &AddRoundSkipCertificateEvent{Certificate: msg.Certificate, Verified: envelope.PeerID == ""}
+		if !envelope.fromReplay {
+			event.Record = envelope.msgInfo
+		}
+		return ctrl.Dispatch(ctx, event, stateData)
+	}
+}
+
+// blockSeedMessageHandler hands the seed of the last block to the state machine.
+// Only the node itself sends one here, once the seed wave verified it: a seed
+// from a peer goes to the wave. One replayed from the WAL is verified again.
+func blockSeedMessageHandler(ctrl *Controller) msgHandlerFunc {
+	return func(ctx context.Context, stateData *StateData, envelope msgEnvelope) error {
+		event := &AddBlockSeedEvent{Seed: envelope.Msg.(*BlockSeedMessage).Seed, Verified: !envelope.fromReplay}
 		if !envelope.fromReplay {
 			event.Record = envelope.msgInfo
 		}
@@ -391,13 +409,15 @@ func walMiddleware(wal WALWriteFlusher, logger log.Logger) msgMiddlewareFunc {
 	return func(hd msgHandlerFunc) msgHandlerFunc {
 		return func(ctx context.Context, stateData *StateData, envelope msgEnvelope) error {
 			mi := envelope.msgInfo
-			// A certificate is written by the state machine once it has been
-			// checked (see AddRoundSkipCertificateEvent.Record), and a peer's
-			// vote once the vote set has verified it (see AddVoteEvent.Record).
+			// A certificate or block seed is written by the state machine once
+			// it has been checked (see AddRoundSkipCertificateEvent.Record), and
+			// a peer's vote once the vote set has verified it (see
+			// AddVoteEvent.Record).
 			_, certificate := mi.Msg.(*RoundSkipCertificateMessage)
+			_, seed := mi.Msg.(*BlockSeedMessage)
 			_, vote := mi.Msg.(*VoteMessage)
 			peerVote := vote && mi.PeerID != ""
-			if !envelope.fromReplay && !livenessMessage(mi.Msg) && !certificate && !peerVote {
+			if !envelope.fromReplay && !livenessMessage(mi.Msg) && !certificate && !seed && !peerVote {
 				if mi.PeerID != "" {
 					err := wal.Write(mi)
 					if err != nil {
@@ -579,6 +599,8 @@ func makeLogArgsFromMessage(msg Message) []any {
 			"skip_vote_round", m.Vote.Round,
 			"val_proTxHash", m.Vote.ValidatorProTxHash.ShortString(),
 		}
+	case *BlockSeedMessage:
+		return []any{"seed_height", m.Seed.Height}
 	}
 	panic("unsupported message type")
 }

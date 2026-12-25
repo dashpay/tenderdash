@@ -103,6 +103,9 @@ type Testnet struct {
 	// ProposeNextBlockImmediately makes the application ask for the next height in
 	// every FinalizeBlock response.
 	ProposeNextBlockImmediately bool
+	// BlockSeedInterval makes the application ask for the seed of every block
+	// whose height is a multiple of it.
+	BlockSeedInterval int64
 
 	// Tenderdash-specific fields
 	GenesisCoreHeight         uint32 // InitialCoreHeight is a core height put into genesis file
@@ -237,6 +240,7 @@ func LoadTestnet(file string) (*Testnet, error) {
 		MaxEvidenceSize:             int64(manifest.MaxEvidenceSize),      //#nosec G115
 		CreateEmptyBlocks:           true,
 		ProposeNextBlockImmediately: manifest.ProposeNextBlockImmediately,
+		BlockSeedInterval:           manifest.BlockSeedInterval,
 		ThresholdPublicKey:          ld.ThresholdPubKey,
 		ThresholdPublicKeyUpdates:   map[int64]crypto.PubKey{},
 		QuorumType:                  btcjson.LLMQType(quorumType),
@@ -526,6 +530,9 @@ func (t Testnet) Validate() error {
 	}
 	if t.CreateEmptyBlocksInterval < 0 {
 		return fmt.Errorf("create_empty_blocks_interval must not be negative, got %v", t.CreateEmptyBlocksInterval)
+	}
+	if t.BlockSeedInterval < 0 {
+		return fmt.Errorf("block_seed_interval must not be negative, got %d", t.BlockSeedInterval)
 	}
 	if t.InitialConsensusVersion < 0 || t.InitialConsensusVersion > types.MaxConsensusVersion {
 		return fmt.Errorf("initial_consensus_version %d outside supported range 0..%d",

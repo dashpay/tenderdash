@@ -236,6 +236,10 @@ message RequestPrepareProposal {
   // Maximum length of the witness sidecar built from the UNMODIFIED and ADDED
   // records of the response.
   int64 max_witness_bytes = 15;
+  // Seed of the previous block, 96 bytes: the threshold signature of the quorum
+  // that committed it, verified by Tenderdash. Empty unless the application set
+  // seed_required for that block.
+  bytes last_block_seed = 16;
 }
 
 // Execute a proposed block deterministically against the last committed state.
@@ -284,6 +288,10 @@ message RequestProcessProposal {
   // Witness part set header of the block. Absent when the block has no witness
   // sidecar.
   tendermint.types.PartSetHeader witness_part_set_header = 17;
+  // Seed of the previous block, 96 bytes: the threshold signature of the quorum
+  // that committed it, verified by Tenderdash. Empty unless the application set
+  // seed_required for that block.
+  bytes last_block_seed = 18;
 }
 
 // Return the vote_extensions vector for the block and round processed last.
@@ -445,6 +453,12 @@ message ResponseInfo {
   uint64 app_version         = 3;  // The application protocol version.
   int64  last_block_height   = 4;  // Last height persisted by FinalizeBlock.
   bytes  last_block_app_hash = 5;  // Application hash at the last persisted height. 32 bytes.
+  // Whether the application needs the seed of the block at last_block_height,
+  // as seed_required said when it was processed. MUST be false for a block that
+  // ran below CONSENSUS_VERSION_4, the one that activates it included, whatever
+  // seed_required said: Tenderdash ignored it there. A node that restarts or
+  // state syncs at such a block and is told otherwise stops.
+  bool last_block_seed_required = 6;
 }
 
 message ResponseInitChain {
@@ -550,6 +564,11 @@ message ResponsePrepareProposal {
   // Application protocol version used to create this proposal; MUST be non-zero.
   // It becomes Header.Version.App. Validators' applications verify it in ProcessProposal.
   uint64 app_version = 7;
+  // Whether the application needs the seed of this block to execute the next
+  // one. From CONSENSUS_VERSION_4 on, the next block then carries it. It MUST be
+  // deterministic, and MUST NOT be set together with a validator_set_update that
+  // changes the quorum. Ignored before CONSENSUS_VERSION_4.
+  bool seed_required = 8;
 }
 
 message ResponseProcessProposal {
@@ -574,6 +593,11 @@ message ResponseProcessProposal {
 
   // Type & Key-Value events for indexing
   repeated Event events = 6 [(gogoproto.nullable) = false, (gogoproto.jsontag) = "events,omitempty"];
+  // Whether the application needs the seed of this block to execute the next
+  // one. From CONSENSUS_VERSION_4 on, the next block then carries it. It MUST be
+  // deterministic, and MUST NOT be set together with a validator_set_update that
+  // changes the quorum. Ignored before CONSENSUS_VERSION_4.
+  bool seed_required = 7;
 }
 
 // Provides a vote extension for signing. `type` and `extension` fields are mandatory for filling

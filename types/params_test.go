@@ -784,7 +784,8 @@ func TestConsensusParamsValidationConsensusVersion(t *testing.T) {
 		{version: int32(tmproto.VersionParams_CONSENSUS_VERSION_1), valid: true},
 		{version: int32(tmproto.VersionParams_CONSENSUS_VERSION_2), valid: true},
 		{version: int32(tmproto.VersionParams_CONSENSUS_VERSION_3), valid: true},
-		{version: int32(tmproto.VersionParams_CONSENSUS_VERSION_3) + 1, valid: false},
+		{version: int32(tmproto.VersionParams_CONSENSUS_VERSION_4), valid: true},
+		{version: MaxConsensusVersion + 1, valid: false},
 		{version: math.MaxInt32, valid: false},
 	} {
 		t.Run(strconv.Itoa(int(tc.version)), func(t *testing.T) {

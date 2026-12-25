@@ -57,7 +57,8 @@ func TxPreCheckFromStore(store Store) mempool.PreCheckFunc {
 func TxPreCheckForState(state State) mempool.PreCheckFunc {
 	return func(tx types.Tx) error {
 		block := state.ConsensusParams.Block
-		maxDataBytes, err := types.MaxDataBytes(block.MaxBytes, nil, 0, block.MaxWitnessBytes)
+		maxDataBytes, err := types.MaxDataBytes(
+			block.MaxBytes, nil, 0, block.MaxWitnessBytes, state.ConsensusParams.Version.BlockSeedEnabled())
 		if err != nil {
 			return err
 		}

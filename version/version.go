@@ -11,7 +11,7 @@ const (
 	// when not using git describe. It is formatted with semantic versioning.
 	TMVersionDefault = "3.0.0-dev.1"
 	// ABCISemVer is the semantic version of the ABCI library.
-	ABCISemVer = "2.0.0"
+	ABCISemVer = "2.1.0"
 
 	ABCIVersion = ABCISemVer
 )

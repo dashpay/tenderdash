@@ -46,6 +46,8 @@ func init() {
 	jsontypes.MustRegister(&ProposerHeartbeatMessage{})
 	jsontypes.MustRegister(&RoundSkipVoteMessage{})
 	jsontypes.MustRegister(&RoundSkipCertificateMessage{})
+	jsontypes.MustRegister(&SeedShareMessage{})
+	jsontypes.MustRegister(&BlockSeedMessage{})
 }
 
 // NewRoundStepMessage is sent for every step taken in the ConsensusState.
@@ -431,6 +433,43 @@ func (m *RoundSkipCertificateMessage) String() string {
 	return fmt.Sprintf("[RoundSkipCertificate %v]", m.Certificate)
 }
 
+// SeedShareMessage carries a validator's share of the seed of a committed block.
+type SeedShareMessage struct {
+	Share *types.SeedShare
+}
+
+func (*SeedShareMessage) TypeTag() string { return "tendermint/SeedShare" }
+
+// ValidateBasic performs basic validation.
+func (m *SeedShareMessage) ValidateBasic() error { return m.Share.ValidateBasic() }
+
+// String returns a string representation.
+func (m *SeedShareMessage) String() string { return fmt.Sprintf("[SeedShare %v]", m.Share) }
+
+// BlockSeedMessage carries the seed of a committed block, and the quorum that
+// signed it.
+type BlockSeedMessage struct {
+	Seed       *types.BlockSeed
+	QuorumHash crypto.QuorumHash
+}
+
+func (*BlockSeedMessage) TypeTag() string { return "tendermint/BlockSeed" }
+
+// ValidateBasic performs basic validation.
+func (m *BlockSeedMessage) ValidateBasic() error {
+	if len(m.QuorumHash) != crypto.QuorumHashSize {
+		return fmt.Errorf("quorum hash has %d bytes, expected %d", len(m.QuorumHash), crypto.QuorumHashSize)
+	}
+	return m.Seed.ValidateBasic()
+}
+
+// String returns a string representation.
+func (m *BlockSeedMessage) String() string { return fmt.Sprintf("[BlockSeed %v]", m.Seed) }
+
+func (m *BlockSeedMessage) toProto() *tmcons.BlockSeed {
+	return &tmcons.BlockSeed{Seed: *m.Seed.ToProto(), QuorumHash: m.QuorumHash}
+}
+
 // VoteSetMaj23Message is sent to indicate that a given BlockID has seen +2/3 votes.
 type VoteSetMaj23Message struct {
 	Height  int64 `json:",string"`
@@ -689,6 +728,16 @@ func MsgToProto(msg Message) (*tmcons.Message, error) {
 			},
 		}
 
+	case *SeedShareMessage:
+		pb = tmcons.Message{
+			Sum: &tmcons.Message_SeedShare{SeedShare: &tmcons.SeedShare{Share: *msg.Share.ToProto()}},
+		}
+
+	case *BlockSeedMessage:
+		pb = tmcons.Message{
+			Sum: &tmcons.Message_BlockSeed{BlockSeed: msg.toProto()},
+		}
+
 	default:
 		return nil, fmt.Errorf("consensus: message not recognized: %T", msg)
 	}
@@ -729,6 +778,10 @@ func MsgFromProtoMsg(msg *tmcons.Message) (Message, error) {
 		return MsgFromProto(msg.RoundSkipVote)
 	case *tmcons.Message_RoundSkipCertificate:
 		return MsgFromProto(msg.RoundSkipCertificate)
+	case *tmcons.Message_SeedShare:
+		return MsgFromProto(msg.SeedShare)
+	case *tmcons.Message_BlockSeed:
+		return MsgFromProto(msg.BlockSeed)
 	default:
 		return nil, fmt.Errorf("%w: %T", ErrUnrecognizedMessage, msg)
 	}
@@ -911,13 +964,26 @@ func MsgFromProto(msg proto.Message) (Message, error) {
 		pb = &RoundSkipCertificateMessage{
 			Certificate: certificate,
 		}
+	case *tmcons.SeedShare:
+		share, err := types.SeedShareFromProto(&msg.Share)
+		if err != nil {
+			return nil, fmt.Errorf("%w: seed share: %w", errMalformedLivenessMessage, err)
+		}
+		pb = &SeedShareMessage{Share: share}
+	case *tmcons.BlockSeed:
+		seed, err := types.BlockSeedFromProto(&msg.Seed)
+		if err != nil {
+			return nil, fmt.Errorf("%w: block seed: %w", errMalformedLivenessMessage, err)
+		}
+		pb = &BlockSeedMessage{Seed: seed, QuorumHash: msg.QuorumHash}
 	default:
 		return nil, fmt.Errorf("%w: %T", ErrUnrecognizedMessage, msg)
 	}
 
 	if err := pb.ValidateBasic(); err != nil {
 		switch pb.(type) {
-		case *ProposerHeartbeatMessage, *RoundSkipVoteMessage, *RoundSkipCertificateMessage:
+		case *ProposerHeartbeatMessage, *RoundSkipVoteMessage, *RoundSkipCertificateMessage,
+			*SeedShareMessage, *BlockSeedMessage:
 			return nil, fmt.Errorf("%w: %w", errMalformedLivenessMessage, err)
 		}
 		return nil, err
@@ -927,9 +993,9 @@ func MsgFromProto(msg proto.Message) (Message, error) {
 }
 
 // errMalformedLivenessMessage is returned for a proposer heartbeat, round skip
-// vote or round skip certificate from a peer that cannot be decoded or fails
-// its basic checks. Any peer can send one for nothing, so it is floodable (see
-// isPeerFloodableError).
+// vote or certificate, seed share or block seed from a peer that cannot be
+// decoded or fails its basic checks. Any peer can send one for nothing, so it is
+// floodable (see isPeerFloodableError).
 var errMalformedLivenessMessage = errors.New("malformed liveness message")
 
 // WALToProto takes a WAL message and return a proto walMessage and error.

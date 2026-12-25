@@ -64,6 +64,16 @@ type PrivValidator interface {
 	SignRoundSkipVote(
 		ctx context.Context, chainID string, quorumType btcjson.LLMQType, quorumHash crypto.QuorumHash,
 		vote *tmproto.RoundSkipVote) error
+	// SignSeedShare signs this validator's share of the seed of blockID, which
+	// the caller has committed and stored at the share's height.
+	SignSeedShare(
+		ctx context.Context,
+		chainID string,
+		quorumType btcjson.LLMQType,
+		quorumHash crypto.QuorumHash,
+		blockID BlockID,
+		share *tmproto.SeedShare,
+	) error
 
 	ExtractIntoValidator(ctx context.Context, quorumHash crypto.QuorumHash) *Validator
 }
@@ -368,6 +378,23 @@ func (pv *MockPV) SignRoundSkipVote(
 		return fmt.Errorf("mock private validator could not sign round skip vote: %w", err)
 	}
 	vote.Signature = sig
+	return nil
+}
+
+// SignSeedShare Implements PrivValidator.
+func (pv *MockPV) SignSeedShare(
+	_ctx context.Context,
+	chainID string,
+	quorumType btcjson.LLMQType,
+	quorumHash crypto.QuorumHash,
+	blockID BlockID,
+	share *tmproto.SeedShare,
+) error {
+	sig, err := pv.signWithQuorumKey(quorumHash, BlockSeedSignItem(chainID, share.Height, blockID, quorumType, quorumHash))
+	if err != nil {
+		return fmt.Errorf("mock private validator could not sign seed share: %w", err)
+	}
+	share.Signature = sig
 	return nil
 }
 

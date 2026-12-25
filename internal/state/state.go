@@ -109,6 +109,11 @@ type State struct {
 
 	// the latest LastAppHash we've received from calling abci.Commit()
 	LastAppHash tmbytes.HexBytes
+
+	// LastBlockSeedRequired is whether the application asked for the seed of
+	// the last block (seed_required), which the next block must then carry.
+	// Always false for a block below CONSENSUS_VERSION_4.
+	LastBlockSeedRequired bool
 }
 
 //  NewRound changes the State to apply settings new round and height to it.
@@ -147,6 +152,8 @@ func (state State) Copy() State {
 		LastAppHash: state.LastAppHash,
 
 		LastResultsHash: state.LastResultsHash,
+
+		LastBlockSeedRequired: state.LastBlockSeedRequired,
 	}
 }
 
@@ -220,6 +227,7 @@ func (state *State) ToProto() (*tmstate.State, error) {
 	sm.LastHeightConsensusParamsChanged = state.LastHeightConsensusParamsChanged
 	sm.LastResultsHash = state.LastResultsHash
 	sm.AppHash = state.LastAppHash
+	sm.LastBlockSeedRequired = state.LastBlockSeedRequired
 
 	return sm, nil
 }
@@ -278,6 +286,7 @@ func stateFromProto(pb *tmstate.State, decodeValidatorSet func(*tmproto.Validato
 	state.LastHeightConsensusParamsChanged = pb.LastHeightConsensusParamsChanged
 	state.LastResultsHash = pb.LastResultsHash
 	state.LastAppHash = pb.AppHash
+	state.LastBlockSeedRequired = pb.LastBlockSeedRequired
 
 	return state, nil
 }

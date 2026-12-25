@@ -8,7 +8,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/cosmos/gogoproto/proto"
 	"github.com/jonboulle/clockwork"
 	sync "github.com/sasha-s/go-deadlock"
 
@@ -1193,13 +1192,13 @@ func BlockResponseFromProto(resp *bcproto.BlockResponse, peerID types.NodeID) (*
 }
 
 // decodeBlock decodes a serialized tendermint.types.Block received from a peer
-// before the consensus version of its height is known, its witness commitment
-// included. A commitment that does not decode is skipped instead: below
-// CONSENSUS_VERSION_3 it is skipped unparsed, as earlier releases skip it, and
+// before the consensus version of its height is known, the fields a consensus
+// version introduced included. One that does not decode is dropped instead:
+// below its version it is skipped unparsed, as earlier releases skip it, and
 // the applier decides with decodeBlockAt once the version is known.
 func decodeBlock(blockBytes []byte) (*types.Block, error) {
 	var pbb tmproto.Block
-	ok, strictErr := pbb.UnmarshalWithLegacyFallback(blockBytes)
+	ok, strictErr := pbb.UnmarshalLenient(blockBytes)
 	if ok {
 		block, err := types.BlockFromProto(&pbb)
 		if err == nil || strictErr == nil {
@@ -1210,17 +1209,11 @@ func decodeBlock(blockBytes []byte) (*types.Block, error) {
 }
 
 // decodeBlockAt decodes a serialized tendermint.types.Block as the rules of its
-// height read it: under segwit, CONSENSUS_VERSION_3, its witness commitment
-// must decode; below, it is skipped unparsed, as earlier releases skip it.
-func decodeBlockAt(blockBytes []byte, segwit bool) (*types.Block, error) {
+// height read it: a field that version knows must decode, and one a later
+// version introduced is skipped unparsed, as earlier releases skip it.
+func decodeBlockAt(blockBytes []byte, version types.VersionParams) (*types.Block, error) {
 	pbb := new(tmproto.Block)
-	var err error
-	if segwit {
-		err = proto.Unmarshal(blockBytes, pbb)
-	} else {
-		err = pbb.UnmarshalLegacy(blockBytes)
-	}
-	if err != nil {
+	if err := pbb.UnmarshalAt(blockBytes, version.ConsensusVersion); err != nil {
 		return nil, fmt.Errorf("cannot decode block: %w", err)
 	}
 	return types.BlockFromProto(pbb)

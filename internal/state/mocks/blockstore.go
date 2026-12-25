@@ -547,6 +547,59 @@ func (_c *BlockStore_LoadBlockPart_Call) RunAndReturn(run func(height int64, ind
 	return _c
 }
 
+// LoadBlockSeed provides a mock function for the type BlockStore
+func (_mock *BlockStore) LoadBlockSeed(height int64) *types.BlockSeed {
+	ret := _mock.Called(height)
+
+	if len(ret) == 0 {
+		panic("no return value specified for LoadBlockSeed")
+	}
+
+	var r0 *types.BlockSeed
+	if returnFunc, ok := ret.Get(0).(func(int64) *types.BlockSeed); ok {
+		r0 = returnFunc(height)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*types.BlockSeed)
+		}
+	}
+	return r0
+}
+
+// BlockStore_LoadBlockSeed_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'LoadBlockSeed'
+type BlockStore_LoadBlockSeed_Call struct {
+	*mock.Call
+}
+
+// LoadBlockSeed is a helper method to define mock.On call
+//   - height int64
+func (_e *BlockStore_Expecter) LoadBlockSeed(height any) *BlockStore_LoadBlockSeed_Call {
+	return &BlockStore_LoadBlockSeed_Call{Call: _e.mock.On("LoadBlockSeed", height)}
+}
+
+func (_c *BlockStore_LoadBlockSeed_Call) Run(run func(height int64)) *BlockStore_LoadBlockSeed_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 int64
+		if args[0] != nil {
+			arg0 = args[0].(int64)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *BlockStore_LoadBlockSeed_Call) Return(blockSeed *types.BlockSeed) *BlockStore_LoadBlockSeed_Call {
+	_c.Call.Return(blockSeed)
+	return _c
+}
+
+func (_c *BlockStore_LoadBlockSeed_Call) RunAndReturn(run func(height int64) *types.BlockSeed) *BlockStore_LoadBlockSeed_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // LoadSeenCommit provides a mock function for the type BlockStore
 func (_mock *BlockStore) LoadSeenCommit() *types.Commit {
 	ret := _mock.Called()
@@ -1049,6 +1102,57 @@ func (_c *BlockStore_SaveBlock_Call) Return() *BlockStore_SaveBlock_Call {
 
 func (_c *BlockStore_SaveBlock_Call) RunAndReturn(run func(block *types.Block, blockParts *types.PartSet, seenCommit *types.Commit)) *BlockStore_SaveBlock_Call {
 	_c.Run(run)
+	return _c
+}
+
+// SaveBlockSeed provides a mock function for the type BlockStore
+func (_mock *BlockStore) SaveBlockSeed(seed *types.BlockSeed) error {
+	ret := _mock.Called(seed)
+
+	if len(ret) == 0 {
+		panic("no return value specified for SaveBlockSeed")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(*types.BlockSeed) error); ok {
+		r0 = returnFunc(seed)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// BlockStore_SaveBlockSeed_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'SaveBlockSeed'
+type BlockStore_SaveBlockSeed_Call struct {
+	*mock.Call
+}
+
+// SaveBlockSeed is a helper method to define mock.On call
+//   - seed *types.BlockSeed
+func (_e *BlockStore_Expecter) SaveBlockSeed(seed any) *BlockStore_SaveBlockSeed_Call {
+	return &BlockStore_SaveBlockSeed_Call{Call: _e.mock.On("SaveBlockSeed", seed)}
+}
+
+func (_c *BlockStore_SaveBlockSeed_Call) Run(run func(seed *types.BlockSeed)) *BlockStore_SaveBlockSeed_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 *types.BlockSeed
+		if args[0] != nil {
+			arg0 = args[0].(*types.BlockSeed)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *BlockStore_SaveBlockSeed_Call) Return(err error) *BlockStore_SaveBlockSeed_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *BlockStore_SaveBlockSeed_Call) RunAndReturn(run func(seed *types.BlockSeed) error) *BlockStore_SaveBlockSeed_Call {
+	_c.Call.Return(run)
 	return _c
 }
 

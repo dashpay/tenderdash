@@ -63,6 +63,10 @@ func (m *Envelope) Wrap(pb proto.Message) error {
 		m.Sum = &Envelope_RoundSkipVote{RoundSkipVote: msg}
 	case *consensus.RoundSkipCertificate:
 		m.Sum = &Envelope_RoundSkipCertificate{RoundSkipCertificate: msg}
+	case *consensus.SeedShare:
+		m.Sum = &Envelope_SeedShare{SeedShare: msg}
+	case *consensus.BlockSeed:
+		m.Sum = &Envelope_BlockSeed{BlockSeed: msg}
 	case *consensus.WitnessPart:
 		m.Sum = &Envelope_WitnessPart{WitnessPart: msg}
 	case *statesync.SnapshotsRequest:
@@ -143,6 +147,10 @@ func (m *Envelope) Unwrap() (proto.Message, error) {
 		return msg.RoundSkipVote, nil
 	case *Envelope_RoundSkipCertificate:
 		return msg.RoundSkipCertificate, nil
+	case *Envelope_SeedShare:
+		return msg.SeedShare, nil
+	case *Envelope_BlockSeed:
+		return msg.BlockSeed, nil
 	case *Envelope_WitnessPart:
 		return msg.WitnessPart, nil
 	case *Envelope_SnapshotsRequest:

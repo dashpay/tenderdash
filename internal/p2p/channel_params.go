@@ -231,7 +231,9 @@ func ResolveChannelID(msg proto.Message) ChannelID {
 		*consensus.VoteSetMaj23,
 		*consensus.ProposerHeartbeat,
 		*consensus.RoundSkipVote,
-		*consensus.RoundSkipCertificate:
+		*consensus.RoundSkipCertificate,
+		*consensus.SeedShare,
+		*consensus.BlockSeed:
 		return ConsensusStateChannel
 	// pex
 	case *p2pproto.PexRequest,

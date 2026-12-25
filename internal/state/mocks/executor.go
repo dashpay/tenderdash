@@ -50,8 +50,8 @@ func (_m *Executor) EXPECT() *Executor_Expecter {
 }
 
 // CreateProposalBlock provides a mock function for the type Executor
-func (_mock *Executor) CreateProposalBlock(ctx context.Context, height int64, round int32, state1 state.State, commit *types.Commit, proposerProTxHash []byte, proposedAppVersion uint64) (*types.Block, *types.PartSet, state.CurrentRoundState, error) {
-	ret := _mock.Called(ctx, height, round, state1, commit, proposerProTxHash, proposedAppVersion)
+func (_mock *Executor) CreateProposalBlock(ctx context.Context, height int64, round int32, state1 state.State, commit *types.Commit, lastBlockSeed *types.BlockSeed, proposerProTxHash []byte, proposedAppVersion uint64) (*types.Block, *types.PartSet, state.CurrentRoundState, error) {
+	ret := _mock.Called(ctx, height, round, state1, commit, lastBlockSeed, proposerProTxHash, proposedAppVersion)
 
 	if len(ret) == 0 {
 		panic("no return value specified for CreateProposalBlock")
@@ -61,30 +61,30 @@ func (_mock *Executor) CreateProposalBlock(ctx context.Context, height int64, ro
 	var r1 *types.PartSet
 	var r2 state.CurrentRoundState
 	var r3 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, int32, state.State, *types.Commit, []byte, uint64) (*types.Block, *types.PartSet, state.CurrentRoundState, error)); ok {
-		return returnFunc(ctx, height, round, state1, commit, proposerProTxHash, proposedAppVersion)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, int32, state.State, *types.Commit, *types.BlockSeed, []byte, uint64) (*types.Block, *types.PartSet, state.CurrentRoundState, error)); ok {
+		return returnFunc(ctx, height, round, state1, commit, lastBlockSeed, proposerProTxHash, proposedAppVersion)
 	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, int32, state.State, *types.Commit, []byte, uint64) *types.Block); ok {
-		r0 = returnFunc(ctx, height, round, state1, commit, proposerProTxHash, proposedAppVersion)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, int32, state.State, *types.Commit, *types.BlockSeed, []byte, uint64) *types.Block); ok {
+		r0 = returnFunc(ctx, height, round, state1, commit, lastBlockSeed, proposerProTxHash, proposedAppVersion)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(*types.Block)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, int64, int32, state.State, *types.Commit, []byte, uint64) *types.PartSet); ok {
-		r1 = returnFunc(ctx, height, round, state1, commit, proposerProTxHash, proposedAppVersion)
+	if returnFunc, ok := ret.Get(1).(func(context.Context, int64, int32, state.State, *types.Commit, *types.BlockSeed, []byte, uint64) *types.PartSet); ok {
+		r1 = returnFunc(ctx, height, round, state1, commit, lastBlockSeed, proposerProTxHash, proposedAppVersion)
 	} else {
 		if ret.Get(1) != nil {
 			r1 = ret.Get(1).(*types.PartSet)
 		}
 	}
-	if returnFunc, ok := ret.Get(2).(func(context.Context, int64, int32, state.State, *types.Commit, []byte, uint64) state.CurrentRoundState); ok {
-		r2 = returnFunc(ctx, height, round, state1, commit, proposerProTxHash, proposedAppVersion)
+	if returnFunc, ok := ret.Get(2).(func(context.Context, int64, int32, state.State, *types.Commit, *types.BlockSeed, []byte, uint64) state.CurrentRoundState); ok {
+		r2 = returnFunc(ctx, height, round, state1, commit, lastBlockSeed, proposerProTxHash, proposedAppVersion)
 	} else {
 		r2 = ret.Get(2).(state.CurrentRoundState)
 	}
-	if returnFunc, ok := ret.Get(3).(func(context.Context, int64, int32, state.State, *types.Commit, []byte, uint64) error); ok {
-		r3 = returnFunc(ctx, height, round, state1, commit, proposerProTxHash, proposedAppVersion)
+	if returnFunc, ok := ret.Get(3).(func(context.Context, int64, int32, state.State, *types.Commit, *types.BlockSeed, []byte, uint64) error); ok {
+		r3 = returnFunc(ctx, height, round, state1, commit, lastBlockSeed, proposerProTxHash, proposedAppVersion)
 	} else {
 		r3 = ret.Error(3)
 	}
@@ -102,13 +102,14 @@ type Executor_CreateProposalBlock_Call struct {
 //   - round int32
 //   - state1 state.State
 //   - commit *types.Commit
+//   - lastBlockSeed *types.BlockSeed
 //   - proposerProTxHash []byte
 //   - proposedAppVersion uint64
-func (_e *Executor_Expecter) CreateProposalBlock(ctx any, height any, round any, state1 any, commit any, proposerProTxHash any, proposedAppVersion any) *Executor_CreateProposalBlock_Call {
-	return &Executor_CreateProposalBlock_Call{Call: _e.mock.On("CreateProposalBlock", ctx, height, round, state1, commit, proposerProTxHash, proposedAppVersion)}
+func (_e *Executor_Expecter) CreateProposalBlock(ctx any, height any, round any, state1 any, commit any, lastBlockSeed any, proposerProTxHash any, proposedAppVersion any) *Executor_CreateProposalBlock_Call {
+	return &Executor_CreateProposalBlock_Call{Call: _e.mock.On("CreateProposalBlock", ctx, height, round, state1, commit, lastBlockSeed, proposerProTxHash, proposedAppVersion)}
 }
 
-func (_c *Executor_CreateProposalBlock_Call) Run(run func(ctx context.Context, height int64, round int32, state1 state.State, commit *types.Commit, proposerProTxHash []byte, proposedAppVersion uint64)) *Executor_CreateProposalBlock_Call {
+func (_c *Executor_CreateProposalBlock_Call) Run(run func(ctx context.Context, height int64, round int32, state1 state.State, commit *types.Commit, lastBlockSeed *types.BlockSeed, proposerProTxHash []byte, proposedAppVersion uint64)) *Executor_CreateProposalBlock_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -130,13 +131,17 @@ func (_c *Executor_CreateProposalBlock_Call) Run(run func(ctx context.Context, h
 		if args[4] != nil {
 			arg4 = args[4].(*types.Commit)
 		}
-		var arg5 []byte
+		var arg5 *types.BlockSeed
 		if args[5] != nil {
-			arg5 = args[5].([]byte)
+			arg5 = args[5].(*types.BlockSeed)
 		}
-		var arg6 uint64
+		var arg6 []byte
 		if args[6] != nil {
-			arg6 = args[6].(uint64)
+			arg6 = args[6].([]byte)
+		}
+		var arg7 uint64
+		if args[7] != nil {
+			arg7 = args[7].(uint64)
 		}
 		run(
 			arg0,
@@ -146,6 +151,7 @@ func (_c *Executor_CreateProposalBlock_Call) Run(run func(ctx context.Context, h
 			arg4,
 			arg5,
 			arg6,
+			arg7,
 		)
 	})
 	return _c
@@ -156,7 +162,7 @@ func (_c *Executor_CreateProposalBlock_Call) Return(block *types.Block, partSet 
 	return _c
 }
 
-func (_c *Executor_CreateProposalBlock_Call) RunAndReturn(run func(ctx context.Context, height int64, round int32, state1 state.State, commit *types.Commit, proposerProTxHash []byte, proposedAppVersion uint64) (*types.Block, *types.PartSet, state.CurrentRoundState, error)) *Executor_CreateProposalBlock_Call {
+func (_c *Executor_CreateProposalBlock_Call) RunAndReturn(run func(ctx context.Context, height int64, round int32, state1 state.State, commit *types.Commit, lastBlockSeed *types.BlockSeed, proposerProTxHash []byte, proposedAppVersion uint64) (*types.Block, *types.PartSet, state.CurrentRoundState, error)) *Executor_CreateProposalBlock_Call {
 	_c.Call.Return(run)
 	return _c
 }

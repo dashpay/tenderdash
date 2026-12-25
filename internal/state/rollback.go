@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/dashpay/tenderdash/types"
 	"github.com/dashpay/tenderdash/version"
 )
 
@@ -58,6 +59,21 @@ func Rollback(bs BlockStore, ss Store) (int64, []byte, error) {
 		return -1, nil, err
 	}
 
+	// The latest block carries the seed of the one before it exactly when the
+	// application asked for it. Kept for this node to build that height again.
+	var lastSeed *types.BlockSeed
+	if previousParams.Version.BlockSeedEnabled() {
+		block := bs.LoadBlock(invalidState.LastBlockHeight)
+		if block == nil {
+			return -1, nil, fmt.Errorf("block at height %d is incomplete", invalidState.LastBlockHeight)
+		}
+		if lastSeed = block.LastBlockSeed; lastSeed != nil {
+			if err := bs.SaveBlockSeed(lastSeed); err != nil {
+				return -1, nil, fmt.Errorf("failed to save the seed of height %d: %w", rollbackHeight, err)
+			}
+		}
+	}
+
 	valChangeHeight := invalidState.LastHeightValidatorsChanged
 	// this can only happen if the validator set changed since the last block
 	if valChangeHeight > rollbackHeight {
@@ -97,6 +113,8 @@ func Rollback(bs BlockStore, ss Store) (int64, []byte, error) {
 
 		LastResultsHash: latestBlock.Header.ResultsHash,
 		LastAppHash:     latestBlock.Header.AppHash,
+
+		LastBlockSeedRequired: lastSeed != nil,
 	}
 
 	// persist the new state. This overrides the invalid one. NOTE: this will also

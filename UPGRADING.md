@@ -4,6 +4,28 @@ This guide provides instructions for upgrading to specific versions of Tenderdas
 
 ## Unreleased
 
+### `CONSENSUS_VERSION_4`: block seeds
+
+This release supports `CONSENSUS_VERSION_4` (`types.MaxConsensusVersion = 4`).
+From it on an application can ask for the seed of a block, a threshold signature
+that the quorum releases once the block is committed and that the next block
+carries. See [spec/consensus/block-seed.md](spec/consensus/block-seed.md).
+Nothing changes on a chain that does not activate it.
+
+- ABCI is `2.1.0`. The new fields are optional: `seed_required` in
+  `ResponsePrepareProposal` and `ResponseProcessProposal`, `last_block_seed` in
+  the matching requests, and `last_block_seed_required` in `ResponseInfo`.
+- Every validator must run this release before the application activates the
+  version, and its Dash Core must accept `quorum platformsign` from Tenderdash,
+  as it already does for votes.
+- A node on which the state and the application disagree about
+  `last_block_seed_required` at the same height does not start.
+- Go API: `Executor.CreateProposalBlock` takes the seed of the last block,
+  `types.MaxDataBytes` takes whether the block may carry one, `BlockStore` has
+  `SaveBlockSeed` and `LoadBlockSeed`, and `PrivValidator` has `SignSeedShare`.
+- New RPC method `block_seed` (error `-32011` if there is none), event
+  `BlockSeed` and metric `consensus_block_seed_seconds`.
+
 ### RPC: `broadcast_tx*` now returns errors when the mempool drops an accepted transaction
 
 Previously the mempool reported a dropped transaction as accepted:

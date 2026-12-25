@@ -4,6 +4,7 @@ import (
 	"context"
 	"time"
 
+	cstypes "github.com/dashpay/tenderdash/internal/consensus/types"
 	"github.com/dashpay/tenderdash/libs/log"
 	"github.com/dashpay/tenderdash/libs/service"
 )
@@ -109,7 +110,10 @@ func (t *timeoutTicker) timeoutRoutine(ctx context.Context) {
 				if newti.Round < ti.Round {
 					continue
 				} else if newti.Round == ti.Round {
-					if ti.Step > 0 && newti.Step <= ti.Step {
+					// The new round step has several waits, for transactions
+					// and for the proposer's clock: the last one counts.
+					again := newti.Step == ti.Step && newti.Step == cstypes.RoundStepNewRound
+					if ti.Step > 0 && newti.Step <= ti.Step && !again {
 						continue
 					}
 				}

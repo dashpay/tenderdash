@@ -29,6 +29,9 @@ var (
 	// ErrWitnessNotHeld is returned for a witness sidecar that the node does not
 	// hold: it was omitted, pruned, or deleted with its block.
 	ErrWitnessNotHeld = errors.New("witness sidecar not held by this node")
+	// ErrBlockSeedNotAvailable is returned for the seed of a block that has none,
+	// or whose seed the node does not know (yet, or any more).
+	ErrBlockSeedNotAvailable = errors.New("block has no seed known to this node")
 )
 
 // List of blocks
@@ -346,6 +349,19 @@ type ResultUnconfirmedTx struct {
 type ResultBlockWitness struct {
 	Height  int64  `json:"height,string"`
 	Sidecar []byte `json:"sidecar,omitempty"`
+}
+
+// ResultBlockSeed is the seed of a committed block: the threshold signature of
+// the quorum that committed it. BlockIDHash is the block ID hash the quorum
+// signed. A client that checks the seed takes it from here, and the chain,
+// height and quorum from a verified proof: a quorum signs one seed per height,
+// so no other block ID hash can come with a valid signature.
+type ResultBlockSeed struct {
+	Height      int64             `json:"height,string"`
+	QuorumType  btcjson.LLMQType  `json:"quorum_type"`
+	QuorumHash  crypto.QuorumHash `json:"quorum_hash"`
+	BlockIDHash bytes.HexBytes    `json:"block_id_hash"`
+	Signature   bytes.HexBytes    `json:"signature"`
 }
 
 // Info abci msg

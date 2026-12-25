@@ -75,7 +75,7 @@ func TestConsensusParamsHashSelectsRuleByVersion(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotEqual(t, legacy, hash)
 
-	for _, version := range []int32{-1, 4, math.MaxInt32} {
+	for _, version := range []int32{-1, MaxConsensusVersion + 1, math.MaxInt32} {
 		params.Version.ConsensusVersion = version
 		_, err := params.Hash()
 		assert.ErrorContains(t, err, "no consensus params hash rule", "version %d", version)

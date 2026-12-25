@@ -653,6 +653,45 @@ func TestRoundSkipGossipHandler(t *testing.T) {
 	}
 }
 
+// A peer at this node's height that is not known to hold the last block's seed
+// is sent it, as is one about to reach the height. A broadcast can have been
+// lost, or come before the peer connected.
+func TestBlockSeedGossipHandler(t *testing.T) {
+	seed := &types.BlockSeed{Height: 4, Signature: make([]byte, types.SignatureSize)}
+	valSet, _ := types.RandValidatorSet(1)
+	for name, tc := range map[string]struct {
+		seed      *types.BlockSeed
+		peer      cstypes.PeerRoundState
+		peerHolds int64
+		wantSent  bool
+	}{
+		"peer waits for it":           {seed, cstypes.PeerRoundState{Height: 5}, 0, true},
+		"peer holds an earlier one":   {seed, cstypes.PeerRoundState{Height: 5}, 3, true},
+		"peer commits the block":      {seed, cstypes.PeerRoundState{Height: 4, Step: cstypes.RoundStepApplyCommit}, 0, true},
+		"peer still votes on it":      {seed, cstypes.PeerRoundState{Height: 4, Step: cstypes.RoundStepPrecommit}, 0, false},
+		"peer is ahead":               {seed, cstypes.PeerRoundState{Height: 6}, 0, false},
+		"peer sent it":                {seed, cstypes.PeerRoundState{Height: 5}, 4, false},
+		"not known, or none required": {nil, cstypes.PeerRoundState{Height: 5}, 0, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var sent []proto.Message
+			send := func(_ context.Context, msg proto.Message) error {
+				sent = append(sent, msg)
+				return nil
+			}
+			ps := &PeerState{PRS: tc.peer}
+			ps.SetHasBlockSeed(tc.peerHolds)
+			stateData := StateData{RoundState: cstypes.RoundState{Height: 5, LastBlockSeed: tc.seed, LastValidators: valSet}}
+			blockSeedGossipHandler(ps, log.NewNopLogger(), send)(context.Background(), stateData)
+			if !tc.wantSent {
+				require.Empty(t, sent)
+				return
+			}
+			require.Equal(t, []proto.Message{&tmcons.BlockSeed{Seed: *seed.ToProto(), QuorumHash: valSet.QuorumHash}}, sent)
+		})
+	}
+}
+
 // A peer waiting in this node's round after round 0, or in a round this node
 // left, is sent a vote of its round at every pass: one copy can be lost after
 // the channel took it, and the peer may have nothing else to move it on. A

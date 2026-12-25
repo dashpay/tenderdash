@@ -2024,7 +2024,7 @@ func TestStateProviderRestoresLastCommittedAppVersion(t *testing.T) {
 		)
 		nextHeight := int64(snapshotHeight + 1)
 		proposer := loaded.GetProposerFromState(nextHeight, 0)
-		_, _, _, err = blockExec.CreateProposalBlock(ctx, nextHeight, 0, loaded, commit, proposer.ProTxHash, proposedAppVer)
+		_, _, _, err = blockExec.CreateProposalBlock(ctx, nextHeight, 0, loaded, commit, nil, proposer.ProTxHash, proposedAppVer)
 		require.NoError(t, err)
 		require.NotNil(t, capturedReq)
 		require.NotNil(t, capturedReq.Version)

@@ -418,7 +418,7 @@ func TestGenesisDocProposerLivenessRequiredFromVersion3(t *testing.T) {
 	genesis := func(version, pair string) []byte {
 		threshold := ""
 		witness := ""
-		if version == "3" || version == "4" {
+		if version >= "3" {
 			threshold = `, "threshold": 0`
 			witness = `, "max_witness_bytes": "1048576", "witness_retention": "100"`
 		}
@@ -443,7 +443,8 @@ func TestGenesisDocProposerLivenessRequiredFromVersion3(t *testing.T) {
 		{"2", "", ""},
 		{"2", `, "proposer_heartbeat": "1000000000"`, ""},
 		{"3", both, ""},
-		{"4", both, "unknown consensus version 4"},
+		{"4", both, ""},
+		{"5", both, "unknown consensus version 5"},
 		{"3", "", pairErr},
 		{"3", `, "proposer_heartbeat": "1000000000"`, pairErr},
 		{"3", `, "proposer_silence": "5000000000"`, pairErr},
@@ -470,7 +471,7 @@ func TestGenesisDocProposerLivenessRequiredFromVersion3(t *testing.T) {
 func TestGenesisDocValidatorThresholdRequiredFromVersion3(t *testing.T) {
 	genesis := func(version, threshold string) []byte {
 		witness := ""
-		if version == "3" || version == "4" {
+		if version >= "3" {
 			witness = `, "max_witness_bytes": "1048576", "witness_retention": "100"`
 		}
 		return []byte(`{
@@ -510,8 +511,8 @@ func TestGenesisDocValidatorThresholdRequiredFromVersion3(t *testing.T) {
 		{"v3 positive accepted", "3", `, "threshold": 150`, "", ptr(150), true},
 		{"v4 omitted rejected before version limit", "4", "", "validator.threshold", nil, false},
 		{"v4 null rejected before version limit", "4", `, "threshold": null`, "validator.threshold", nil, false},
-		{"v4 zero fails only version limit", "4", `, "threshold": 0`, "unknown consensus version 4", nil, false},
-		{"v4 positive fails only version limit", "4", `, "threshold": 150`, "unknown consensus version 4", nil, false},
+		{"v5 zero fails only version limit", "5", `, "threshold": 0`, "unknown consensus version 5", nil, false},
+		{"v5 positive fails only version limit", "5", `, "threshold": 150`, "unknown consensus version 5", nil, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			genDoc, err := GenesisDocFromJSON(genesis(tc.version, tc.threshold))

@@ -291,7 +291,7 @@ func (r *BlockReplayer) replayBlock(
 	}
 	state.ConsensusParams = params
 	witnessRules := params.Version.SegregatedWitnessEnabled()
-	filterWitnessFields(block, params)
+	filterVersionedFields(block, params)
 	witnesses, err := r.replayWitnesses(block, height, params, true)
 	if err != nil {
 		return sm.CurrentRoundState{}, err
@@ -342,7 +342,7 @@ func (r *BlockReplayer) syncStateAt(
 	meta := r.store.LoadBlockMeta(height)
 	seenCommit := r.store.LoadSeenCommitAt(height)
 	// The block is saved and not applied; state holds the params of its height.
-	filterWitnessFields(block, state.ConsensusParams)
+	filterVersionedFields(block, state.ConsensusParams)
 	witnesses, err := r.replayWitnesses(block, height, state.ConsensusParams, false)
 	if err != nil {
 		return sm.State{}, err
@@ -425,12 +425,16 @@ func witnessReadError(height int64, record string, err error) error {
 	)
 }
 
-// filterWitnessFields clears the witness part set header of block, a stored
-// block read with the full view, when params, the consensus parameters in force
-// at its height, are below CONSENSUS_VERSION_3.
-func filterWitnessFields(block *types.Block, params types.ConsensusParams) {
+// filterVersionedFields clears the fields of block, a stored block read with the
+// full view, that params, the consensus parameters in force at its height, do
+// not know: the witness part set header below CONSENSUS_VERSION_3 and the last
+// block seed below CONSENSUS_VERSION_4.
+func filterVersionedFields(block *types.Block, params types.ConsensusParams) {
 	if !params.Version.SegregatedWitnessEnabled() {
 		block.WitnessPartSetHeader = nil
+	}
+	if !params.Version.BlockSeedEnabled() {
+		block.LastBlockSeed = nil
 	}
 }
 

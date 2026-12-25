@@ -69,6 +69,10 @@ type Config struct {
 	// (ResponseFinalizeBlock.propose_next_block_immediately).
 	ProposeNextBlockImmediately bool `toml:"propose_next_block_immediately"`
 
+	// BlockSeedInterval makes the application ask for the seed of every block
+	// whose height is a multiple of it, from CONSENSUS_VERSION_4. 0 for none.
+	BlockSeedInterval int64 `toml:"block_seed_interval"`
+
 	// dash parameters
 	ThesholdPublicKeyUpdate  map[string]string `toml:"threshold_public_key_update"`
 	QuorumHashUpdate         map[string]string `toml:"quorum_hash_update"`

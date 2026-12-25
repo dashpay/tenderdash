@@ -50,6 +50,17 @@ func (c *EnterProposeAction) Execute(ctx context.Context, stateEvent StateEvent)
 		return nil
 	}
 
+	// The seed, a complete proposal or a polka brings the node back here.
+	if seedGateClosed(stateData) {
+		logger.Debug("propose step waits for the seed of the last block")
+		if stateData.Step == cstypes.RoundStepNewHeight {
+			// Transactions that arrive before the height starts bring the node
+			// here past the new round step, in which it waits for the seed.
+			return stateEvent.Ctrl.Dispatch(ctx, &EnterNewRoundEvent{Height: height, Round: round}, stateData)
+		}
+		return nil
+	}
+
 	proTxHash := dash.MustProTxHashFromContext(ctx)
 	isProposer := stateData.isProposer(proTxHash)
 	// A verified commit for a held block is applied right after this step.
@@ -104,17 +115,41 @@ func (c *EnterProposeAction) Execute(ctx context.Context, stateEvent StateEvent)
 		logger.Debug("enter propose step; our turn to propose but applying a held commit, not proposing")
 		return nil
 	}
+	return c.propose(ctx, stateData, height, round)
+}
+
+// proposeLate proposes in a round the node is in the propose step of already,
+// if it is its proposer and could not propose without the seed it now has.
+func (c *EnterProposeAction) proposeLate(ctx context.Context, stateData *StateData) error {
+	if !stateData.isProposer(dash.MustProTxHashFromContext(ctx)) || stateData.Commit != nil ||
+		stateData.Proposal != nil || stateData.ProposalBlock != nil {
+		return nil
+	}
+	return c.propose(ctx, stateData, stateData.Height, stateData.Round)
+}
+
+// propose creates and sends this validator's proposal for the round, unless
+// something keeps it from proposing. The round then times out and rolls on, the
+// same as for any proposer that stays silent.
+func (c *EnterProposeAction) propose(ctx context.Context, stateData *StateData, height int64, round int32) error {
+	logger := c.logger.With("height", height, "round", round)
+	proTxHash := dash.MustProTxHashFromContext(ctx)
 	// In replay mode, we don't propose blocks.
 	if c.replayMode {
 		logger.Debug("enter propose step; our turn to propose but in replay mode, not proposing")
 		return nil
 	}
 	// A block built here would carry present-day application state into a height
-	// the network committed long ago. The round times out and rolls on, the same
-	// as for any proposer that stays silent.
+	// the network committed long ago.
 	if !c.catchup.mayPropose(height) {
 		logger.Warn("propose step; our turn to propose but the node is still catching up, not proposing",
 			"node_proTxHash", proTxHash.ShortString())
+		return nil
+	}
+
+	// proposeLate makes up for it if the seed arrives within the round.
+	if seedMissing(stateData) {
+		logger.Info("propose step; our turn to propose but the seed of the last block is not known yet")
 		return nil
 	}
 

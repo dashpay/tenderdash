@@ -93,6 +93,9 @@ type PeerState struct {
 	roundSkipHeight int64
 	roundSkipRound  int32
 
+	// blockSeedHeight is the height of the latest block seed the peer sent.
+	blockSeedHeight int64
+
 	// commitSent is the commit handed to the transport for the peer that it has
 	// not acknowledged yet (see ReofferUnackedCommit).
 	commitSent unackedCommit
@@ -767,6 +770,24 @@ func (ps *PeerState) HasRoundSkip(height int64, round int32) bool {
 	defer ps.mtx.RUnlock()
 
 	return height == ps.roundSkipHeight && round <= ps.roundSkipRound
+}
+
+// SetHasBlockSeed records that the peer holds the seed of the block at height:
+// it sent it.
+func (ps *PeerState) SetHasBlockSeed(height int64) {
+	ps.mtx.Lock()
+	defer ps.mtx.Unlock()
+
+	ps.blockSeedHeight = max(ps.blockSeedHeight, height)
+}
+
+// HasBlockSeed reports whether the peer is known to hold the seed of the block
+// at height.
+func (ps *PeerState) HasBlockSeed(height int64) bool {
+	ps.mtx.RLock()
+	defer ps.mtx.RUnlock()
+
+	return height <= ps.blockSeedHeight
 }
 
 // commitResendMaxBackoff caps how many times the wait before re-offering an

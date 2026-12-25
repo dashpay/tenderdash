@@ -376,7 +376,7 @@ func TestProcessProposalMalformedResponse(t *testing.T) {
 		"unknown status":            "status UNKNOWN",
 		"undefined status":          "status 7",
 		"consensus params update":   "block.MaxBytes must be greater than 0",
-		"unknown consensus version": "unknown consensus version 4",
+		"unknown consensus version": "unknown consensus version 5",
 		"validator set update":      "without a threshold public key",
 	}
 	for name, malform := range testCases {
@@ -471,7 +471,7 @@ func TestUpdateConsensusParams(t *testing.T) {
 		height,
 		round,
 		state,
-		lastCommit,
+		lastCommit, nil,
 		prop.ProTxHash,
 		1,
 	)
@@ -549,7 +549,7 @@ func TestOverrideAppVersion(t *testing.T) {
 		height,
 		round,
 		state,
-		lastCommit,
+		lastCommit, nil,
 		proposer.ProTxHash,
 		1,
 	)
@@ -575,7 +575,7 @@ func TestOverrideAppVersion(t *testing.T) {
 		AppHash:   rand.Bytes(crypto.DefaultAppHashSize),
 		TxResults: txResults,
 	}, nil).Once()
-	_, _, _, err = blockExec.CreateProposalBlock(ctx, height, round, state, lastCommit, proposer.ProTxHash, 1)
+	_, _, _, err = blockExec.CreateProposalBlock(ctx, height, round, state, lastCommit, nil, proposer.ProTxHash, 1)
 	require.ErrorContains(t, err, "app version cannot be 0")
 
 	app.AssertExpectations(t)
@@ -654,7 +654,7 @@ func TestPrepareProposalVersionApp(t *testing.T) {
 
 	proposer1 := state.GetProposerFromState(1, round)
 	block1, _, roundState1, err := blockExec.CreateProposalBlock(
-		ctx, 1, round, *state, types.NewCommit(0, 0, types.BlockID{}, nil, nil), proposer1.ProTxHash, handshakeInfoVer,
+		ctx, 1, round, *state, types.NewCommit(0, 0, types.BlockID{}, nil, nil), nil, proposer1.ProTxHash, handshakeInfoVer,
 	)
 	require.NoError(t, err)
 	require.NotNil(t, capturedReq1)
@@ -692,7 +692,7 @@ func TestPrepareProposalVersionApp(t *testing.T) {
 	proposer2 := reloaded1.GetProposerFromState(2, round)
 	lastCommit1 := types.NewCommit(1, 0, block1.BlockID(nil), nil, nil)
 	block2, _, roundState2, err := blockExec.CreateProposalBlock(
-		ctx, 2, round, reloaded1, lastCommit1, proposer2.ProTxHash, handshakeInfoVer,
+		ctx, 2, round, reloaded1, lastCommit1, nil, proposer2.ProTxHash, handshakeInfoVer,
 	)
 	require.NoError(t, err)
 	require.NotNil(t, capturedReq2)
@@ -711,7 +711,7 @@ func TestPrepareProposalVersionApp(t *testing.T) {
 		TxResults: txResults,
 	}, nil).Once()
 	_, _, _, err = blockExec.CreateProposalBlock(
-		ctx, 2, round, reloaded1, lastCommit1, proposer2.ProTxHash, handshakeInfoVer,
+		ctx, 2, round, reloaded1, lastCommit1, nil, proposer2.ProTxHash, handshakeInfoVer,
 	)
 	require.ErrorContains(t, err, "app version cannot be 0")
 
@@ -738,7 +738,7 @@ func TestPrepareProposalVersionApp(t *testing.T) {
 
 	proposer3 := updated2.GetProposerFromState(3, round)
 	_, _, _, err = blockExec.CreateProposalBlock(
-		ctx, 3, round, updated2, types.NewCommit(2, 0, block2.BlockID(nil), nil, nil), proposer3.ProTxHash, handshakeInfoVer,
+		ctx, 3, round, updated2, types.NewCommit(2, 0, block2.BlockID(nil), nil, nil), nil, proposer3.ProTxHash, handshakeInfoVer,
 	)
 	require.NoError(t, err)
 	require.NotNil(t, capturedReq3)
@@ -775,7 +775,7 @@ func TestPrepareProposalVersionApp(t *testing.T) {
 	}, nil).Once()
 
 	_, _, _, err = blockExec.CreateProposalBlock(
-		ctx, 2, round, *legacyLoaded, lastCommit1, proposer2.ProTxHash, handshakeInfoVer,
+		ctx, 2, round, *legacyLoaded, lastCommit1, nil, proposer2.ProTxHash, handshakeInfoVer,
 	)
 	require.NoError(t, err)
 	require.NotNil(t, capturedLegacyReq)
@@ -1006,7 +1006,7 @@ func TestFinalizeBlockReturnsProposeNextBlockImmediately(t *testing.T) {
 				1,
 				0,
 				state,
-				types.NewCommit(state.LastBlockHeight, 0, state.LastBlockID, nil, nil),
+				types.NewCommit(state.LastBlockHeight, 0, state.LastBlockID, nil, nil), nil,
 				nodeProTxHash,
 				1,
 			)
@@ -1103,7 +1103,7 @@ func TestFinalizeBlockValidatorUpdates(t *testing.T) {
 		1,
 		round,
 		state,
-		types.NewCommit(state.LastBlockHeight, 0, state.LastBlockID, nil, nil),
+		types.NewCommit(state.LastBlockHeight, 0, state.LastBlockID, nil, nil), nil,
 		proTxHashes[0],
 		1,
 	)
@@ -1252,7 +1252,7 @@ func TestEmptyPrepareProposal(t *testing.T) {
 	)
 	proposer := state.Validators.GetByIndex(0)
 	commit, _ := makeValidCommit(ctx, t, height, types.BlockID{}, state.Validators, privVals)
-	_, _, _, err = blockExec.CreateProposalBlock(ctx, height, 0, state, commit, proposer.ProTxHash, 0)
+	_, _, _, err = blockExec.CreateProposalBlock(ctx, height, 0, state, commit, nil, proposer.ProTxHash, 0)
 	require.NoError(t, err)
 }
 
@@ -1309,7 +1309,7 @@ func TestPrepareProposalErrorOnNonExistingRemoved(t *testing.T) {
 	)
 	proposer := state.Validators.GetByIndex(0)
 	commit, _ := makeValidCommit(ctx, t, height, types.BlockID{}, state.Validators, privVals)
-	block, _, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, proposer.ProTxHash, 0)
+	block, _, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, nil, proposer.ProTxHash, 0)
 	require.ErrorContains(t, err, "new transaction incorrectly marked as removed")
 	require.Nil(t, block)
 
@@ -1368,7 +1368,7 @@ func TestPrepareProposalRemoveTxs(t *testing.T) {
 	)
 	val := state.Validators.GetByIndex(0)
 	commit, _ := makeValidCommit(ctx, t, height, types.BlockID{}, state.Validators, privVals)
-	block, _, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, val.ProTxHash, 0)
+	block, _, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, nil, val.ProTxHash, 0)
 	require.NoError(t, err)
 	require.Len(t, block.Data.Txs.ToSliceOfBytes(), len(trs)-2)
 
@@ -1431,7 +1431,7 @@ func TestPrepareProposalDelayedTxs(t *testing.T) {
 	)
 	val := state.Validators.GetByIndex(0)
 	commit, _ := makeValidCommit(ctx, t, height, types.BlockID{}, state.Validators, privVals)
-	block, _, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, val.ProTxHash, 0)
+	block, _, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, nil, val.ProTxHash, 0)
 	require.NoError(t, err)
 	require.Len(t, block.Data.Txs.ToSliceOfBytes(), len(trs)-2)
 
@@ -1491,7 +1491,7 @@ func TestPrepareProposalAddedTxsIncluded(t *testing.T) {
 	)
 	proposer := state.Validators.GetByIndex(0)
 	commit, _ := makeValidCommit(ctx, t, height, types.BlockID{}, state.Validators, privVals)
-	block, _, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, proposer.ProTxHash, 0)
+	block, _, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, nil, proposer.ProTxHash, 0)
 	require.NoError(t, err)
 
 	require.Equal(t, txs[0], block.Data.Txs[0])
@@ -1552,7 +1552,7 @@ func TestPrepareProposalReorderTxs(t *testing.T) {
 	)
 	proposer := state.Validators.GetByIndex(0)
 	commit, _ := makeValidCommit(ctx, t, height, types.BlockID{}, state.Validators, privVals)
-	block, _, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, proposer.ProTxHash, 0)
+	block, _, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, nil, proposer.ProTxHash, 0)
 	require.NoError(t, err)
 	for i, tx := range block.Data.Txs {
 		require.Equal(t, types.Tx(trs[i].Tx), tx)
@@ -1587,7 +1587,7 @@ func TestPrepareProposalErrorOnTooManyTxs(t *testing.T) {
 
 	commit, _ := makeValidCommit(ctx, t, height, types.BlockID{}, state.Validators, privVals)
 
-	maxDataBytes, err := types.MaxDataBytes(state.ConsensusParams.Block.MaxBytes, commit, 0, 0)
+	maxDataBytes, err := types.MaxDataBytes(state.ConsensusParams.Block.MaxBytes, commit, 0, 0, false)
 	require.NoError(t, err)
 	txs := factory.MakeNTxs(height, maxDataBytes/bytesPerTx+2) // +2 so that tx don't fit
 	mp := &mpmocks.Mempool{}
@@ -1618,7 +1618,7 @@ func TestPrepareProposalErrorOnTooManyTxs(t *testing.T) {
 	)
 	proposer := state.Validators.GetByIndex(0)
 
-	block, _, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, proposer.ProTxHash, 0)
+	block, _, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, nil, proposer.ProTxHash, 0)
 	require.ErrorContains(t, err, "transaction data size exceeds maximum")
 	require.Nil(t, block, "")
 
@@ -1668,7 +1668,7 @@ func TestPrepareProposalErrorOnPrepareProposalError(t *testing.T) {
 	val := state.Validators.GetByIndex(0)
 	commit, _ := makeValidCommit(ctx, t, height, types.BlockID{}, state.Validators, privVals)
 
-	block, _, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, val.ProTxHash, 0)
+	block, _, _, err := blockExec.CreateProposalBlock(ctx, height, 0, state, commit, nil, val.ProTxHash, 0)
 	require.Nil(t, block)
 	require.ErrorContains(t, err, "an injected error")
 
@@ -2077,7 +2077,7 @@ func TestEvidenceModeChangesOnlyOnCommit(t *testing.T) {
 				1,
 				0,
 				state,
-				types.NewCommit(0, 0, types.BlockID{}, nil, nil),
+				types.NewCommit(0, 0, types.BlockID{}, nil, nil), nil,
 				proposer,
 				1,
 			)

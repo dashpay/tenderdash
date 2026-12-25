@@ -514,6 +514,25 @@ func newStateWithConfigAndBlockStore(
 	opts ...StateOption,
 ) *State {
 	t.Helper()
+	stateStore := sm.NewStore(dbm.NewMemDB())
+	require.NoError(t, stateStore.Save(state))
+	return newStateWithStores(ctx, t, logger, thisConfig, stateStore, pv, app, blockStore, opts...)
+}
+
+// newStateWithStores is newStateWithConfigAndBlockStore for a node whose state
+// is stored already.
+func newStateWithStores(
+	ctx context.Context,
+	t *testing.T,
+	logger log.Logger,
+	thisConfig *config.Config,
+	stateStore sm.Store,
+	pv types.PrivValidator,
+	app abci.Application,
+	blockStore sm.BlockStore,
+	opts ...StateOption,
+) *State {
+	t.Helper()
 
 	// one for mempool, one for consensus
 	proxyAppConnMem := abciclient.NewLocalClient(logger, app)
@@ -532,11 +551,6 @@ func newStateWithConfigAndBlockStore(
 	}
 
 	evpool := sm.EmptyEvidencePool{}
-
-	// Make State
-	stateDB := dbm.NewMemDB()
-	stateStore := sm.NewStore(stateDB)
-	require.NoError(t, stateStore.Save(state))
 
 	eventBus := eventbus.NewDefault(logger.With("module", "events"))
 	require.NoError(t, eventBus.Start(ctx))
@@ -878,6 +892,22 @@ func makeConsensusStateWithParams(
 	configOpts ...func(*config.Config),
 ) []*State {
 	t.Helper()
+	return makeConsensusStateWithApp(ctx, t, nValidators, testName, tickerFunc, params, nil, configOpts...)
+}
+
+// makeConsensusStateWithApp is makeConsensusStateWithParams with options for
+// the application of each validator.
+func makeConsensusStateWithApp(
+	ctx context.Context,
+	t *testing.T,
+	nValidators int,
+	testName string,
+	tickerFunc func() TimeoutTicker,
+	params *types.ConsensusParams,
+	appOpts []kvstore.OptFunc,
+	configOpts ...func(*config.Config),
+) []*State {
+	t.Helper()
 
 	genDoc, privVals := factory.RandGenesisDoc(nValidators, params)
 	css := make([]*State, nValidators)
@@ -897,7 +927,7 @@ func makeConsensusStateWithParams(
 		walDir := filepath.Dir(thisConfig.Consensus.WalFile())
 		ensureDir(t, walDir, 0700)
 
-		app, err := kvstore.NewMemoryApp(kvstore.WithLogger(logger))
+		app, err := kvstore.NewMemoryApp(append([]kvstore.OptFunc{kvstore.WithLogger(logger)}, appOpts...)...)
 		require.NoError(t, err)
 		t.Cleanup(func() { _ = app.Close() })
 

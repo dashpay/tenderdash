@@ -112,6 +112,12 @@ func (c *EnterNewRoundAction) Execute(ctx context.Context, stateEvent StateEvent
 		logger.Debug("not waiting for transactions: the application requested this block immediately")
 		waitForTxs = false
 	}
+	// The last block left something for this one to settle, and only its seed is
+	// waited for (see seedGateClosed).
+	if waitForTxs && stateData.state.LastBlockSeedRequired {
+		logger.Debug("not waiting for transactions: this block carries the seed of the last one")
+		waitForTxs = false
+	}
 	// A proposal for round 0 can be taken while the node still waits out the
 	// start of the height, and is kept above. It ends the wait as one taken
 	// in the round does (see waitingForTxs): with it in hand the silence watch

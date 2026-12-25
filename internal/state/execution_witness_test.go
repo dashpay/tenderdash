@@ -100,7 +100,7 @@ func (f *witnessExecFixture) prepare(t *testing.T, reaped types.Txs, reapedWitne
 		}, nil).Once()
 	proposer := f.state.GetProposerFromState(1, 0)
 	block, parts, _, err := f.blockExec.CreateProposalBlock(f.ctx, 1, 0, f.state,
-		types.NewCommit(0, 0, types.BlockID{}, nil, nil), proposer.ProTxHash, 1)
+		types.NewCommit(0, 0, types.BlockID{}, nil, nil), nil, proposer.ProTxHash, 1)
 	return block, parts, request, err
 }
 
@@ -247,7 +247,7 @@ func TestCreateProposalBlockChecksEncodedSize(t *testing.T) {
 				}).Once()
 			proposer := f.state.GetProposerFromState(1, 0)
 			_, _, _, err := f.blockExec.CreateProposalBlock(f.ctx, 1, 0, f.state,
-				types.NewCommit(0, 0, types.BlockID{}, nil, nil), proposer.ProTxHash, 1)
+				types.NewCommit(0, 0, types.BlockID{}, nil, nil), nil, proposer.ProTxHash, 1)
 			if tc.wantErr {
 				assert.ErrorContains(t, err, "exceeds the maximum 10000")
 			} else {
@@ -379,8 +379,8 @@ func TestProcessProposalWitnesses(t *testing.T) {
 }
 
 // Below CONSENSUS_VERSION_3 a block loaded from the store can carry a witness
-// part set header that a byzantine proposer added; ProcessProposal and
-// FinalizeBlock requests are sent as if it were absent.
+// part set header, or a seed, that a byzantine proposer added; ProcessProposal
+// and FinalizeBlock requests are sent as if they were absent.
 func TestWitnessFieldsStrippedBeforeActivation(t *testing.T) {
 	f := newWitnessExecFixture(t, 2, 0)
 	requests := f.expectProcessProposal(1)
@@ -394,6 +394,7 @@ func TestWitnessFieldsStrippedBeforeActivation(t *testing.T) {
 	legacy, _ := f.witnessBlock(t, types.Txs{types.Tx("plain=1")}, nil)
 	withField, _ := f.witnessBlock(t, types.Txs{types.Tx("plain=1")}, nil)
 	withField.WitnessPartSetHeader = &types.PartSetHeader{Total: 1, Hash: rand.Bytes(crypto.HashSize)}
+	withField.LastBlockSeed = &types.BlockSeed{Height: 1, Signature: rand.Bytes(types.SignatureSize)}
 	require.Equal(t, legacy.Hash(), withField.Hash())
 
 	commit := types.NewCommit(1, 0, legacy.BlockID(nil), nil, nil)
@@ -505,7 +506,7 @@ func TestFinalizeBlockStripsWitnessHeaderBeforeActivation(t *testing.T) {
 	proposer := f.state.GetProposerFromState(1, 0)
 	ctx := dash.ContextWithProTxHash(f.ctx, proposer.ProTxHash)
 	block, _, uncommitted, err := f.blockExec.CreateProposalBlock(ctx, 1, 0, f.state,
-		types.NewCommit(0, 0, types.BlockID{}, nil, nil), proposer.ProTxHash, 1)
+		types.NewCommit(0, 0, types.BlockID{}, nil, nil), nil, proposer.ProTxHash, 1)
 	require.NoError(t, err)
 	require.EqualValues(t, version3, uncommitted.NextConsensusParams.Version.ConsensusVersion)
 	// as a block loaded from the store can carry it

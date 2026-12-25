@@ -123,6 +123,7 @@ func (suite *BlockExecutorTestSuite) TestCreate() {
 						tc.round,
 						stateData.state,
 						tc.wantCommit,
+						stateData.LastBlockSeed,
 						suite.blockExec.privValidator.ProTxHash.Bytes(),
 						suite.blockExec.proposedAppVersion,
 					).
@@ -244,7 +245,7 @@ func (suite *BlockExecutorTestSuite) TestConcurrentCommittedStateUpdate() {
 	suite.blockExec.setCommittedState(state)
 	block := &types.Block{Header: types.Header{Height: 1}}
 	suite.mockBlockExec.On("CreateProposalBlock", mock.Anything, int64(1), int32(0),
-		state, mock.Anything, mock.Anything, uint64(0)).
+		state, mock.Anything, mock.Anything, mock.Anything, uint64(0)).
 		Return(block, (*types.PartSet)(nil), sm.CurrentRoundState{}, nil)
 	suite.mockBlockExec.On("ProcessProposal", mock.Anything, block, mock.Anything, int32(0),
 		state, true, types.VerifiedCommit{}).

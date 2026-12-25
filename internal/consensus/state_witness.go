@@ -5,8 +5,6 @@ import (
 	"fmt"
 	"io"
 
-	"github.com/cosmos/gogoproto/proto"
-
 	cstypes "github.com/dashpay/tenderdash/internal/consensus/types"
 	sm "github.com/dashpay/tenderdash/internal/state"
 	"github.com/dashpay/tenderdash/libs/log"
@@ -44,13 +42,7 @@ func receivedProposal(stateData *StateData, proposal *types.Proposal) *types.Pro
 // witness part set header is skipped unparsed, as earlier releases skip it.
 func receivedBlockFromBytes(stateData *StateData, bz []byte) (*types.Block, error) {
 	pb := new(tmproto.Block)
-	if !witnessRulesAt(stateData, stateData.Height) {
-		if err := pb.UnmarshalLegacy(bz); err != nil {
-			return nil, err
-		}
-		return types.BlockFromProto(pb)
-	}
-	if err := proto.Unmarshal(bz, pb); err != nil {
+	if err := pb.UnmarshalAt(bz, stateData.state.ConsensusParams.Version.ConsensusVersion); err != nil {
 		return nil, err
 	}
 	return types.BlockFromProto(pb)

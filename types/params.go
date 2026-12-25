@@ -85,7 +85,7 @@ type VersionParams struct {
 }
 
 // MaxConsensusVersion is the highest consensus version this binary implements.
-const MaxConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+const MaxConsensusVersion = int32(tmproto.VersionParams_CONSENSUS_VERSION_4)
 
 // ValidateSupported reports an error if the consensus version is outside the
 // range this binary implements.
@@ -132,6 +132,12 @@ func (v VersionParams) FullCommitmentEnabled() bool {
 // CONSENSUS_VERSION_3 introduced, apply.
 func (v VersionParams) SegregatedWitnessEnabled() bool {
 	return v.ConsensusVersion >= int32(tmproto.VersionParams_CONSENSUS_VERSION_3)
+}
+
+// BlockSeedEnabled reports whether the quorum of a height releases a seed when
+// the application asks for one, which CONSENSUS_VERSION_4 introduced.
+func (v VersionParams) BlockSeedEnabled() bool {
+	return v.ConsensusVersion >= int32(tmproto.VersionParams_CONSENSUS_VERSION_4)
 }
 
 // ProposerLivenessEnabled reports whether the proposer of a round that waits for

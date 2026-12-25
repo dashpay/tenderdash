@@ -204,7 +204,7 @@ func TestRollbackRestoresLastCommittedAppVersion(t *testing.T) {
 	)
 	proposer := rolledBack.GetProposerFromState(nextHeight, 0)
 	_, _, _, err = blockExec.CreateProposalBlock(
-		ctx, nextHeight, 0, rolledBack, types.NewCommit(height, 0, blockID100, nil, nil), proposer.ProTxHash, appVer101,
+		ctx, nextHeight, 0, rolledBack, types.NewCommit(height, 0, blockID100, nil, nil), nil, proposer.ProTxHash, appVer101,
 	)
 	require.NoError(t, err)
 	require.NotNil(t, capturedReq)

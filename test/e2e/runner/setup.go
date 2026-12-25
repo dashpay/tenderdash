@@ -358,6 +358,7 @@ func MakeAppConfig(node *e2e.Node) ([]byte, error) {
 		"finalize_block_delay_ms":   node.Testnet.FinalizeBlockDelayMS,
 
 		"propose_next_block_immediately": node.Testnet.ProposeNextBlockImmediately,
+		"block_seed_interval":            node.Testnet.BlockSeedInterval,
 	}
 	if node.FinalizeHold > 0 {
 		cfg["finalize_hold"] = node.FinalizeHold.String()

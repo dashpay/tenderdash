@@ -42,6 +42,7 @@ func TestIsPeerFloodableError(t *testing.T) {
 	assert.True(t, isPeerFloodableError(errProposerHeartbeatWrongProposer))
 	assert.True(t, isPeerFloodableError(types.ErrRoundSkipVoteInvalidSignature))
 	assert.True(t, isPeerFloodableError(errRoundSkipVoteWrongValidator))
+	assert.True(t, isPeerFloodableError(errSeedShareWrongValidator))
 	assert.True(t, isPeerFloodableError(types.ErrRoundSkipCertificateInvalidSignature))
 	assert.True(t, isPeerFloodableError(fmt.Errorf("%w: AB12, expected CD34", types.ErrRoundSkipCertificateWrongQuorum)),
 		"a certificate naming another quorum is refused before any signature is read")

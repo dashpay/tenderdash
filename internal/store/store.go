@@ -220,7 +220,7 @@ func (bs *BlockStore) LoadBlock(height int64) *types.Block {
 		}
 		buf = append(buf, part.Bytes...)
 	}
-	if ok, err := pbb.UnmarshalWithLegacyFallback(buf); !ok {
+	if ok, err := pbb.UnmarshalLenient(buf); !ok {
 		// NOTE: The existence of meta should imply the existence of the
 		// block. So, make sure meta is only saved after blocks are saved.
 		panic(fmt.Errorf("error reading block: %w", err))
@@ -442,6 +442,53 @@ func (bs *BlockStore) PruneBlocks(height int64) (uint64, error) {
 	return pruned, nil
 }
 
+// SaveBlockSeed saves a verified seed of the block at its height, and drops the
+// ones before it: from then on the block after carries them.
+func (bs *BlockStore) SaveBlockSeed(seed *types.BlockSeed) error {
+	bz, err := proto.Marshal(seed.ToProto())
+	if err != nil {
+		return fmt.Errorf("unable to marshal block seed: %w", err)
+	}
+	batch := bs.db.NewBatch()
+	defer batch.Close()
+	it, err := bs.db.Iterator(blockSeedKey(0), blockSeedKey(seed.Height))
+	if err != nil {
+		return err
+	}
+	for ; it.Valid(); it.Next() {
+		if err := batch.Delete(bytes.Clone(it.Key())); err != nil {
+			return errors.Join(err, it.Close())
+		}
+	}
+	if err := errors.Join(it.Error(), it.Close()); err != nil {
+		return err
+	}
+	if err := batch.Set(blockSeedKey(seed.Height), bz); err != nil {
+		return err
+	}
+	return bs.writeBatch(batch)
+}
+
+// LoadBlockSeed returns the saved seed of the block at height, or nil.
+func (bs *BlockStore) LoadBlockSeed(height int64) *types.BlockSeed {
+	bz, err := bs.db.Get(blockSeedKey(height))
+	if err != nil {
+		panic(err)
+	}
+	if len(bz) == 0 {
+		return nil
+	}
+	pb := new(tmproto.BlockSeed)
+	if err := proto.Unmarshal(bz, pb); err != nil {
+		panic(fmt.Errorf("error reading block seed: %w", err))
+	}
+	seed, err := types.BlockSeedFromProto(pb)
+	if err != nil {
+		panic(fmt.Errorf("error from proto block seed: %w", err))
+	}
+	return seed
+}
+
 // DeleteBlock removes the block at the given height, including its parts, commit, sidecar
 // and witness status.
 // It returns the number of blocks removed, which is always 1 in this case.
@@ -484,6 +531,10 @@ func (bs *BlockStore) DeleteBlock(height int64) (uint64, error) {
 	// Delete seen commit at this height if it exists
 	if err := batch.Delete(seenCommitAtKey(height)); err != nil {
 		return 0, fmt.Errorf("failed to delete seen commit at height %d: %w", height, err)
+	}
+
+	if err := batch.Delete(blockSeedKey(height)); err != nil {
+		return 0, fmt.Errorf("failed to delete block seed at height %d: %w", height, err)
 	}
 
 	if err := bs.deleteWitnessToBatch(batch, height); err != nil {
@@ -767,7 +818,7 @@ func (bs *BlockStore) Close() error {
 
 // key prefixes
 // NB: Before modifying these, cross-check them with those in
-// * internal/store/store.go    [0..4, 13, 15..18]
+// * internal/store/store.go    [0..4, 13, 15..18, 21]
 // * internal/state/store.go    [5..8, 14, 19..20]
 // * internal/evidence/pool.go  [9..10]
 // * light/store/db/db.go       [11..12]
@@ -783,6 +834,7 @@ const (
 	prefixSeenCommit   = int64(3)
 	prefixBlockHash    = int64(4)
 	prefixSeenCommitAt = int64(13)
+	prefixBlockSeed    = int64(21)
 
 	prefixWitnessPart         = int64(15)
 	prefixWitnessStatus       = int64(16)
@@ -831,6 +883,14 @@ func blockCommitKey(height int64) []byte {
 
 func seenCommitKey() []byte {
 	key, err := orderedcode.Append(nil, prefixSeenCommit)
+	if err != nil {
+		panic(err)
+	}
+	return key
+}
+
+func blockSeedKey(height int64) []byte {
+	key, err := orderedcode.Append(nil, prefixBlockSeed, height)
 	if err != nil {
 		panic(err)
 	}

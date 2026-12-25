@@ -68,3 +68,12 @@ func TestBlockStoreUnsafeNoFsyncSkipsSync(t *testing.T) {
 	require.Equal(t, 1, other.SyncWrites)
 	require.Zero(t, other.Writes)
 }
+
+func TestDeleteBlockDropsItsSeed(t *testing.T) {
+	bs := NewBlockStore(dbm.NewMemDB())
+	saveOneBlock(t, bs)
+	require.NoError(t, bs.SaveBlockSeed(&types.BlockSeed{Height: 1, Signature: make([]byte, types.SignatureSize)}))
+	_, err := bs.DeleteBlock(1)
+	require.NoError(t, err)
+	require.Nil(t, bs.LoadBlockSeed(1))
+}

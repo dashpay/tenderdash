@@ -320,6 +320,14 @@ func PrometheusMetrics(namespace string, labelsAndValues ...string) *Metrics {
 			Name:      "round_skips",
 			Help:      "Number of rounds skipped on a certificate from +2/3 of the validators.",
 		}, labels).With(labelsAndValues...),
+		BlockSeedSeconds: prometheus.NewHistogramFrom(stdprometheus.HistogramOpts{
+			Namespace: namespace,
+			Subsystem: MetricsSubsystem,
+			Name:      "block_seed_seconds",
+			Help:      "Time from storing the commit of a block to knowing its seed, in seconds.",
+
+			Buckets: stdprometheus.ExponentialBucketsRange(0.005, 60, 16),
+		}, labels).With(labelsAndValues...),
 	}
 }
 
@@ -374,5 +382,6 @@ func NopMetrics() *Metrics {
 		ProposerHeartbeatsReceived:   discard.NewCounter(),
 		ProposerSilences:             discard.NewCounter(),
 		RoundSkips:                   discard.NewCounter(),
+		BlockSeedSeconds:             discard.NewHistogram(),
 	}
 }

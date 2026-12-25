@@ -248,7 +248,11 @@ func waitingRound(stateData *StateData) bool {
 func waitingForTxs(stateData *StateData) bool {
 	return roundSkipping(stateData) &&
 		stateData.Step == cstypes.RoundStepNewRound &&
-		stateData.Commit == nil
+		stateData.Commit == nil &&
+		// Such a height waits for no transactions, and what keeps the node in
+		// this step is the seed its proposer cannot do without either (see
+		// seedGateClosed), so nobody's silence counts.
+		!stateData.state.LastBlockSeedRequired
 }
 
 // followRounds records the proposers of the rounds near the node's, whose
