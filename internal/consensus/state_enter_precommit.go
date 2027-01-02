@@ -63,6 +63,7 @@ func (c *EnterPrecommitAction) Execute(ctx context.Context, stateEvent StateEven
 	defer func() {
 		// Done enterPrecommit:
 		stateData.updateRoundStep(round, cstypes.RoundStepPrecommit)
+		c.eventPublisher.PublishNewRoundStepEvent(stateData.RoundState)
 	}()
 
 	// check for a polka
